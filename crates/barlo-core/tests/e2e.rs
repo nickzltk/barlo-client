@@ -1,0 +1,83 @@
+//! End-to-end core pipeline smoke test: state file -> watcher -> observation ->
+//! candle policy -> friendly recommendation. Skipped without a model directory.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use barlo_core::game::{StateWatcher, WatchEvent};
+use barlo_core::inference::{CandleEngine, eval_config};
+use sim::balatro::BalEnv;
+
+#[test]
+fn state_file_to_friendly_recommendation() {
+    let Some(model_dir) = std::env::var_os("BARLO_TEST_MODEL_DIR") else {
+        eprintln!("BARLO_TEST_MODEL_DIR not set — skipping core e2e smoke test");
+        return;
+    };
+    let engine = CandleEngine::load(std::path::Path::new(&model_dir)).expect("load model");
+
+    let mut env = BalEnv::try_new(eval_config()).expect("env");
+    env.reset("BARLO1");
+    if env.game().flow.state == sim::State::BlindSelect {
+        env.step_select(sim::balatro::ACT_SELECT_BLIND as i32, &[]);
+    }
+    let dump = env.game().to_dump();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let wrapper = serde_json::json!({
+        "seq": 42,
+        "ts": now_ms,
+        "profile": "1",
+        "game_version": "1.0.1o",
+        "state": dump,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("barlo_state.json");
+    std::fs::write(&path, serde_json::to_vec(&wrapper).unwrap()).unwrap();
+
+    let mut watcher = StateWatcher::new(&path);
+    let (_, input, stale) = match watcher.poll() {
+        WatchEvent::New {
+            envelope,
+            input,
+            stale,
+        } => {
+            assert_eq!(envelope.seq, 42);
+            assert_eq!(envelope.game_version.as_deref(), Some("1.0.1o"));
+            (envelope, input, stale)
+        }
+        other => panic!("expected New, got {other:?}"),
+    };
+    assert!(!stale);
+
+    let rec = engine
+        .recommend(
+            &input,
+            "barlo-green",
+            "Barlo Green — Green Deck / Gold Stake",
+        )
+        .expect("recommend");
+    assert_eq!(rec.state.phase, "selecting_hand");
+    assert!(!rec.action.label.is_empty());
+    assert!(rec.confidence > 0.0 && rec.confidence <= 1.0);
+    assert!(rec.value.is_finite());
+    assert!(!rec.state.highlighted.is_empty());
+    // Every highlighted card index points at a visible hand card.
+    for &i in &rec.state.highlighted {
+        assert!(i < rec.state.hand.len(), "highlight index {i} out of range");
+    }
+    // The recommendation never leaks face-down cards.
+    for card in &rec.state.hand {
+        if card.face_down {
+            assert_eq!(card.label, "?");
+        }
+    }
+    println!(
+        "recommendation: {} (confidence {:.1}%, value {:.2}, {:.1} ms)",
+        rec.action.label,
+        rec.confidence * 100.0,
+        rec.value,
+        rec.inference_ms
+    );
+}

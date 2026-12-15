@@ -1,0 +1,43 @@
+name: Inference parity
+
+# Blocking release gate: 100% identical greedy actions and card picks between
+# the candle port and the upstream torch policy on the golden fixture.
+# Locally: BARLO_TEST_MODEL_DIR=/path/to/model cargo test -p barlo-core --test parity
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Set up Python (dev-only torch export)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install torch CPU + safetensors
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install safetensors
+      - name: Download pinned Barlo Green checkpoint and export safetensors
+        run: |
+          curl -L --fail -o /tmp/barlo-green.pt \
+            https://huggingface.co/nickzltk/barlo/resolve/7661616ac98bbefc0fde315a5337701a0bfe3b5a/barlo_green/model.pt
+          echo "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71  /tmp/barlo-green.pt" | sha256sum -c -
+          python scripts/export_inference.py /tmp/barlo-green.pt --out /tmp/barlo-green --model-id barlo-green
+      - name: Golden parity gate (must be 100% identical)
+        env:
+          BARLO_TEST_MODEL_DIR: /tmp/barlo-green
+        run: |
+          set -o pipefail
+          cargo test -p barlo-core --test parity -- --nocapture | tee /tmp/parity.log
+          if grep -q "skipping golden parity" /tmp/parity.log; then
+            echo "Parity test skipped because model was not loaded" >&2
+            exit 1
+          fi

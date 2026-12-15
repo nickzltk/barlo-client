@@ -1,0 +1,106 @@
+use barlo_core::inference::{
+    PolicyInput, decode_action, decode_state, eval_config, observation_from_game,
+};
+use sim::Game;
+use sim::balatro::BalEnv;
+
+fn env_obs(env: &mut BalEnv) -> PolicyInput {
+    let mut obs = vec![0.0f32; sim::balatro::OBS_SIZE];
+    let mut sel = vec![0.0f32; sim::balatro::SEL_F];
+    let mut mask = vec![0u8; sim::balatro::N_ACTIONS];
+    let mut specs = vec![0i32; sim::balatro::N_SEL_VERBS * 3];
+    let mut hctx = vec![0i32; sim::balatro::HS_CTX];
+    env.write_all_obs(&mut obs, &mut sel, &mut mask, &mut specs, &mut hctx);
+    PolicyInput {
+        obs,
+        sel,
+        mask,
+        specs,
+        hctx,
+    }
+}
+
+#[test]
+fn observation_from_dump_matches_live_env() {
+    for seed in ["BARLO1", "BARLO2", "GREEN1"] {
+        let mut env = BalEnv::try_new(eval_config()).expect("env");
+        env.reset(seed);
+        // Decision 0 (blind select or hand select)
+        let live = env_obs(&mut env);
+        let game = Game::from_dump(&env.game().to_dump()).expect("from_dump");
+        let from_dump = observation_from_game(game).expect("observe");
+        assert_eq!(from_dump, live, "seed {seed} decision 0");
+
+        // Advance to hand selection and compare again.
+        if env.game().flow.state == sim::State::BlindSelect {
+            let info = env.step_select(sim::balatro::ACT_SELECT_BLIND as i32, &[]);
+            assert!(!info.illegal, "select blind should be legal");
+            let live = env_obs(&mut env);
+            let game = Game::from_dump(&env.game().to_dump()).expect("from_dump");
+            let from_dump = observation_from_game(game).expect("observe");
+            assert_eq!(from_dump, live, "seed {seed} after select blind");
+        }
+    }
+}
+
+#[test]
+fn from_game_does_not_auto_advance_blind_select() {
+    // Build a fresh game at BLIND_SELECT, wrap it without taking an action.
+    let game = Game::new_run("BARLO1", sim::Back::Red, sim::Stake::White);
+    let dump = game.to_dump();
+    let cfg = eval_config();
+    let env = BalEnv::from_game(Game::from_dump(&dump).unwrap(), cfg).expect("from_game");
+    let state = env.game().flow.state;
+    assert!(
+        matches!(state, sim::State::BlindSelect | sim::State::SelectingHand),
+        "unexpected state {state:?}"
+    );
+    let mut env = env;
+    let obs = env_obs(&mut env);
+    assert!(obs.obs.len() == 8282);
+    let summary = decode_state(&obs);
+    assert!(summary.ante >= 1);
+}
+
+#[test]
+fn decoder_renders_friendly_state_and_actions() {
+    let mut env = BalEnv::try_new(eval_config()).expect("env");
+    env.reset("BARLO1");
+    if env.game().flow.state == sim::State::BlindSelect {
+        env.step_select(sim::balatro::ACT_SELECT_BLIND as i32, &[]);
+    }
+    let input = env_obs(&mut env);
+    let state = decode_state(&input);
+    assert_eq!(state.phase, "selecting_hand");
+    assert_eq!(state.ante, 1);
+    assert!(!state.hand.is_empty(), "hand should have cards");
+    assert!(state.dollars >= 0);
+    // At least one card has a readable label.
+    assert!(state.hand.iter().any(|c| !c.label.is_empty()));
+
+    let leave = decode_action(6, &[], &state);
+    assert_eq!(leave.label, "Leave shop");
+    assert_eq!(leave.action, "END_SHOP");
+
+    let select = decode_action(2, &[], &state);
+    assert!(select.label.starts_with("Select blind:"));
+
+    let play = decode_action(141, &[0, 1], &state);
+    assert_eq!(play.action, "PLAY_FLUSH_FIVE");
+    assert!(play.label.starts_with("Play Flush Five"));
+    let discard = decode_action(1, &[0], &state);
+    assert!(discard.label.starts_with("Discard: "));
+
+    // Decoding never exposes raw face-down cards from the dump: a synthetic
+    // face-down hand row renders as "?".
+    let mut input2 = input.clone();
+    let hand_off = barlo_core::inference::group("hand").unwrap().offset;
+    input2.obs[hand_off + 7] = 1.0; // face_down column > 0.5 after write
+    let state2 = decode_state(&input2);
+    assert!(
+        state2
+            .hand
+            .iter()
+            .any(|c| c.kind == "hidden" && c.label == "?")
+    );
+}

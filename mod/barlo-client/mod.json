@@ -1,0 +1,11 @@
+{
+  "id": "barlo-client",
+  "name": "Barlo Client",
+  "author": ["nickzltk"],
+  "description": "Read-only companion mod for the Barlo desktop client. Writes the current game state to barlo_state.json in the save directory at settled decision points; never changes game rules or saves.",
+  "version": "0.1.0",
+  "lovely_only": true,
+  "loads_via": "lovely.toml",
+  "license": "GPL-3.0-or-later",
+  "third_party": "Portions adapted from AnteZero (MIT, commit 4475dadcdebca50653143f1a6d8185f82c69ddc3)"
+}

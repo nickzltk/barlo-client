@@ -1,8 +1,10 @@
 # Barlo Client — Full Implementation Plan
 
-**Status:** approved plan (2026-12-15). This document is the complete guide for
-building the Barlo desktop client. It is written so an engineer (or AI agent)
-with no prior context can execute it top to bottom.
+**Status:** approved plan (2026-12-15). Implementation started 2026-12-15; see
+[`docs/PROGRESS.md`](docs/PROGRESS.md) for what is built, verified and still
+open. This document remains the complete guide for building the Barlo desktop
+client, written so an engineer (or AI agent) with no prior context can execute
+it top to bottom.
 
 ---
 
@@ -66,7 +68,7 @@ in-game component is technically required to read state.
 
 ```
 ┌─────────────────────────── Balatro (game process) ───────────────────────────┐
-│  Lovely injector (version.dll, installed by app into game dir, backed up)     │
+│  Lovely injector (winmm.dll on Windows, installed by app, backed up)          │
 │  └─ Mods/barlo-client/ (Lua companion mod)                                     │
 │       • on decision point → serialize G.GAME (H.state "az_state" format)      │
 │       • love.filesystem.write(save_dir, "barlo_state.json") + lock file       │
@@ -76,8 +78,8 @@ in-game component is technically required to read state.
 ┌────────────────────────── Barlo Client (desktop app) ────────────────────────┐
 │  Tauri 2 shell (Rust core + system webview UI)                                │
 │   • Game watcher: polls barlo_state.json (200 ms), parses & validates         │
-│   • State→observation: upstream `sim` crate, `SimGame::from_dump` →           │
-│     `BalEnv` 8,282-float observation (face-down cards hidden)                 │
+│   • State→observation: vendored `sim` crate, `SimGame::from_dump` →           │
+│     `BalEnv::from_game` 8,282-float observation (face-down cards hidden)      │
 │   • Policy: Rust port of the Policy transformer (candle), weights from        │
 │     model.safetensors (+ model.json) — greedy action + card picks             │
 │   • Model manager: fetches public models/registry.json, download w/           │
@@ -100,9 +102,9 @@ machine and inference runs locally.
 | App shell | **Tauri 2** (Rust + native webview) | Small installers (~10–20 MB), Rust core lets us embed the simulator + policy directly, built-in cross-platform updater, per-user installs, no runtime downloads | Electron (300+ MB, Node runtime, worse "contained" story); Flutter (would need FFI for Rust anyway); Qt/C++ (poor web UI ergonomics); Python+PySide (forces Python on end users — unacceptable) |
 | UI | Web (HTML/CSS/JS in webview) | Fast to make a friendly UI; reuse the barlo replay viewer styling | Native controls (more platform work) |
 | Inference | **candle** (Rust ML) port of the Policy | No Python/torch on user machines, ~1–2 MB model runtime, CPU ~25–50 ms/decision, same language as app | Bundled CPython+torch (~200–400 MB, slower startup, more surface area — kept as **fallback**); ONNX via tract (exporting the 5-step card picker + dynamic masks is painful) |
-| Game state → observation | **Embed upstream `sim` crate** (pinned commit, git dependency, MIT) | We must reproduce the exact 8,282-float observation; `SimGame::from_dump` + `BalEnv` already do this bit-for-bit. Re-implementing the encoder by hand is the #1 way to get subtly wrong advice | Hand-porting obs.rs (thousands of edge cases) |
+| Game state → observation | **Embed upstream `sim` crate** (vendored at `vendor/antezero-sim/` from pinned commit, MIT) | We must reproduce the exact 8,282-float observation; `SimGame::from_dump` + `BalEnv` already do this bit-for-bit. Re-implementing the encoder by hand is the #1 way to get subtly wrong advice. One small addition is kept on top of upstream: `BalEnv::from_game(game, cfg)` wraps a dumped `Game` without auto-advancing blind-select, because upstream only builds `BalEnv` from `reset()` | Hand-porting obs.rs (thousands of edge cases) |
 | State dump from game | Port of upstream AnteZero `mod/src/state.lua` (MIT, same format `from_dump` expects) | Proven serializer, exact format match with the sim | Writing a new serializer (risk of drift) |
-| Mod loading | **Lovely injector** (pinned version from its official GitHub releases, checksum-verified) | Community standard, supports Windows/macOS/Linux game builds | Steamodded (heavier, more update churn; not needed for a read-only mod) |
+| Mod loading | **Lovely injector** (pinned v0.10.0 from official GitHub releases, checksum-verified) | Community standard, supports Windows/macOS/Linux game builds. v0.10.0 uses `winmm.dll` on Windows (older builds used `version.dll`), `liblovely.dylib` + `run_lovely_macos.sh` on macOS, `liblovely.so` + `run_lovely_linux.sh` on Linux | Steamodded (heavier, more update churn; not needed for a read-only mod) |
 | Mod↔app channel (v1) | **File-based JSON in Balatro's save dir** (`barlo_state.json` + `.lock`), polled | Zero socket libraries in LuaJIT, works on all OSes, trivially debuggable, no port conflicts | LuaJIT TCP server (needs bundled luasocket per-platform; v2 upgrade path) |
 | App updates | **Tauri updater** + GitHub Releases | Signed, built-in, tiny | Custom downloader (reinventing) |
 | Model distribution | Existing HF `nickzltk/barlo` + `models/registry.json` | Already pinned/verified | New CDN |
@@ -120,7 +122,9 @@ behind an `InferenceEngine` trait so the swap is cheap.
 ### 5.1 Companion Lua mod (`mod/`)
 
 - Folder `barlo-client/` inside Balatro's `Mods` directory, loaded by Lovely
-  (`main.lua`).
+  via `lovely.toml` module patches + a one-line `G:update(dt)` hook calling
+  `require('barlo_client').update(dt)` (same Lovely-only pattern verified by
+  `contrafy/balatro`).
 - **No Steamodded dependency.** Lovely alone can load mods.
 - **Read-only.** Never calls `G.FUNCS.*`, never writes saves/profiles.
 - On each game update, if the game is at a **settled decision point**, write
@@ -156,7 +160,8 @@ behind an `InferenceEngine` trait so the swap is cheap.
 
 - Poll the state file (200 ms) when the game process is running; on `seq`
   change: parse, size-cap the JSON (≤ 8 MB), then `SimGame::from_dump`.
-- Build observation: `BalEnv` with the same options as published evaluation
+- Build observation: `BalEnv::from_game(game, cfg)` (vendored patch: wraps a
+  `Game::from_dump` without taking an action) with the same options as published evaluation
   (`max_steps`, `endless_ante` irrelevant for a single decision,
   `obs_hide_face_down: true`, `disable_softlocks`, `reorder_mask: false`).
   Read the exact 8,282-float buffer + 44-float selection + action mask +
@@ -260,6 +265,11 @@ download/updates.
   warn until code signing certs exist (EV cert for Windows; Apple Developer
   ID + notarization for macOS). v1.0 must at minimum ship
   SHA-256 checksums + GitHub attestations; signing is a fast-follow.
+  **Decision (2026-12-15):** no signing budget for v1.0 — ship unsigned with
+  GUI-only first-launch instructions (Windows: SmartScreen → More info → Run
+  anyway; macOS: right-click → Open, or System Settings → Privacy & Security →
+  Open Anyway) and keep macOS ad-hoc signing working. Signing can be added
+  later without changing the app architecture.
 - Releases trigger: tag `v*` → CI builds matrix → tests (incl. golden
   inference corpus) → sign → upload assets + updater manifest.
 
@@ -284,13 +294,15 @@ download/updates.
 1. **No admin rights.** Per-user install dirs; NSIS `RequestExecutionLevel
    user`.
 2. **Writes are limited to:** app data dir (`$APPDATA/barlo-client`),
-   Balatro save dir (the two state files), and — only during explicit mod
+   Balatro save dir (the state files + `barlo_config.json`), and — only during explicit mod
    install — the game dir (`Mods/barlo-client/` and the Lovely
-   `version.dll`). Everything else is read-only.
-3. **Backup & restore:** before writing `version.dll` the app stores a copy
-   (`version.dll.barlo-backup`); if a non-Lovely `version.dll` exists, it
-   refuses and tells the user. Uninstall removes exactly the files it
-   created and restores the backup.
+   injector files: `winmm.dll` on Windows, `liblovely.dylib`/`liblovely.so`
+   elsewhere). Everything else is read-only.
+3. **Backup & restore:** before writing a Lovely injector file (e.g.
+   `winmm.dll` on Windows, `liblovely.dylib`/`liblovely.so` elsewhere) the app
+   stores `<file>.barlo-backup`; if a non-Lovely file with that name exists,
+   it refuses and tells the user. Uninstall removes exactly the files it
+   created and restores backups.
 4. **Network:** HTTPS only; every download (Lovely, models, updater
    artifacts) pinned by URL + SHA-256; updater artifacts additionally
    signature-verified. No other network traffic; no telemetry by default
@@ -437,7 +449,8 @@ listing.
    never silently reinterpret fields.
 9. **Keep old model revisions** (store by revision) — users test multiple
    models and we already promised old weights are not silently discarded.
-10. **Backup before touching `version.dll`**; refuse to overwrite a
+10. **Backup before touching Lovely injector files (`winmm.dll` on Windows,
+    `liblovely.dylib`/`liblovely.so` elsewhere)**; refuse to overwrite a
     non-Lovely file; uninstall restores exactly.
 11. **Balatro version check** (1.0.1o) with a soft warning, never a crash;
     `pcall` the whole mod update body.
@@ -445,7 +458,8 @@ listing.
     tamper path (bad signature must refuse).
 13. **Windows SmartScreen / macOS Gatekeeper** expectations documented; do
     not ship a "run this terminal command" workaround — that defeats the
-    product goal.
+    product goal. Unsigned v1.0 relies on GUI-only "Run anyway" / "Open"
+    steps and SHA-256 checksums; signing is a fast-follow.
 14. **No admin rights anywhere** in the install/run path.
 15. **Local-only by design:** no cloud inference, no state uploads; if
     telemetry is added, opt-in and audited.
@@ -468,7 +482,10 @@ listing.
 
 ## 12. Open questions (record decisions here)
 
-- Signing: budget/accounts for Windows EV cert and Apple Developer ID?
+- Signing: **decided for v1.0 — no budget; ship unsigned with GUI-only
+  SmartScreen/Gatekeeper instructions + checksums/attestations. Revisit
+  signing (Windows code-signing cert — EV is not required; Apple Developer
+  ID $99/yr) after release.**
 - Telemetry: acceptable to add opt-in "app version + model id" ping?
 - Nexus Mods: submission rules review (done in Phase 2).
 - App icon/branding.
@@ -484,8 +501,9 @@ listing.
   `4475dadcdebca50653143f1a6d8185f82c69ddc3` — `sim/` (crate with
   `from_dump` + `BalEnv` obs), `agent/src/antezero_agent/models/` (Policy),
   `mod/src/state.lua` (serializer), `mod/src/core.lua` (settled checks).
-- Lovely injector: `github.com/ethangreen-dev/lovely-injector` (check
-  current release + license before bundling).
+- Lovely injector: `github.com/ethangreen-dev/lovely-injector` v0.10.0
+  (MIT; pinned release asset URLs + SHA-256 checksums live in
+  `crates/barlo-core/src/game/paths.rs`).
 - candle: `github.com/huggingface/candle` (MIT/Apache-2.0).
 - Contrafy bridge (read-only HTTP mod pattern, MIT):
   `github.com/contrafy/balatro` (`game_mod/`).

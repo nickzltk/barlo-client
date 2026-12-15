@@ -1,0 +1,18 @@
+//! Game-state observation, policy inference and friendly decoding.
+
+pub mod actions;
+pub mod decoder;
+pub mod engine;
+pub mod hand_select;
+pub mod ids;
+pub mod observe;
+pub mod policy;
+
+pub use actions::{action_names, hand_names, sel_verbs};
+pub use decoder::{Card, FriendlyAction, StateSummary, decode_action, decode_state};
+pub use engine::{CandleEngine, InferenceEngine, Recommendation};
+pub use observe::{
+    PolicyInput, eval_config, group, groups, is_forced, observation_from_dump,
+    observation_from_game,
+};
+pub use policy::{ModelConfig, Policy, PolicyOutput};

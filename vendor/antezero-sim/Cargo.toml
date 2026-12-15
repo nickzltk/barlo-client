@@ -1,0 +1,16 @@
+[package]
+name = "sim"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Headless, deterministic, bit-exact Balatro (v1.0.1o) game simulator (vendored from AnteZero, pinned commit in UPSTREAM_COMMIT)"
+
+[dependencies]
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+siphasher = "1.0.4"
+
+[dev-dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
+[features]
+trace-keys = []

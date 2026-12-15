@@ -1,0 +1,65 @@
+# Implementation progress
+
+_Last updated: 2026-12-15._
+
+This tracks what has been built against `PLAN.md` and what remains. Phase 0
+(feasibility) is complete locally; Phase 1 (MVP) is substantially implemented
+but the real-game companion-mod test still needs a machine with Balatro.
+
+## Phase 0 — Feasibility spike
+
+| Item | Status | Notes |
+|---|---|---|
+| Sim embed spike | ✅ Done | `vendor/antezero-sim` (upstream commit `4475dad…`, MIT) with additive `BalEnv::from_game`. `tests/observation.rs` checks byte-identical obs/sel/mask/specs/hctx between live env buffers and `Game::from_dump` → `from_game` on multiple seeds/states, including blind-select not being auto-advanced. |
+| Policy port spike (candle) | ✅ Done | `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}`. Verified against upstream torch policy: **960/960 actions and 960/960 picks identical** across blind select, hand select, shop, all five pack types (barlo-green, 8 seeded games). Value logits max abs diff ~1e-5. 43-state golden fixture committed at `tests/data/golden_fixture.jsonl`; script to regenerate in `scripts/make_golden.py`. |
+| Weight export | ✅ Done (script) | `scripts/export_inference.py` writes `model.safetensors` + `model.json` from `model.pt` (torch state-dict names preserved). Needs to land in the public `barlo` repo with registry v1.1 fields (PLAN §8). |
+| Mod spike (real Balatro) | ⚠️ Not yet run in-game | Standalone Lovely-only mod implemented (`mod/barlo-client/`) and Lua-syntax/smoke tested; serializer ported field-for-field from upstream `state.lua`. Must be hand-tested in a real Balatro 1.0.1o + Lovely 0.10.0 install (capture dumps at each decision state and validate `from_dump`). |
+| Tauri spike | ✅ Done | Tauri 2 shell compiles (`cargo check -p barlo-client`) with background watcher, registry fetch, model download/import, Ask button, mod install/uninstall, settings and logs. |
+
+## Phase 1 — MVP
+
+| Area | Status | Notes |
+|---|---|---|
+| Onboarding/game detection | ✅ Core + UI | Steam `libraryfolders.vdf` parsing, Windows/macOS/Linux paths, Proton save dir detection, manual folder picker/input fallback. |
+| Mod install/backup/restore/health | ✅ Done | Pinned Lovely v0.10.0 assets + SHA-256, tar.gz/zip extraction, refuse non-Lovely `winmm.dll`, `.barlo-backup` restore, manifest, hash health check. Unit tested. |
+| Game watcher | ✅ Done | 200 ms poll, lock file skip, 8 MB cap, seq tracking, corrupt retries (3 then waiting), stale detection (>10 s), version soft-warning. Unit tested. |
+| State → observation | ✅ Done | Exact upstream encoder via vendored sim; `obs_hide_face_down: true`. |
+| Inference pipeline | ✅ Done | CPU candle policy, greedy action + 5-step card picker + HandMasker; ~30 ms/decision in release on the dev machine. |
+| Ask button + recommendation panel | ✅ Done | Friendly action label, highlighted cards, confidence %, critic value, model name/headline disclaimer, error states. |
+| Model manager | ✅ Mostly | Registry fetch with ETag/offline cache, schema version rejection, resumable SHA-256-verified downloads with progress/cancel, per-revision store, update tracker + UI Download/Later banner. **Blocked on barlo repo:** live registry lacks `safetensors_*` fields; local import workaround in UI. |
+| Error states | ✅ Done | No game, mod not installed, waiting/no state, stale state, game version warning, no model, model load/inference failure; one-click fixes where applicable. |
+| Logs | ✅ Done | Rotating local log file, viewable in Settings. |
+| CI | ✅ Added | `.github/workflows/ci.yml` (fmt, clippy -D warnings, tests, Tauri check across 3 OS), `parity.yml` (downloads pinned model, exports safetensors, runs golden parity gate), `release.yml` (unsigned installers + checksums + attestations). |
+| Real-game/manual verification | ⏳ Remaining | Fresh Windows/macOS zero-terminal walkthrough; real Balatro + Lovely mod capture; clean-VM uninstall checklist. |
+| MacOS/Lovely launch | ⚠️ Caveat | Lovely on macOS requires launching via `run_lovely_macos.sh` (not through Steam). The setup screen notes this; a future helper could launch the game directly. |
+
+## Phase 2 — Ship v1.0 (not started)
+
+- Tauri updater plugin wiring + signed updates (`scripts/gen_keys.sh`, release workflow signing secrets).
+- Windows EV/standard signing / Apple Developer ID notarization (decided: unsigned v1.0 with GUI-only first-launch instructions + SHA-256 + attestations).
+- SmartScreen/Gatekeeper help page, Steam Deck/Linux polish, performance/RAM pass, website/README download page, Nexus Mods submission review.
+- Optional opt-in telemetry (currently none; local-only by design).
+
+## Phase 3 — Later
+
+Not planned now (PLAN §10).
+
+## Open technical notes
+
+- Upstream `sim` crate did not expose a way to build the observation from a
+  dumped `Game`; we vendored the crate and added `BalEnv::from_game` (13 lines
+  + doc comment). Keep that patch minimal when re-pinning upstream.
+- `scripts/export_inference.py` is currently in this repo; it should be moved
+  to the public `barlo` repo (`scripts/export_inference.py` per PLAN §8) and
+  registry entries updated with `safetensors_file`, `safetensors_sha256`,
+  `safetensors_bytes`, `min_client_version`.
+- Golden fixture in `tests/data/golden_fixture.jsonl` is a 43-state smoke
+  corpus (~1.9 MB). The full 960-state corpus was generated and verified
+  locally; publish it as a pinned release asset for CI when the release exists.
+- The companion mod reads `barlo_config.json` from Balatro's save directory via
+  `love.filesystem` (a copy is also kept in the mod folder); the app writes it
+  there through the Setup/Settings controls.
+- While settled at a decision point the mod refreshes the wrapper timestamp
+  every 2 s with the same `seq` (a heartbeat). The watcher uses the observation
+  fingerprint so a heartbeat does not clear the recommendation, while a closed
+  game goes stale after 10 s.
