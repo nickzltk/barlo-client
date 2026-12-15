@@ -1,0 +1,506 @@
+# Barlo Client — Full Implementation Plan
+
+**Status:** approved plan (2026-12-15). This document is the complete guide for
+building the Barlo desktop client. It is written so an engineer (or AI agent)
+with no prior context can execute it top to bottom.
+
+---
+
+## 1. What we are building
+
+A **desktop application** that:
+
+1. lets the user **download and switch between the published Barlo models**
+   (from the public `nickzltk/barlo` model registry on Hugging Face);
+2. **reads the user's running Balatro game** and shows the current state
+   (deck, stake, ante, blind, score, hand, jokers, money);
+3. has a big **"What would Barlo do?"** button that shows the model's
+   recommended action (e.g. "Play Pair: A♠ 10♥ 10♣ …" with the chosen cards,
+   or "Buy #2: Blueprint", with the policy's confidence/value);
+4. **updates itself** and **tells the user when a new model drops**;
+5. is **super non-technical**: download an installer, click, done. No
+   terminal, no Python, no Rust, no manual file copying.
+
+**Non-goals for v1.0:** executing actions in the game ("let Barlo play"),
+search/overlays, mobile, training, saving/modifying runs.
+
+### User story (acceptance target)
+
+> A friend installs the app from a GitHub release (or later Nexus Mods).
+> First launch finds their Steam copy of Balatro, installs the tiny
+> companion mod with one click (with backup + restore). They start a run,
+> get stuck in the shop, press **"What would Barlo do?"**, and get an
+> understandable recommendation in < 1 second. Two weeks later the app
+> shows "Barlo Green updated to v2 (+3.9% win rate) — download?" and a
+> click installs the new model. Nothing ever asks for a terminal or admin.
+
+---
+
+## 2. Key architectural decision: separate app + invisible companion mod
+
+Reading a running Balatro (LÖVE/LuaJIT) from *outside* the process reliably
+has exactly two practical options:
+
+- **Memory reading / DLL hooking of the game process.** Fragile across game
+  versions, platform-specific, antivirus-flagged. Rejected.
+- **A tiny Lua mod inside the game that serializes the game state.**
+  This is the proven pattern used by upstream AnteZero (`mod/`, MIT) and
+  `contrafy/balatro` (Lovely-only HTTP bridge, MIT). Balatro mods load via
+  the **Lovely injector**, a community-standard loader.
+
+So the product is:
+
+- **Barlo Client** (the separate desktop app) — UI, model download, state
+  reading, inference, updates.
+- **Companion Lua mod** — ~1 small folder, **auto-installed by the app with
+  one click** (no Steamodded required), read-only: it only writes a JSON
+  snapshot of the game state to the Balatro save directory at each decision
+  point. The end user never touches a file.
+
+This satisfies "separate application" while being honest that *some*
+in-game component is technically required to read state.
+
+---
+
+## 3. Architecture
+
+```
+┌─────────────────────────── Balatro (game process) ───────────────────────────┐
+│  Lovely injector (version.dll, installed by app into game dir, backed up)     │
+│  └─ Mods/barlo-client/ (Lua companion mod)                                     │
+│       • on decision point → serialize G.GAME (H.state "az_state" format)      │
+│       • love.filesystem.write(save_dir, "barlo_state.json") + lock file       │
+└───────────────────────────────────────────────────────────────────────────────┘
+                              │  (local filesystem only, no sockets in v1)
+                              ▼
+┌────────────────────────── Barlo Client (desktop app) ────────────────────────┐
+│  Tauri 2 shell (Rust core + system webview UI)                                │
+│   • Game watcher: polls barlo_state.json (200 ms), parses & validates         │
+│   • State→observation: upstream `sim` crate, `SimGame::from_dump` →           │
+│     `BalEnv` 8,282-float observation (face-down cards hidden)                 │
+│   • Policy: Rust port of the Policy transformer (candle), weights from        │
+│     model.safetensors (+ model.json) — greedy action + card picks             │
+│   • Model manager: fetches public models/registry.json, download w/           │
+│     SHA-256 verification, per-revision storage, update notifications          │
+│   • Mod manager: detect game (Steam/itch/GOG/manual), install/backup/         │
+│     uninstall companion mod + Lovely, health check                           │
+│   • Updater: Tauri updater against signed GitHub releases                     │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+No network component touches game state: the dump stays on the user's
+machine and inference runs locally.
+
+---
+
+## 4. Tech stack and why
+
+| Layer | Choice | Why | Alternatives rejected |
+|---|---|---|---|
+| App shell | **Tauri 2** (Rust + native webview) | Small installers (~10–20 MB), Rust core lets us embed the simulator + policy directly, built-in cross-platform updater, per-user installs, no runtime downloads | Electron (300+ MB, Node runtime, worse "contained" story); Flutter (would need FFI for Rust anyway); Qt/C++ (poor web UI ergonomics); Python+PySide (forces Python on end users — unacceptable) |
+| UI | Web (HTML/CSS/JS in webview) | Fast to make a friendly UI; reuse the barlo replay viewer styling | Native controls (more platform work) |
+| Inference | **candle** (Rust ML) port of the Policy | No Python/torch on user machines, ~1–2 MB model runtime, CPU ~25–50 ms/decision, same language as app | Bundled CPython+torch (~200–400 MB, slower startup, more surface area — kept as **fallback**); ONNX via tract (exporting the 5-step card picker + dynamic masks is painful) |
+| Game state → observation | **Embed upstream `sim` crate** (pinned commit, git dependency, MIT) | We must reproduce the exact 8,282-float observation; `SimGame::from_dump` + `BalEnv` already do this bit-for-bit. Re-implementing the encoder by hand is the #1 way to get subtly wrong advice | Hand-porting obs.rs (thousands of edge cases) |
+| State dump from game | Port of upstream AnteZero `mod/src/state.lua` (MIT, same format `from_dump` expects) | Proven serializer, exact format match with the sim | Writing a new serializer (risk of drift) |
+| Mod loading | **Lovely injector** (pinned version from its official GitHub releases, checksum-verified) | Community standard, supports Windows/macOS/Linux game builds | Steamodded (heavier, more update churn; not needed for a read-only mod) |
+| Mod↔app channel (v1) | **File-based JSON in Balatro's save dir** (`barlo_state.json` + `.lock`), polled | Zero socket libraries in LuaJIT, works on all OSes, trivially debuggable, no port conflicts | LuaJIT TCP server (needs bundled luasocket per-platform; v2 upgrade path) |
+| App updates | **Tauri updater** + GitHub Releases | Signed, built-in, tiny | Custom downloader (reinventing) |
+| Model distribution | Existing HF `nickzltk/barlo` + `models/registry.json` | Already pinned/verified | New CDN |
+| CI | GitHub Actions | Matrix builds/tests for Windows/macOS/Linux, release assets + signatures | — |
+
+**Fallback if the candle port hits a wall (decided in Phase 0):** ship a
+"heavy" build that bundles a minimal CPython 3.12 + CPU torch + `barlo`
+package as a sidecar process, same UI. The Rust boundary must be isolated
+behind an `InferenceEngine` trait so the swap is cheap.
+
+---
+
+## 5. Component specifications
+
+### 5.1 Companion Lua mod (`mod/`)
+
+- Folder `barlo-client/` inside Balatro's `Mods` directory, loaded by Lovely
+  (`main.lua`).
+- **No Steamodded dependency.** Lovely alone can load mods.
+- **Read-only.** Never calls `G.FUNCS.*`, never writes saves/profiles.
+- On each game update, if the game is at a **settled decision point**, write
+  a snapshot:
+  - Decision states (verify empirically in Phase 0, reference upstream
+    `mod/src/core.lua` `is_settled()`): `SELECTING_HAND`, `BLIND_SELECT`
+    (blind selection), `SHOP`, `TAROT_PACK`, `PLANET_PACK`, `SPECTRAL_PACK`,
+    `STANDARD_PACK`, `BUFFOON_PACK` — all gated on `G.STATE_COMPLETE` and
+    no open menus.
+  - Content = **the exact `H.state` dump shape** produced by upstream
+    `mod/src/state.lua` (`az_state`), which `SimGame::from_dump` parses.
+    Copy that serializer into `mod/src/state.lua` with its MIT header;
+    keep field-for-field compatibility. **Do not "simplify" it.**
+  - Metadata wrapper: `{"seq": N, "ts": unix_ms, "state": <az_state>}`.
+  - Atomicity: write `barlo_state.lock` → write `barlo_state.json` →
+    remove lock. (If `love.filesystem` lacks rename, the lock file is the
+    contract; app skips locked files.)
+  - Location: `love.filesystem.getSaveDirectory()/barlo_state.json`
+    (per-user writable; **never** the game install dir, which may be under
+    Program Files).
+  - Settings via `barlo_config.json` in the mod folder (written by the app):
+    `{"enabled": true, "poll_ms": 200}`.
+- Hidden info: the dump contains everything the game knows, but the
+  *observation builder* must run with `obs_hide_face_down: true` so the UI
+  shows the same view a human has. The mod must also mask face-down jokers
+  in any UI-side "state summary" the app shows (reuse the obs decoder rules
+  from barlo, or better: always render from the observation, never from the
+  raw dump).
+- Attribution: MIT header referencing upstream AnteZero in every copied
+  file + `THIRD_PARTY_NOTICES.md`.
+
+### 5.2 Game watcher + state→observation (Rust)
+
+- Poll the state file (200 ms) when the game process is running; on `seq`
+  change: parse, size-cap the JSON (≤ 8 MB), then `SimGame::from_dump`.
+- Build observation: `BalEnv` with the same options as published evaluation
+  (`max_steps`, `endless_ante` irrelevant for a single decision,
+  `obs_hide_face_down: true`, `disable_softlocks`, `reorder_mask: false`).
+  Read the exact 8,282-float buffer + 44-float selection + action mask +
+  `sel_specs` + `hand_ctx` — same inputs `barlo/play/runner.py::_policy_step`
+  builds. Keep `barlo`'s decoder to render friendly names.
+- Do NOT re-derive action legality yourself; use the sim's mask.
+- Handle: game closed, mid-run loading, paused menus, game version mismatch
+  (see §6), corrupted/truncated file (retry 3×, then "waiting for game").
+
+### 5.3 Policy port (candle) + weight export
+
+Reference implementation: upstream
+`agent/src/antezero_agent/models/{policy.py,layers.py,hand_select.py}` at the
+same pinned commit. Port, in order:
+
+1. `Policy.__init__` — embeddings (center/rank/suit/… vocabularies, deck_emb,
+   stake_emb), `FastEncoder`-equivalent 8× layers (d_model 384, 12 heads),
+   value head (`value_bins=0` scalar), 152-action head, selection heads
+   (`sel_vmap`, `sel_ht`, `sel_cond`, `sel_stop`, `hand_emb`), card picker
+   (`pick_cards`).
+2. `action_dist` masking (logits + mask → softmax), greedy argmax.
+3. Card picker: 5-step loop with `chosen`/`count`/`cond` accumulators,
+   stop token, boss `HandMasker` logic over `hctx` (HS_CTX=32 ints,
+   `HCTX_FORCED=1<<9`), `hand_info` prep (`_prep_hand_info`, `_eval_hand`).
+4. Numeric parity requirements: float32 everywhere, same op order
+   (layernorm eps, attention scale, activations, softmax). The **argmax**
+   must match torch exactly; logits may differ in last ulp.
+5. Weight format: add a Barlo export step (§8) producing
+   `model.safetensors` + `model.json` (architecture config + tensor names,
+   one-to-one with the torch state_dict). The client loads safetensors with
+   `candle`'s loaders. **Do not parse `model.pt`** in the client (torch
+   pickle is not a user-facing format).
+6. Golden tests (mandatory gate, see §7 CI):
+   - barlo repo generates a corpus: random games across decks/stakes →
+     for every decision store (obs, mask, specs, hctx, torch greedy action,
+     picks) as JSONL/parquet;
+   - client CI replays the corpus through the candle port and requires
+     **100% identical actions and picks** on the full corpus before any
+     release. Add the corpus as a pinned GitHub release asset.
+
+Fallback (`if Phase 0 shows parity too hard`): `InferenceEngine` trait with a
+second implementation spawning a bundled python/torch sidecar; but budget
+real effort on the port first — it is the core product risk and also the
+biggest long-term win (tiny, fast, contained).
+
+### 5.4 Model manager
+
+- Source of truth: the public barlo repo
+  `https://raw.githubusercontent.com/nickzltk/barlo/main/models/registry.json`
+  (fetch at startup + manual refresh; keep ETag; schema-validate;
+  reject unknown `version`).
+- Per model, client needs new fields (added in §8):
+  `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`,
+  `min_client_version`. Old models without them are shown as
+  "update the app/registry" — never guessed.
+- Download from `https://huggingface.co/<hf_repo>/resolve/<revision>/<file>`
+  with progress + cancel + resume (Range requests), verify SHA-256 & size
+  before use, then an internal "ready" marker.
+- Storage: `$APPDATA/barlo-client/models/<model-id>/<revision>/…`
+  (never overwrite an old revision → old weights preserved per user's
+  earlier concern). UI shows size, date, and a delete button.
+- Update notifications: persist last-seen `(model_id → revision)`; on change,
+  show "New model available: barlo-green v<rev-short> — <headline>" with
+  Download/Later. Link to the model card on HF.
+- Cache the registry fetch failure silently (offline: use last good copy,
+  show "offline" badge).
+
+### 5.5 App shell (Tauri)
+
+Screens:
+1. **Onboarding wizard:** find Balatro (Steam libraryfolders.vdf on
+   Windows/Linux/Proton paths, common macOS paths, manual browse), explain
+   the companion mod in one sentence, **Install mod** (with backup) →
+   "Game detected ✓".
+2. **Dashboard:** run summary (deck/stake/ante/blind/score/hand/jokers/$),
+   big **What would Barlo do?** button, model selector dropdown, "refresh"
+   and "mod health" status chip.
+3. **Recommendation panel:** plain-language action ("Play Full House: 9♣
+   10♠ 10♦ 10♥ 9♥"), highlighted hand cards, why-information (action type,
+   confidence %, critic value if available), disclaimers ("Barlo Green, 36%
+   Gold win rate — it's advice, not gospel").
+4. **Model manager:** list/install/delete/switch models, update notes.
+5. **Settings:** mod install/uninstall (with restore), poll rate, telemetry
+   opt-in, logs folder, check for updates.
+6. **Error states (designed, not an afterthought):** game not running; mod
+   not installed; game version unsupported; state file stale; model not
+   downloaded; inference failed → each with a one-click fix.
+
+Non-functional: start to recommendation < 1 s (typical ~50–150 ms); app
+idle RAM target < 150 MB; single instance; works offline except model
+download/updates.
+
+### 5.6 Auto-update + releases
+
+- Tauri updater plugin; update metadata JSON generated per release; binaries
+  signed with a **minisign/ed25519 key kept in CI secrets** (generate
+  offline: `scripts/gen_keys.sh`, private key never committed).
+- Installers: Windows **NSIS per-user** (no admin), macOS **DMG**
+  (universal or arm64+x86_64), Linux **AppImage** + **.deb**.
+- Unsigned-build reality check: Windows SmartScreen and macOS Gatekeeper will
+  warn until code signing certs exist (EV cert for Windows; Apple Developer
+  ID + notarization for macOS). v1.0 must at minimum ship
+  SHA-256 checksums + GitHub attestations; signing is a fast-follow.
+- Releases trigger: tag `v*` → CI builds matrix → tests (incl. golden
+  inference corpus) → sign → upload assets + updater manifest.
+
+---
+
+## 6. Version compatibility & known risks (Balatro)
+
+- The simulator/observation chain is pinned to **Balatro 1.0.1o**. The app
+  reads the installed game version (from the dump if present, else from the
+  mod's own `G.GAME` version fields) and shows a yellow warning if it is not
+  1.0.1o ("Barlo's training target is 1.0.1o; advice may be off until the
+  simulator updates"). The mod must never hard-crash newer versions — wrap
+  serialization in `pcall` and report `"error"` in the dump.
+- If Balatro 1.1 changed state layout, upstream AnteZero is the lead project
+  to track; pin a new upstream commit only after its tests pass and after
+  re-running the golden corpus. Never hot-patch format logic.
+
+---
+
+## 7. Security & safety model (must-read)
+
+1. **No admin rights.** Per-user install dirs; NSIS `RequestExecutionLevel
+   user`.
+2. **Writes are limited to:** app data dir (`$APPDATA/barlo-client`),
+   Balatro save dir (the two state files), and — only during explicit mod
+   install — the game dir (`Mods/barlo-client/` and the Lovely
+   `version.dll`). Everything else is read-only.
+3. **Backup & restore:** before writing `version.dll` the app stores a copy
+   (`version.dll.barlo-backup`); if a non-Lovely `version.dll` exists, it
+   refuses and tells the user. Uninstall removes exactly the files it
+   created and restores the backup.
+4. **Network:** HTTPS only; every download (Lovely, models, updater
+   artifacts) pinned by URL + SHA-256; updater artifacts additionally
+   signature-verified. No other network traffic; no telemetry by default
+   (opt-in anonymous "app version + model id" ping only).
+5. **No execution of game actions in v1** (advisor only). A future
+   "apply/auto-play" mode must be off by default and documented.
+6. **Game state never leaves the machine.** Inference is local.
+7. **Mod is read-only:** it writes only its two state files in the save
+   dir; a hash of the mod folder is shown in the app's about box.
+8. **Lovely risk disclosure:** Lovely is a DLL loader placed in the game
+   dir — exactly what the Balatro modding community uses, but it is still a
+   game-folder modification. Pinned official version + checksum; one-line
+   plain-language explanation during install; optional (app can run in
+   "models only" mode without it).
+9. **Robustness:** all mod code in `pcall`; oversized/truncated dumps
+   ignored; the app never blocks the game; log rotation; no process
+   injection beyond Lovely; no global hotkeys; no autostart without opt-in.
+
+---
+
+## 8. Changes needed in the public `barlo` repo (do these in Phase 0/1)
+
+1. `scripts/export_inference.py` — loads a registry model and writes
+   `model.safetensors` + `model.json` (tensor name mapping for the candle
+   port) into the model folder; CI/publish flow uploads them to HF with the
+   weights. Document the mapping in `docs/ARCHITECTURE.md`.
+2. `scripts/dump_inference_corpus.py` — plays N random games (all decks,
+   mixed stakes) and records per-decision `(obs, mask, specs, hctx, action,
+   picks)`; CI job publishes `inference-corpus-v1` release asset.
+3. `models/registry.json` v1.1 fields (backwards compatible):
+   `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`,
+   `min_client_version` per model. Bump registry `"version"` only if
+   required; clients must reject `version > supported`.
+4. Keep `model.pt` as-is for torch users; the client only ever uses
+   safetensors.
+
+---
+
+## 9. Repository layout (`nickzltk/barlo-client`)
+
+```
+PLAN.md                      # this document (living)
+README.md                    # product pitch, download links, screenshots
+LICENSE                      # GPL-3.0-or-later (match barlo)
+THIRD_PARTY_NOTICES.md       # AnteZero (MIT), Lovely (check license), candle (MIT/Apache)
+mod/
+  barlo-client/main.lua      # loader
+  barlo-client/src/state.lua # ported az_state serializer (MIT header)
+  barlo-client/src/config.lua
+  barlo-client/mod.json      # mod manifest (Lovely)
+src-tauri/
+  src/main.rs                # app bootstrap
+  src/game/{watcher.rs, install.rs, backup.rs, paths.rs}
+  src/inference/{engine.rs, policy/*.rs, obs.rs, parity.rs}
+  src/models/{registry.rs, download.rs, store.rs, updates.rs}
+  src/updater.rs
+  src/logging.rs
+  tauri.conf.json
+ui/                          # webview frontend (dashboard, ask, models, settings)
+tests/
+  parity/                    # golden corpus runner (CI-gated)
+  unit/
+scripts/
+  gen_keys.sh                # updater signing keypair
+  make_release.sh            # updater manifest + checksums
+.github/workflows/
+  ci.yml                     # fmt, clippy, unit tests (3 OS)
+  parity.yml                 # golden inference parity (blocking)
+  release.yml                # build installers, sign, updater manifest
+```
+
+---
+
+## 10. Phased roadmap
+
+### Phase 0 — Feasibility spike (~1 week) — **all gates must pass before MVP**
+
+1. **Sim embed spike:** tiny Rust binary: read a sample `az_state` dump
+   (generate one from barlo's simulator `Game.state_json()`), call
+   `SimGame::from_dump`, build the BalEnv observation, assert it equals the
+   observation the barlo evaluator produced for the same state. Gate:
+   byte-identical obs on ≥ 50 varied states.
+2. **Policy port spike:** candle port + `export_inference.py`; compare
+   greedy action/picks vs torch on the same states. Gate: 100% match on ≥
+   500 decisions. Decide candle vs sidecar fallback here.
+3. **Mod spike (on a real machine with Balatro + Steam):** install Lovely +
+   mod by hand; capture dumps at every decision state; validate
+   `from_dump` parses them; verify face-down masking, packs, shops, bosses.
+   Gate: dumps from a real game round-trip through the sim obs.
+4. **Tauri spike:** hello app + updater plugin + model download with
+   checksum. Gate: end-to-end skeleton demo.
+
+### Phase 1 — MVP (~3–4 weeks)
+
+Onboarding wizard → mod install/backup/uninstall → game watcher → inference
+pipeline → **Ask button + friendly recommendation panel** → model manager
+(download/switch/delete/update notifications) → error states → logs →
+GitHub CI building unsigned installers for Windows/macOS/Linux.
+
+**Acceptance:** the user story in §1 works on a fresh Windows 11 machine and
+a fresh macOS machine with zero terminal use; uninstall leaves no residue
+(verify with a clean-VM checklist script).
+
+### Phase 2 — Ship v1.0 (~2 weeks)
+
+Signed auto-update (minisign) + release runbook; SmartScreen/Gatekeeper
+handling documented; crash/error telemetry (opt-in); Steam Deck/Linux
+(Proton path) polish; performance pass (< 1 s, < 150 MB RAM); website or
+README download page; decide Nexus Mods submission (rules review, then
+submit if allowed).
+
+**Acceptance:** `make_release.sh v1.0.0` produces signed artifacts + updater
+manifest; an installed v0.9 updates itself to v1.0.0 silently; a model
+registry bump produces an in-app notification.
+
+### Phase 3 — Later (not planned now)
+
+Apply/auto-play mode (default off), in-game overlay panel, search assist,
+more model metadata (changelogs), mobile companion (read-only), Nexus Mods
+listing.
+
+---
+
+## 11. Pitfall checklist (give this to whoever builds it)
+
+1. **Never re-implement the observation encoder** — embed the pinned
+   upstream `sim` crate and call its `BalEnv`. This is the single most
+   common way AI-advice projects drift from their trained model.
+2. **Pin everything:** upstream commit, Lovely version, candle version,
+   Cargo.lock, registry revision. Update deliberately + re-run parity.
+3. **Write the state file to the save directory, not the game directory**
+   (Program Files is not writable without admin).
+4. **Atomic file writes** (lock file or tmp+rename); the app must survive
+   torn files and game crashes.
+5. **Hidden info:** build obs with `obs_hide_face_down: true`; never render
+   UI from the raw dump; face-down jokers show as "?".
+6. **Only act at settled decision points**; ignore dumps during
+   transitions/menus or you will advise on a half-updated state.
+7. **Numerical parity is a release gate**, not a nice-to-have: float32,
+   same op order, same layernorm eps/attention scale; test on ≥ thousands of
+   decisions incl. packs, bosses (The Eye/The Mouth), Blueprint/Brainstorm,
+   reorder states, and hidden cards.
+8. **Registry schema versioning:** clients reject unknown registry versions;
+   never silently reinterpret fields.
+9. **Keep old model revisions** (store by revision) — users test multiple
+   models and we already promised old weights are not silently discarded.
+10. **Backup before touching `version.dll`**; refuse to overwrite a
+    non-Lovely file; uninstall restores exactly.
+11. **Balatro version check** (1.0.1o) with a soft warning, never a crash;
+    `pcall` the whole mod update body.
+12. **Signing keys:** updater private key in CI secrets only; test the
+    tamper path (bad signature must refuse).
+13. **Windows SmartScreen / macOS Gatekeeper** expectations documented; do
+    not ship a "run this terminal command" workaround — that defeats the
+    product goal.
+14. **No admin rights anywhere** in the install/run path.
+15. **Local-only by design:** no cloud inference, no state uploads; if
+    telemetry is added, opt-in and audited.
+16. **Attribution:** MIT headers for ported AnteZero files; license check
+    for Lovely distribution before bundling (Phase 0 task: read its license;
+    if it forbids redistribution, download it from the official release in
+    the installer instead of bundling).
+17. **Cross-platform file paths:** use `dirs`/`pathbuf` everywhere; Proton
+    save dirs differ (`compatdata/2379780/pfx/...`) — autodetect from
+    `libraryfolders.vdf`.
+18. **Multiple profiles:** the save dir is shared; the mod writes one file,
+    include profile id (`G.SETTINGS.profile`) in the wrapper so the app can
+    show which run it is reading.
+19. **UI language:** plain words, no ML jargon, always show the current
+    model name and its win rate as context.
+20. **Logs:** everything the app does is in a local log with rotation; the
+    "report a problem" button bundles it (opt-in).
+
+---
+
+## 12. Open questions (record decisions here)
+
+- Signing: budget/accounts for Windows EV cert and Apple Developer ID?
+- Telemetry: acceptable to add opt-in "app version + model id" ping?
+- Nexus Mods: submission rules review (done in Phase 2).
+- App icon/branding.
+- Should the app also offer the existing **replay viewer** (watch a sim game)
+  for users who don't own Balatro? (Likely yes, cheap: reuse barlo's HTML
+  viewer — note as Phase 1 stretch.)
+
+---
+
+## 13. Pinned references (verify before starting)
+
+- Upstream AnteZero: `github.com/namecallfilter/antezero`, commit
+  `4475dadcdebca50653143f1a6d8185f82c69ddc3` — `sim/` (crate with
+  `from_dump` + `BalEnv` obs), `agent/src/antezero_agent/models/` (Policy),
+  `mod/src/state.lua` (serializer), `mod/src/core.lua` (settled checks).
+- Lovely injector: `github.com/ethangreen-dev/lovely-injector` (check
+  current release + license before bundling).
+- candle: `github.com/huggingface/candle` (MIT/Apache-2.0).
+- Contrafy bridge (read-only HTTP mod pattern, MIT):
+  `github.com/contrafy/balatro` (`game_mod/`).
+- Barlo public repo: `github.com/nickzltk/barlo` — `models/registry.json`,
+  `src/barlo/play/decoder.py` (friendly names), `docs/SEED-HYGIENE.md`.
+- HF models: `huggingface.co/nickzltk/barlo`.
+
+---
+
+## 14. Definition of done (v1.0)
+
+A non-technical person with Steam + Balatro can: download one installer →
+click install (no admin) → open app → "Balatro found ✓ Install companion
+mod?" → click → start a run → press **What would Barlo do?** → read an
+understandable recommendation in < 1 s → get a friendly toast when a new
+model drops → click download → app auto-updates itself. Everything it ever
+writes is removable via the app's Uninstall, including the mod and backups.
+No terminal, no Python, no admin rights, no state leaving the machine.
