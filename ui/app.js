@@ -51,14 +51,13 @@ function shortRev(rev) {
   return rev ? String(rev).slice(0, 8) : "";
 }
 
-function baseName(p) {
-  if (!p) return "";
-  return p.split(/[\\/]/).filter(Boolean).pop() || "";
-}
-
-function installedRevision(card) {
-  const b = baseName(card.installed_path);
-  return b || card.revision;
+function fmtDate(secs) {
+  if (!secs) return "";
+  try {
+    return new Date(secs * 1000).toLocaleDateString();
+  } catch (_) {
+    return "";
+  }
 }
 
 function stateKey(st) {
@@ -281,8 +280,20 @@ const actions = {
     S.downloads[modelId] = { downloaded: 0, total: 0 };
     renderIfChanged();
     try {
-      await invoke("download_model_cmd", { modelId });
-      showToast("Model downloaded and verified.", "good");
+      const res = await invoke("download_model_cmd", { modelId });
+      const rev = res && res.installed ? shortRev(res.installed.revision) : shortRev(modelId);
+      let msg = "Model downloaded and verified.";
+      if (res && res.activated && res.previous_revision) {
+        msg = `Updated to rev ${rev} and now active.`;
+      } else if (res && res.activated) {
+        msg = `Installed rev ${rev} and selected it.`;
+      }
+      if (res && res.prune_failures && res.prune_failures.length) {
+        msg += ` Old revision cleanup failed (${res.prune_failures.join("; ")}) — delete it from the Models list.`;
+        showToast(msg, "bad");
+      } else {
+        showToast(msg, "good");
+      }
       delete S.downloads[modelId];
     } catch (e) {
       const msg = String(e && e.message ? e.message : e);
@@ -562,9 +573,7 @@ function renderSidebar() {
   const dash = S.dashboard;
   const chipModel = document.getElementById("chip-model");
   if (dash && dash.selected_model) {
-    const card = dash.models.find(
-      (m) => m.id === dash.selected_model && installedRevision(m) === dash.selected_revision
-    );
+    const card = dash.models.find((m) => m.id === dash.selected_model);
     const name = card ? card.display_name : dash.selected_model;
     chipModel.textContent = "Model: " + name;
     chipModel.className = "chip good";
@@ -747,19 +756,23 @@ function playView() {
 }
 
 function renderModelSelector(dash) {
-  const installedCards = dash.models.filter((m) => m.installed);
-  if (!installedCards.length) {
+  const options = [];
+  for (const m of dash.models) {
+    for (const r of m.installed_revisions || []) {
+      options.push({ modelId: m.id, revision: r.revision, display: m.display_name || r.revision });
+    }
+  }
+  if (!options.length) {
     return `<span class="badge warn">No model installed</span><button class="secondary" data-action="goModels">Get a model</button>`;
   }
   const currentId = dash.selected_model;
   const currentRev = dash.selected_revision;
   return `<label class="small muted">Model
     <select id="model-select" onchange="barlo.selectFromSelect(this)">
-      ${installedCards
-        .map((m) => {
-          const rev = installedRevision(m);
-          const selected = m.id === currentId && rev === currentRev;
-          return `<option value="${esc(m.id)}||${esc(rev)}" ${selected ? "selected" : ""}>${esc(m.display_name)} (${esc(shortRev(rev))})</option>`;
+      ${options
+        .map((o) => {
+          const selected = o.modelId === currentId && o.revision === currentRev;
+          return `<option value="${esc(o.modelId)}||${esc(o.revision)}" ${selected ? "selected" : ""}>${esc(o.display)} (${esc(shortRev(o.revision))})</option>`;
         })
         .join("")}
     </select>
@@ -779,7 +792,7 @@ function modelsView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
   let html = `<div class="page-head">
-    <div><h1>Models</h1><p class="sub">Published Barlo models are downloaded once, checked against their SHA-256, and stored by revision so old weights are never silently overwritten.</p></div>
+    <div><h1>Models</h1><p class="sub">Published Barlo models are checked against their SHA-256 and stored by revision. Updating an active model switches to the verified revision and removes the superseded one; every installed revision stays listed below.</p></div>
     <div class="row">
       <button class="secondary" data-action="importLocalModel" ${S.busy.import ? "disabled" : ""}>Import local model folder…</button>
       <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>${S.busy.registry ? "Refreshing…" : "Refresh list"}</button>
@@ -796,12 +809,15 @@ function modelsView() {
     return html;
   }
   for (const m of dash.models) {
-    const rev = installedRevision(m);
-    const installedExact = m.installed && rev === m.revision;
-    const selected = dash.selected_model === m.id && dash.selected_revision === rev;
+    const revisions = m.installed_revisions || [];
+    const hasInstalled = revisions.length > 0;
+    const exactInstalled = revisions.some((r) => r.revision === m.revision);
+    const anySelected = revisions.some((r) => r.selected);
+    const newest = revisions.length ? revisions[0] : null;
     const dl = S.downloads[m.id];
     const busy = !!S.busy["dl:" + m.id];
     const pct = dl && dl.total > 0 ? Math.min(100, Math.round((dl.downloaded / dl.total) * 100)) : 0;
+    const downloadSize = fmtBytes(m.safetensors_bytes ?? (newest ? newest.bytes : null));
     html += `<div class="card model-card">
       <div class="head">
         <div>
@@ -809,27 +825,38 @@ function modelsView() {
           ${m.headline ? `<div class="headline">${esc(m.headline)}</div>` : ""}
         </div>
         <div class="row">
-          ${selected ? '<span class="badge good">Selected</span>' : ""}
-          ${m.installed ? `<span class="badge good">Installed ${esc(shortRev(rev))}</span>` : ""}
-          ${!m.downloadable && !m.installed ? `<span class="badge warn">Unavailable</span>` : ""}
-          ${m.installed && !installedExact && m.downloadable ? `<span class="badge gold">Update available</span>` : ""}
+          ${anySelected ? '<span class="badge good">Selected</span>' : ""}
+          ${hasInstalled ? `<span class="badge good">Installed${revisions.length > 1 ? ` · ${revisions.length} revisions` : ""}</span>` : ""}
+          ${!m.downloadable && !hasInstalled ? `<span class="badge warn">Unavailable</span>` : ""}
+          ${hasInstalled && !exactInstalled && m.downloadable ? `<span class="badge gold">Update available</span>` : ""}
         </div>
       </div>
       ${m.description ? `<div class="desc">${esc(m.description)}</div>` : ""}
       <div class="row small muted">
         <span class="badge">${esc(m.id)}</span>
-        <span class="badge">rev ${esc(shortRev(m.revision))}</span>
+        ${m.revision ? `<span class="badge">latest rev ${esc(shortRev(m.revision))}</span>` : ""}
         ${m.role ? `<span class="badge">${esc(m.role)}</span>` : ""}
-        ${m.installed_bytes ? `<span class="badge">${esc(fmtBytes(m.installed_bytes))} installed</span>` : ""}
         ${m.safetensors_sha256 ? `<span class="badge">SHA-256 ${esc(String(m.safetensors_sha256).slice(0, 12))}…</span>` : ""}
       </div>
-      ${m.unavailable_reason && !m.installed ? `<div class="banner warn" style="margin-top:10px">${esc(m.unavailable_reason)}</div>` : ""}
+      ${m.unavailable_reason && !hasInstalled ? `<div class="banner warn" style="margin-top:10px">${esc(m.unavailable_reason)}</div>` : ""}
+      ${hasInstalled ? `<div style="margin-top:10px">${revisions
+        .map((r) => `<div class="row spread" style="padding:8px 0;border-top:1px solid var(--border, #2a2f3a);gap:10px">
+          <div class="row small" style="flex-wrap:wrap">
+            <span class="badge ${r.selected ? "good" : ""}">rev ${esc(shortRev(r.revision))}${r.revision === m.revision ? " · latest" : ""}</span>
+            ${r.selected ? '<span class="badge good">Selected</span>' : ""}
+            <span class="muted">${esc(fmtBytes(r.bytes))}</span>
+            ${r.installed_at ? `<span class="muted">installed ${esc(fmtDate(r.installed_at))}</span>` : ""}
+            <span class="badge mono" title="${esc(r.sha256)}">${esc(String(r.sha256 || "").slice(0, 12))}…</span>
+          </div>
+          <div class="row">
+            ${!r.selected ? `<button class="secondary" data-action="selectModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Use this revision</button>` : ""}
+            <button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Delete</button>
+          </div>
+        </div>`).join("")}</div>` : ""}
       <div class="actions">
-        ${m.installed && !selected ? `<button class="secondary" data-action="selectModel" data-model="${esc(m.id)}" data-revision="${esc(rev)}">Use this model</button>` : ""}
-        ${m.installed && m.downloadable && !installedExact && !busy ? `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">Download update (${esc(fmtBytes(m.safetensors_bytes ?? m.installed_bytes))})</button>` : ""}
-        ${!m.installed && m.downloadable && !busy ? `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">Download (${esc(fmtBytes(m.safetensors_bytes ?? m.installed_bytes))})</button>` : ""}
+        ${hasInstalled && m.downloadable && !exactInstalled && !busy ? `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">Download update (${esc(downloadSize)})</button>` : ""}
+        ${!hasInstalled && m.downloadable && !busy ? `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">Download (${esc(downloadSize)})</button>` : ""}
         ${busy ? `<button class="danger" data-action="cancelDownload" data-model="${esc(m.id)}">Cancel download</button><span class="muted small">${pct}%${dl && dl.total ? ` · ${fmtBytes(dl.downloaded)} / ${fmtBytes(dl.total)}` : "starting…"}</span>` : ""}
-        ${m.installed ? `<button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-revision="${esc(rev)}">Delete</button>` : ""}
         ${m.hf_card_url ? `<button class="ghost" data-action="openCard" data-url="${esc(m.hf_card_url)}">Model card ↗</button>` : ""}
       </div>
       ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}

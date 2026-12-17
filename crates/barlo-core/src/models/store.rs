@@ -27,6 +27,18 @@ pub struct InstalledModel {
     pub installed_at: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneFailure {
+    pub revision: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneOutcome {
+    pub deleted: Vec<String>,
+    pub failures: Vec<PruneFailure>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ReadyMarker {
     model_id: String,
@@ -137,6 +149,28 @@ impl ModelStore {
             let _ = std::fs::remove_dir(parent);
         }
         Ok(true)
+    }
+
+    /// Delete every other ready revision of `model_id`, keeping
+    /// `keep_revision`. Other model ids are never touched. Deletion failures
+    /// are returned per revision so the caller can log/surface them; the
+    /// failed revision stays on disk and remains listed.
+    pub fn prune_other_revisions(&self, model_id: &str, keep_revision: &str) -> Result<PruneOutcome> {
+        let mut outcome = PruneOutcome::default();
+        for installed in self.list_installed()? {
+            if installed.model_id != model_id || installed.revision == keep_revision {
+                continue;
+            }
+            match self.delete_revision(&installed.model_id, &installed.revision) {
+                Ok(true) => outcome.deleted.push(installed.revision),
+                Ok(false) => {}
+                Err(e) => outcome.failures.push(PruneFailure {
+                    revision: installed.revision,
+                    error: e.to_string(),
+                }),
+            }
+        }
+        Ok(outcome)
     }
 
     /// Install an already exported local model directory (`model.safetensors`

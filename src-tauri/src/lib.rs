@@ -1,6 +1,6 @@
 //! Barlo Client — Tauri 2 desktop shell over `barlo-core`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,7 @@ use barlo_core::inference::{
 use barlo_core::logging::FileLogger;
 use barlo_core::models::{
     DEFAULT_REGISTRY_URL, InstalledModel, ModelStore, ModelUpdate, Registry, UpdateTracker,
-    download_model, fetch_registry,
+    activate_installed_revision, download_model, fallback_selection_after_delete, fetch_registry,
 };
 use barlo_core::{CLIENT_VERSION, SUPPORTED_GAME_VERSION};
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,17 @@ struct StateView {
     fingerprint: Option<String>,
 }
 
+#[derive(Serialize, Clone)]
+struct InstalledRevisionView {
+    revision: String,
+    path: String,
+    bytes: u64,
+    sha256: String,
+    installed_at: u64,
+    selected: bool,
+    matches_registry: bool,
+}
+
 #[derive(Serialize)]
 struct ModelCard {
     id: String,
@@ -176,12 +187,11 @@ struct ModelCard {
     downloadable: bool,
     unavailable_reason: Option<String>,
     installed: bool,
-    installed_path: Option<String>,
-    installed_bytes: Option<u64>,
     safetensors_sha256: Option<String>,
     safetensors_bytes: Option<u64>,
     hf_card_url: Option<String>,
     selected: bool,
+    installed_revisions: Vec<InstalledRevisionView>,
 }
 
 #[derive(Serialize)]
@@ -212,6 +222,15 @@ struct DownloadProgress {
     downloaded: u64,
     total: u64,
     phase: String,
+}
+
+#[derive(Serialize)]
+struct DownloadResult {
+    installed: InstalledModel,
+    activated: bool,
+    previous_revision: Option<String>,
+    pruned_revisions: Vec<String>,
+    prune_failures: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -548,21 +567,36 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
     let installed = inner.store.list_installed().unwrap_or_default();
     let settings = inner.settings.lock().map(|s| s.clone()).unwrap_or_default();
     let selection = effective_selection(&inner.store, &settings, registry.as_ref());
+    let revision_views =
+        |model_id: &str, registry_revision: Option<&str>| -> Vec<InstalledRevisionView> {
+            let mut revs: Vec<&InstalledModel> = installed
+                .iter()
+                .filter(|m| m.model_id == model_id)
+                .collect();
+            revs.sort_by(|a, b| {
+                b.installed_at
+                    .cmp(&a.installed_at)
+                    .then_with(|| a.revision.cmp(&b.revision))
+            });
+            revs.into_iter()
+                .map(|m| InstalledRevisionView {
+                    revision: m.revision.clone(),
+                    path: m.path.display().to_string(),
+                    bytes: m.bytes,
+                    sha256: m.sha256.clone(),
+                    installed_at: m.installed_at,
+                    selected: selection.as_ref().is_some_and(|(sid, srev, _, _)| {
+                        sid == &m.model_id && srev == &m.revision
+                    }),
+                    matches_registry: registry_revision.is_some_and(|rev| rev == m.revision),
+                })
+                .collect()
+        };
     let mut cards: Vec<ModelCard> = Vec::new();
     if let Some(reg) = &registry {
         for (id, e) in &reg.models {
-            let inst = installed
-                .iter()
-                .find(|m| m.model_id == *id && m.revision == e.revision)
-                .or_else(|| {
-                    let mut for_id: Vec<&InstalledModel> =
-                        installed.iter().filter(|m| m.model_id == *id).collect();
-                    for_id.sort_by_key(|m| std::cmp::Reverse(m.installed_at));
-                    for_id.into_iter().next()
-                });
-            let selected = selection.as_ref().is_some_and(|(sid, srev, _, _)| {
-                sid == id && Some(srev.as_str()) == Some(e.revision.as_str())
-            });
+            let revisions = revision_views(id, Some(e.revision.as_str()));
+            let selected = revisions.iter().any(|r| r.selected);
             cards.push(ModelCard {
                 id: id.clone(),
                 display_name: e.display_name.clone(),
@@ -574,49 +608,62 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
                 stakes: e.stakes.clone(),
                 downloadable: e.is_downloadable(),
                 unavailable_reason: e.unavailable_reason(),
-                installed: inst.is_some(),
-                installed_path: inst.map(|m| m.path.display().to_string()),
-                installed_bytes: inst.map(|m| m.bytes),
+                installed: !revisions.is_empty(),
                 safetensors_sha256: e.safetensors_sha256.clone(),
                 safetensors_bytes: e.safetensors_bytes,
                 hf_card_url: e.card_url(&reg.hf_repo),
                 selected,
+                installed_revisions: revisions,
             });
         }
     }
-    // Include installed models not present in the registry (e.g. local/dev builds).
-    for m in &installed {
-        if !cards
+    // Include installed models not present in the registry (e.g. local/dev
+    // builds), grouped per model id with every installed revision.
+    let registry_ids: BTreeSet<&str> = registry
+        .as_ref()
+        .map(|r| r.models.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let local_ids: BTreeSet<String> = installed
+        .iter()
+        .filter(|m| !registry_ids.contains(m.model_id.as_str()))
+        .map(|m| m.model_id.clone())
+        .collect();
+    for id in local_ids {
+        let revisions = revision_views(&id, None);
+        let Some(newest) = installed
             .iter()
-            .any(|c| c.id == m.model_id && c.revision == m.revision)
-        {
-            let selected = selection
-                .as_ref()
-                .is_some_and(|(sid, srev, _, _)| sid == &m.model_id && srev == &m.revision);
-            cards.push(ModelCard {
-                id: m.model_id.clone(),
-                display_name: if m.display_name.is_empty() {
-                    m.model_id.clone()
-                } else {
-                    m.display_name.clone()
-                },
-                description: "Locally installed model.".into(),
-                headline: String::new(),
-                revision: m.revision.clone(),
-                role: "local".into(),
-                decks: serde_json::Value::String("unknown".into()),
-                stakes: vec![],
-                downloadable: false,
-                unavailable_reason: None,
-                installed: true,
-                installed_path: Some(m.path.display().to_string()),
-                installed_bytes: Some(m.bytes),
-                safetensors_sha256: Some(m.sha256.clone()),
-                safetensors_bytes: Some(m.bytes),
-                hf_card_url: None,
-                selected,
-            });
-        }
+            .filter(|m| m.model_id == id)
+            .max_by(|a, b| {
+                a.installed_at
+                    .cmp(&b.installed_at)
+                    .then_with(|| a.revision.cmp(&b.revision))
+            })
+        else {
+            continue;
+        };
+        let selected = revisions.iter().any(|r| r.selected);
+        cards.push(ModelCard {
+            id: id.clone(),
+            display_name: if newest.display_name.is_empty() {
+                id
+            } else {
+                newest.display_name.clone()
+            },
+            description: "Locally installed model.".into(),
+            headline: String::new(),
+            revision: newest.revision.clone(),
+            role: "local".into(),
+            decks: serde_json::Value::String("unknown".into()),
+            stakes: vec![],
+            downloadable: false,
+            unavailable_reason: None,
+            installed: true,
+            safetensors_sha256: Some(newest.sha256.clone()),
+            safetensors_bytes: Some(newest.bytes),
+            hf_card_url: None,
+            selected,
+            installed_revisions: revisions,
+        });
     }
     Dashboard {
         paths,
@@ -755,7 +802,7 @@ async fn download_model_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     model_id: String,
-) -> Result<InstalledModel, String> {
+) -> Result<DownloadResult, String> {
     let inner = state.inner.clone();
     let registry = inner
         .registry
@@ -815,15 +862,41 @@ async fn download_model_cmd(
             installed.model_id, installed.revision, installed.bytes
         ),
     );
-    // Select the newly installed model if nothing else is selected.
-    {
+    // The new revision is ready (verified + marker written). Activate it if
+    // nothing was selected or this model was already selected.
+    let activation = {
         let mut settings = inner
             .settings
             .lock()
             .map_err(|_| "settings lock".to_string())?;
-        if settings.selected_model.is_none() {
-            settings.selected_model = Some(installed.model_id.clone());
-            settings.selected_revision = Some(installed.revision.clone());
+        let mut selected_model = settings.selected_model.clone();
+        let mut selected_revision = settings.selected_revision.clone();
+        let activation = activate_installed_revision(
+            &mut selected_model,
+            &mut selected_revision,
+            &installed,
+        );
+        settings.selected_model = selected_model;
+        settings.selected_revision = selected_revision;
+        activation
+    };
+    if activation.changed {
+        {
+            let mut engine = inner
+                .engine
+                .lock()
+                .map_err(|_| "engine lock".to_string())?;
+            if let Some(cached) = engine.as_ref()
+                && cached.key.0 == installed.model_id
+                && cached.key.1 != installed.revision
+            {
+                *engine = None;
+            }
+        }
+        if let Err(e) = inner.save_settings() {
+            inner
+                .log
+                .log("warn", &format!("saving selection after install failed: {e}"));
         }
     }
     // New install resolves any pending update for this model.
@@ -835,8 +908,58 @@ async fn download_model_cmd(
         pending.retain(|u| u.model_id != installed.model_id);
     }
     let _ = UpdateTracker::new(&inner.data_dir).mark_seen(&installed.model_id, &installed.revision);
-    let _ = inner.save_settings();
-    Ok(installed)
+
+    // Prune superseded revisions only after the new revision is verified and
+    // selected. Failures leave the old revision on disk (still listed by the
+    // Models UI) and are logged.
+    let mut pruned_revisions = Vec::new();
+    let mut prune_failures = Vec::new();
+    if activation.changed {
+        match inner
+            .store
+            .prune_other_revisions(&installed.model_id, &installed.revision)
+        {
+            Ok(outcome) => {
+                for revision in &outcome.deleted {
+                    inner.log.log(
+                        "info",
+                        &format!(
+                            "pruned superseded revision: {} @ {revision}",
+                            installed.model_id
+                        ),
+                    );
+                }
+                for failure in &outcome.failures {
+                    inner.log.log(
+                        "warn",
+                        &format!(
+                            "failed to prune {} @ {}: {}",
+                            installed.model_id, failure.revision, failure.error
+                        ),
+                    );
+                    prune_failures.push(format!("{}: {}", failure.revision, failure.error));
+                }
+                pruned_revisions = outcome.deleted;
+            }
+            Err(e) => {
+                inner.log.log(
+                    "warn",
+                    &format!(
+                        "failed to list installed revisions for {}: {e}",
+                        installed.model_id
+                    ),
+                );
+                prune_failures.push(e.to_string());
+            }
+        }
+    }
+    Ok(DownloadResult {
+        installed,
+        activated: activation.changed,
+        previous_revision: activation.previous_revision,
+        pruned_revisions,
+        prune_failures,
+    })
 }
 
 #[tauri::command]
@@ -873,6 +996,7 @@ fn delete_model(
             *engine = None;
         }
     }
+    let mut selection_changed = false;
     {
         let mut settings = inner
             .settings
@@ -881,11 +1005,17 @@ fn delete_model(
         if settings.selected_model.as_deref() == Some(model_id.as_str())
             && settings.selected_revision.as_deref() == Some(revision.as_str())
         {
-            settings.selected_model = None;
-            settings.selected_revision = None;
+            let registry = inner.registry.lock().ok().and_then(|r| r.clone());
+            let fallback =
+                fallback_selection_after_delete(&inner.store, registry.as_ref(), &model_id);
+            settings.selected_model = fallback.as_ref().map(|m| m.model_id.clone());
+            settings.selected_revision = fallback.as_ref().map(|m| m.revision.clone());
+            selection_changed = true;
         }
     }
-    let _ = inner.save_settings();
+    if selection_changed {
+        let _ = inner.save_settings();
+    }
     inner
         .log
         .log("info", &format!("model deleted: {model_id} @ {revision}"));
