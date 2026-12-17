@@ -24,7 +24,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install safetensors
+          pip install numpy safetensors
       - name: Download pinned Barlo Green checkpoint and export safetensors
         run: |
           curl -L --fail -o /tmp/barlo-green.pt \

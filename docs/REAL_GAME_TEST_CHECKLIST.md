@@ -1,0 +1,203 @@
+# Barlo Client — Real-Game Testing Checklist
+
+This checklist is for a **human tester** with a real Balatro installation. It
+documents what must be verified; it does not record any results yet. Nothing
+in this document has been tested in a real game.
+
+Requirements referenced here come from `PLAN.md` (§5.1, §5.2, §6, §7, §11)
+and `docs/PROGRESS.md` (Phase 0 "Mod spike (real Balatro)" is still open).
+
+## 1. Purpose and prerequisites
+
+**Purpose:** verify the companion mod, Lovely injector handling, state
+capture, inference and read-only behaviour in a real Balatro installation,
+and verify that uninstalling restores the original files.
+
+Prerequisites:
+
+- [ ] Balatro 1.0.1o is installed.
+- [ ] Lovely v0.10.0 is available (the application installs the pinned
+      version).
+- [ ] Barlo Client is installed.
+- [ ] At least one usable model is installed.
+
+## 2. Initial installation
+
+- [ ] Detect the game automatically.
+- [ ] Verify the detected game directory.
+- [ ] Install the companion mod through the application.
+- [ ] Confirm successful installation.
+
+## 3. Lovely injector verification
+
+- [ ] Verify the correct platform-specific injector file was installed
+      (`winmm.dll` on Windows; `liblovely.dylib` + `run_lovely_macos.sh` on
+      macOS; `liblovely.so` + `run_lovely_linux.sh` on Linux).
+- [ ] Verify that an existing file is backed up (`.barlo-backup`).
+- [ ] Verify that the application does not overwrite an unrelated injector
+      file (it must refuse and tell the user if a non-Lovely file with that
+      name exists).
+
+## 4. Companion mod verification
+
+- [ ] Verify that the mod is loaded.
+- [ ] Verify that the game continues to function normally.
+- [ ] Verify that the mod writes `barlo_state.json` into the save directory
+      (not the game install directory).
+- [ ] Verify that `barlo_state.lock` is removed after writing.
+
+## 5. Game-state capture
+
+- [ ] Verify that the application detects the state file.
+- [ ] Verify that the displayed game state changes when the game state
+      changes.
+- [ ] Verify that the application handles the game being closed (no crash;
+      state goes stale after 10 s).
+
+## 6. Decision-state coverage
+
+For each decision state: verify that a valid state is captured and that the
+application can process it.
+
+### 6.1 Selecting hand
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.2 Blind select
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.3 Shop
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.4 Tarot pack
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.5 Planet pack
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.6 Spectral pack
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.7 Standard pack
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+### 6.8 Buffoon pack
+
+- [ ] A valid state is captured.
+- [ ] The application can process it.
+
+## 7. Recommendation verification
+
+- [ ] Press **What would Barlo do?**
+- [ ] Verify that a recommendation is displayed.
+- [ ] Verify that selected cards are highlighted correctly.
+- [ ] Verify that the action description is readable.
+- [ ] Verify that the displayed model name is correct.
+
+## 8. Hidden information verification
+
+- [ ] Verify that face-down cards are not revealed.
+- [ ] Verify that face-down jokers are not revealed.
+- [ ] Verify that the displayed information corresponds to what the player
+      can actually see.
+
+## 9. Read-only behaviour
+
+- [ ] Verify that Barlo does not execute game actions.
+- [ ] Verify that Barlo does not modify game saves.
+- [ ] Verify that normal gameplay continues when the application is open.
+
+## 10. Uninstallation and restoration
+
+- [ ] Uninstall the companion mod.
+- [ ] Verify that Barlo-created files are removed.
+- [ ] Verify that original backed-up files are restored.
+- [ ] Verify that unrelated files are preserved.
+
+## 11. Test results
+
+Do not fill this in before running the tests. Never mark an item as passed
+without having performed it.
+
+### Environment
+
+- Operating system and version: ______________________
+- Balatro version: ______________________
+- Barlo Client version: ______________________
+- Model used: ______________________
+- Tester: ______________________
+- Date: ______________________
+
+### Results
+
+Legend: check exactly one of **Pass** or **Fail** per item, and record notes.
+
+| Item | Pass | Fail | Notes |
+|---|---|---|---|
+| 2. Detect the game automatically | [ ] | [ ] | |
+| 2. Verify the detected game directory | [ ] | [ ] | |
+| 2. Install the companion mod through the application | [ ] | [ ] | |
+| 2. Confirm successful installation | [ ] | [ ] | |
+| 3. Correct platform-specific injector file | [ ] | [ ] | |
+| 3. Existing file is backed up | [ ] | [ ] | |
+| 3. Unrelated injector file is not overwritten | [ ] | [ ] | |
+| 4. Mod is loaded | [ ] | [ ] | |
+| 4. Game continues to function normally | [ ] | [ ] | |
+| 4. `barlo_state.json` written to the save directory | [ ] | [ ] | |
+| 4. `barlo_state.lock` removed after writing | [ ] | [ ] | |
+| 5. Application detects the state file | [ ] | [ ] | |
+| 5. Displayed game state changes with the game | [ ] | [ ] | |
+| 5. Application handles the game being closed | [ ] | [ ] | |
+| 6.1 Selecting hand: valid state captured | [ ] | [ ] | |
+| 6.1 Selecting hand: application processes it | [ ] | [ ] | |
+| 6.2 Blind select: valid state captured | [ ] | [ ] | |
+| 6.2 Blind select: application processes it | [ ] | [ ] | |
+| 6.3 Shop: valid state captured | [ ] | [ ] | |
+| 6.3 Shop: application processes it | [ ] | [ ] | |
+| 6.4 Tarot pack: valid state captured | [ ] | [ ] | |
+| 6.4 Tarot pack: application processes it | [ ] | [ ] | |
+| 6.5 Planet pack: valid state captured | [ ] | [ ] | |
+| 6.5 Planet pack: application processes it | [ ] | [ ] | |
+| 6.6 Spectral pack: valid state captured | [ ] | [ ] | |
+| 6.6 Spectral pack: application processes it | [ ] | [ ] | |
+| 6.7 Standard pack: valid state captured | [ ] | [ ] | |
+| 6.7 Standard pack: application processes it | [ ] | [ ] | |
+| 6.8 Buffoon pack: valid state captured | [ ] | [ ] | |
+| 6.8 Buffoon pack: application processes it | [ ] | [ ] | |
+| 7. Press **What would Barlo do?** | [ ] | [ ] | |
+| 7. Recommendation is displayed | [ ] | [ ] | |
+| 7. Selected cards are highlighted correctly | [ ] | [ ] | |
+| 7. Action description is readable | [ ] | [ ] | |
+| 7. Displayed model name is correct | [ ] | [ ] | |
+| 8. Face-down cards are not revealed | [ ] | [ ] | |
+| 8. Face-down jokers are not revealed | [ ] | [ ] | |
+| 8. Displayed information matches what the player can see | [ ] | [ ] | |
+| 9. Barlo does not execute game actions | [ ] | [ ] | |
+| 9. Barlo does not modify game saves | [ ] | [ ] | |
+| 9. Normal gameplay continues while the application is open | [ ] | [ ] | |
+| 10. Companion mod uninstalls | [ ] | [ ] | |
+| 10. Barlo-created files are removed | [ ] | [ ] | |
+| 10. Original backed-up files are restored | [ ] | [ ] | |
+| 10. Unrelated files are preserved | [ ] | [ ] | |
+
+### Problems encountered
+
+Describe each problem, the step where it occurred, and any log excerpts or
+screenshots attached.
+
+1. ____________________________________________________________
+2. ____________________________________________________________
+3. ____________________________________________________________

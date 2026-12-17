@@ -9,7 +9,7 @@ Usage:
     python scripts/export_inference.py path/to/model.pt --out out_dir
     python scripts/export_inference.py path/to/model.pt --model-id barlo-green
 
-Requires `torch` and `safetensors` (development-only; the client never needs
+Requires `torch`, `numpy` and `safetensors` (development-only; the client never needs
 Python or torch at runtime).
 """
 

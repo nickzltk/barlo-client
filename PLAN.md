@@ -156,6 +156,46 @@ behind an `InferenceEngine` trait so the swap is cheap.
 - Attribution: MIT header referencing upstream AnteZero in every copied
   file + `THIRD_PARTY_NOTICES.md`.
 
+#### 5.1.1 Existing Lovely / Steamodded coexistence (technical plan)
+
+Many users already have Lovely via Steamodded or another mod manager. Never
+overwrite or downgrade a pre-existing Lovely install, and never remove one on
+uninstall.
+
+- **Detection (`game/install.rs` or new `game/lovely.rs`):**
+  - Inspect each platform injector file (`Platform::lovely_files()`) in
+    `game_dir`: missing, valid Lovely (`is_lovely_bytes`), or conflicting
+    non-Lovely file (current refusal behavior stays).
+  - Detect Steamodded by scanning `Mods/` case-insensitively for a
+    `Steamodded` folder (presence is informational/advisory, not required).
+  - Classify existing Lovely as `Existing { steamodded: bool, matches_pinned:
+    bool }`; `matches_pinned` = bytes equal the pinned v0.10.0 extracted
+    asset. Unknown/newer versions are still reused and left untouched.
+- **Install flow:**
+  - All injector files valid and present → skip downloading Lovely; install
+    only the companion mod; record Lovely files as `external` in the manifest
+    (no backup, no write).
+  - Some valid Lovely files present → keep them; fetch/extract pinned v0.10.0
+    only to fill missing platform files; record per-file `source: app |
+    existing`.
+  - None present → current behavior (pin v0.10.0, verify SHA-256, write files
+    as `source: app`).
+  - Non-Lovely file at an injector path → refuse before writing anything.
+  - Extend `LovelyFileRecord` (serde defaults for old manifests):
+    `source: "app" | "existing"`, `had_backup`.
+- **Uninstall / health:**
+  - Uninstall removes only `source: app` files and restores backups; pre-existing
+    `existing` Lovely files and Steamodded are never touched.
+  - `ModHealth` adds `lovely_external` / `steamodded_present`; presence of
+    existing Lovely is healthy, not an issue.
+- **UI:** Setup/health shows "Using existing Lovely install (Steamodded
+  detected)" vs "Lovely v0.10.0 will be installed"; Settings managed-files list
+  marks external Lovely files as not managed by Barlo.
+- **Tests (`tests/mod_install.rs`):** existing Steamodded + Lovely → no Lovely
+  write/download, mod installs, uninstall leaves Lovely/Steamodded intact;
+  partial existing files fill only missing; non-Lovely conflict refuses; old
+  manifest deserializes.
+
 ### 5.2 Game watcher + state→observation (Rust)
 
 - Poll the state file (200 ms) when the game process is running; on `seq`
@@ -229,6 +269,75 @@ biggest long-term win (tiny, fast, contained).
 - Cache the registry fetch failure silently (offline: use last good copy,
   show "offline" badge).
 
+#### 5.4.1 Model updates, activation & retention (technical plan)
+
+- Storage stays immutable per revision (`models/<id>/<revision>/`); never
+  overwrite a revision directory in place.
+- On successful `download_model` (SHA-256 + bytes verified and
+  `.barlo-ready.json` written): if `settings.selected_model == model_id` (or
+  selection was empty), atomically set `selected_model`/`selected_revision`
+  to the new revision, drop any cached `CandleEngine` keyed to the old
+  revision, persist settings, clear the pending update and `mark_seen(new
+  revision)`. UI: "Updated to rev <short> and now active."
+- After the new revision is verified **and** selected, prune superseded
+  revisions for that `model_id` via `delete_revision` (log the deletion; if
+  deletion fails, leave the old dir on disk and surface it in the UI/Delete
+  list). Other model ids are untouched. This supersedes the "keep old model
+  revisions forever" reading of §11 #9: a user-approved update replaces the
+  old revision; different models/decks are never touched.
+- Models UI lists every installed revision for a model (revision, size,
+  date, select/delete) so orphaned or manually kept revisions are visible
+  and removable. `delete_model` already clears the engine cache and selection.
+- Tests: update auto-selects new revision; old revision is deleted only after
+  the new one is ready+selected; failed/mismatched download leaves old
+  revision selected and intact; deleting the selected revision falls back
+  cleanly; same-revision re-download is a no-op.
+
+#### 5.4.2 Model integrity: publishing & verification (technical plan)
+
+**Publishing (`nickzltk/barlo` repo + CI):**
+
+- Move `scripts/export_inference.py` into the barlo repo and run it in CI
+  with pinned torch/numpy/safetensors. It emits `model.safetensors` +
+  `model.json` (`format: barlo-safetensors-v1`, containing source `.pt`
+  name/sha256/bytes, safetensors sha256/bytes, config, tensor manifest,
+  model_id).
+- Publish job (on model release/tag): export → compute sha256 + bytes of
+  **both** files → upload both to HF in one commit → capture HF commit SHA →
+  query `https://huggingface.co/api/models/<repo>/tree/<rev>?recursive=true`
+  and assert each file's `lfs.oid`/size equals the computed values → generate
+  the registry entry programmatically (`.pt` `file`/`revision`/`sha256`/
+  `bytes`, plus v1.1 `safetensors_file`, `safetensors_sha256`,
+  `safetensors_bytes`, `model_json_file`, `model_json_sha256`,
+  `model_json_bytes`, `format`, `min_client_version`) and open the
+  registry PR. No hand-typed hashes; any HF mismatch aborts before publishing.
+- Sign the registry: ed25519/minisign keypair (separate from the updater key),
+  private key in CI secrets only; publish `models/registry.json` plus
+  `models/registry.json.minisig` (or as release assets). Optionally attach
+  GitHub build-provenance attestations to release artifacts.
+
+**Fetching (`barlo-client`):**
+
+- Trust root: registry verification public key embedded in the binary. Fetch
+  `registry.json` + `registry.json.minisig`, verify signature before parsing,
+  then schema-validate (version, hash lengths, required fields). Reject
+  missing/invalid signatures. Offline cache reuses the cached registry only
+  after its signature verifies again.
+- Require all v1.1 fields for downloadable models (never fall back/guess).
+  Download `model.safetensors` and `model.json` only from commit-pinned
+  `https://huggingface.co/<hf_repo>/resolve/<revision>/<path>`.
+- Stream each artifact to `.part` (Range resume), enforce exact bytes +
+  SHA-256 for **both** weights and `model.json`; verify again before atomic
+  rename; write `.barlo-ready.json` with model_id, revision, format, and
+  artifact hashes/bytes. On mismatch: delete artifact/part, do not mark ready,
+  surface error. Refuse to load any model whose files don't match the ready
+  marker/registry. Safetensors only; cap `model.json` size; log source URL +
+  verification result; show revision + truncated hash in the UI.
+- Tests: valid/tampered/missing registry signature; offline cached registry
+  signature re-check; `model.json` size/hash mismatch rejected; weights hash
+  mismatch rejected; publish script unit-tested against a mock HF tree; old
+  registry v1 entries without safetensors remain unavailable.
+
 ### 5.5 App shell (Tauri)
 
 Screens:
@@ -273,6 +382,42 @@ download/updates.
 - Releases trigger: tag `v*` → CI builds matrix → tests (incl. golden
   inference corpus) → sign → upload assets + updater manifest.
 
+### 5.7 Uninstall and data cleanup (technical plan)
+
+Requirement (§14): uninstalling Barlo removes the app binaries, the app data
+dir (all downloaded model weights, settings, logs, registry cache, model
+ready markers, mod manifest, Lovely cache) and the companion mod/Lovely
+changes (restoring backups; never deleting pre-existing external Lovely per
+§5.1.1). No residue.
+
+- **In-app cleanup command** (`cleanup_all`): confirmation dialog listing
+  exactly what will be removed; if game paths are known (saved settings or
+  detected), call `uninstall_mod` first (manifest-based removal + backup
+  restore), then recursively delete the app data dir. Return a per-path
+  report. If mod cleanup fails, keep the manifest/data dir and show a
+  retryable error rather than deleting the information needed to clean up.
+  Expose in Settings as "Remove Barlo data & companion mod".
+- **Headless cleanup mode** (`barlo-client --uninstall-cleanup`): no GUI, runs
+  the same mod-uninstall + data-dir removal using saved settings/manifest,
+  exits nonzero on partial failure; never downloads or touches unrelated
+  files. Used by OS uninstall hooks.
+- **Windows (NSIS per-user):** Tauri `bundle.windows.nsis.installerHooks`
+  custom `.nsh` in `NSIS_HOOK_PREUNINSTALL` invokes the headless cleanup
+  before deleting the binary, with fallback recursive delete of
+  `$APPDATA\com.nickzltk.barlo-client`; only manifest-listed files are ever
+  removed from the Balatro directories.
+- **Linux `.deb`:** maintainer `prerm`/`postrm` script invokes cleanup or
+  removes `~/.local/share/com.nickzltk.barlo-client`. AppImage has no
+  uninstaller: document in-app "Remove all data & companion mod" + deleting
+  the AppImage.
+- **macOS:** dragging the `.app` to Trash cannot run code; document and
+  provide the in-app "Remove all data & companion mod" action covering
+  `~/Library/Application Support/com.nickzltk.barlo-client` and the game dir.
+- **Tests:** temp-dir unit test for `cleanup_all` with fake game dir +
+  manifest + backups: app files removed, backups restored, external Lovely
+  and unrelated mod files untouched, data dir gone, failure path preserves
+  manifest; clean-VM checklist updated to verify zero residue.
+
 ---
 
 ## 6. Version compatibility & known risks (Balatro)
@@ -303,10 +448,12 @@ download/updates.
    stores `<file>.barlo-backup`; if a non-Lovely file with that name exists,
    it refuses and tells the user. Uninstall removes exactly the files it
    created and restores backups.
-4. **Network:** HTTPS only; every download (Lovely, models, updater
-   artifacts) pinned by URL + SHA-256; updater artifacts additionally
-   signature-verified. No other network traffic; no telemetry by default
-   (opt-in anonymous "app version + model id" ping only).
+4. **Network:** HTTPS only; every download (Lovely, models incl.
+   `model.json`, updater artifacts) pinned by URL + SHA-256/size; updater
+   artifacts and the model registry manifest additionally
+   signature-verified with keys embedded in the app (§5.4.2). No other
+   network traffic; no telemetry by default (opt-in anonymous "app version +
+   model id" ping only).
 5. **No execution of game actions in v1** (advisor only). A future
    "apply/auto-play" mode must be off by default and documented.
 6. **Game state never leaves the machine.** Inference is local.
@@ -325,19 +472,25 @@ download/updates.
 
 ## 8. Changes needed in the public `barlo` repo (do these in Phase 0/1)
 
-1. `scripts/export_inference.py` — loads a registry model and writes
-   `model.safetensors` + `model.json` (tensor name mapping for the candle
-   port) into the model folder; CI/publish flow uploads them to HF with the
-   weights. Document the mapping in `docs/ARCHITECTURE.md`.
+1. `scripts/export_inference.py` — move here from barlo-client; loads a
+   registry model and writes `model.safetensors` + `model.json` (tensor name
+   mapping for the candle port) into the model folder; CI/publish job uploads
+   both to HF, cross-checks HF LFS oid/size against computed sha256/bytes,
+   and generates the registry entry (§5.4.2). Document the mapping in
+   `docs/ARCHITECTURE.md`.
 2. `scripts/dump_inference_corpus.py` — plays N random games (all decks,
    mixed stakes) and records per-decision `(obs, mask, specs, hctx, action,
    picks)`; CI job publishes `inference-corpus-v1` release asset.
 3. `models/registry.json` v1.1 fields (backwards compatible):
    `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`,
+   `model_json_file`, `model_json_sha256`, `model_json_bytes`, `format`,
    `min_client_version` per model. Bump registry `"version"` only if
    required; clients must reject `version > supported`.
 4. Keep `model.pt` as-is for torch users; the client only ever uses
    safetensors.
+5. Sign the published registry with the model-manifest ed25519/minisign key
+   (`models/registry.json.minisig` or signed release asset); private key in
+   CI secrets, public key embedded in barlo-client (§5.4.2).
 
 ---
 
@@ -447,8 +600,10 @@ listing.
    reorder states, and hidden cards.
 8. **Registry schema versioning:** clients reject unknown registry versions;
    never silently reinterpret fields.
-9. **Keep old model revisions** (store by revision) — users test multiple
-   models and we already promised old weights are not silently discarded.
+9. **Never overwrite a model revision in place** — store per revision. A
+   user-approved update activates the new verified revision and prunes the
+   superseded revision for that model (§5.4.1); different models are never
+   touched. Update activation/cleanup must be verified by tests.
 10. **Backup before touching Lovely injector files (`winmm.dll` on Windows,
     `liblovely.dylib`/`liblovely.so` elsewhere)**; refuse to overwrite a
     non-Lovely file; uninstall restores exactly.
