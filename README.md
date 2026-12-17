@@ -28,8 +28,11 @@ See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and
     HandMasker; verified **100% matching greedy actions and picks** against the
     upstream torch policy on 960 decisions across all game phases (43-state
     smoke fixture in `tests/data/golden_fixture.jsonl`)
-  - model registry validation, ETag-cached fetches with offline fallback,
-    resumable SHA-256-verified downloads, per-revision storage, update tracker
+  - signed model registry (Ed25519/Minisign verified against an embedded public
+    key before parsing, including cached offline/304 copies), strict registry
+    schema validation, resumable exact-size + SHA-256 verified downloads of both
+    `model.safetensors` and `model.json` (size-capped), per-revision storage with
+    ready-marker/registry verification before select/load, update tracker
   - path detection (Steam/Proton), Lovely v0.10.0 install with backups/restore,
     companion mod install/health/uninstall, local rotating logs
 - `mod/barlo-client/`: Lovely-only read-only Lua companion mod (no Steamodded).
@@ -41,16 +44,18 @@ See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and
   manager, setup/health, settings/logs, error states, update notifications.
 - `.github/workflows/`: CI (fmt, clippy, tests, Tauri check), blocking parity
   gate, unsigned installer release workflow.
-- `scripts/export_inference.py`: exports `model.pt` to client `model.safetensors`
-  + `model.json` (also proposed for the public `barlo` repo, PLAN §8).
 
 ## Known gaps / next steps
 
-- The public `nickzltk/barlo` registry does not yet include the v1.1
-  `safetensors_*` fields, so downloadable registry models show "update
-  app/registry" until the §8 changes land. For local development use
-  **Models → Import local model folder…** with the output of
-  `scripts/export_inference.py`.
+- Model export, publishing and registry signing live in the public
+  [`nickzltk/barlo`](https://github.com/nickzltk/barlo) repo
+  (`scripts/export_inference.py`, `scripts/publish_model.py`,
+  `scripts/sign_registry.py`, `models/registry.json.minisig`). The live
+  `models/registry.json` still has v1 entries without the v1.1
+  `safetensors_*`/`model_json_*`/`format` fields, so registry models show
+  "no client-ready safetensors export yet" until a model is published with the
+  new workflow. For local development use **Models → Import local model
+  folder…** with the output of barlo's `scripts/export_inference.py`.
 - Real-game validation of the companion mod (Lovely + Balatro 1.0.1o) still
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
   `PLAN.md`.
@@ -66,7 +71,8 @@ See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and
 cargo test -p barlo-core
 
 # optional: golden inference parity against a real exported model
-python scripts/export_inference.py /path/to/model.pt --out /tmp/barlo-model
+# (exporter lives in the barlo repo: github.com/nickzltk/barlo)
+python /path/to/barlo/scripts/export_inference.py /path/to/model.pt --out /tmp/barlo-model
 BARLO_TEST_MODEL_DIR=/tmp/barlo-model cargo test -p barlo-core --test parity -- --nocapture
 
 # check lint/format and the Tauri shell

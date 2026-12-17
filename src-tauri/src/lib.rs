@@ -585,9 +585,9 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
                     bytes: m.bytes,
                     sha256: m.sha256.clone(),
                     installed_at: m.installed_at,
-                    selected: selection.as_ref().is_some_and(|(sid, srev, _, _)| {
-                        sid == &m.model_id && srev == &m.revision
-                    }),
+                    selected: selection
+                        .as_ref()
+                        .is_some_and(|(sid, srev, _, _)| sid == &m.model_id && srev == &m.revision),
                     matches_registry: registry_revision.is_some_and(|rev| rev == m.revision),
                 })
                 .collect()
@@ -813,6 +813,17 @@ async fn download_model_cmd(
             "The model list has not loaded yet. Check your internet connection and refresh."
                 .to_string()
         })?;
+    let (source_weights, source_manifest, source_format) = registry
+        .models
+        .get(&model_id)
+        .map(|e| {
+            (
+                e.safetensors_url(&registry.hf_repo).unwrap_or_default(),
+                e.model_json_url(&registry.hf_repo).unwrap_or_default(),
+                e.format.clone().unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
     let cancel = Arc::new(AtomicBool::new(false));
     inner
         .downloads
@@ -854,12 +865,30 @@ async fn download_model_cmd(
     })
     .await
     .map_err(|e| format!("download task failed: {e}"))?;
-    let installed = result.map_err(|e| e.to_string())?;
+    let installed = match result {
+        Ok(installed) => installed,
+        Err(e) => {
+            inner.log.log(
+                "warn",
+                &format!(
+                    "model download/verification failed: {} source_weights={} source_manifest={} error={}",
+                    model_id, source_weights, source_manifest, e
+                ),
+            );
+            return Err(e.to_string());
+        }
+    };
     inner.log.log(
         "info",
         &format!(
-            "model installed: {} @ {} ({} bytes)",
-            installed.model_id, installed.revision, installed.bytes
+            "model verified: {} @ {} format={} sha256={} bytes={} source_weights={} source_manifest={}",
+            installed.model_id,
+            installed.revision,
+            source_format,
+            installed.sha256,
+            installed.bytes,
+            source_weights,
+            source_manifest
         ),
     );
     // The new revision is ready (verified + marker written). Activate it if
@@ -871,21 +900,15 @@ async fn download_model_cmd(
             .map_err(|_| "settings lock".to_string())?;
         let mut selected_model = settings.selected_model.clone();
         let mut selected_revision = settings.selected_revision.clone();
-        let activation = activate_installed_revision(
-            &mut selected_model,
-            &mut selected_revision,
-            &installed,
-        );
+        let activation =
+            activate_installed_revision(&mut selected_model, &mut selected_revision, &installed);
         settings.selected_model = selected_model;
         settings.selected_revision = selected_revision;
         activation
     };
     if activation.changed {
         {
-            let mut engine = inner
-                .engine
-                .lock()
-                .map_err(|_| "engine lock".to_string())?;
+            let mut engine = inner.engine.lock().map_err(|_| "engine lock".to_string())?;
             if let Some(cached) = engine.as_ref()
                 && cached.key.0 == installed.model_id
                 && cached.key.1 != installed.revision
@@ -894,9 +917,10 @@ async fn download_model_cmd(
             }
         }
         if let Err(e) = inner.save_settings() {
-            inner
-                .log
-                .log("warn", &format!("saving selection after install failed: {e}"));
+            inner.log.log(
+                "warn",
+                &format!("saving selection after install failed: {e}"),
+            );
         }
     }
     // New install resolves any pending update for this model.
@@ -1032,6 +1056,21 @@ fn select_model(
     if inner.store.ready_model_dir(&model_id, &revision).is_none() {
         return Err("That model revision is not installed.".into());
     }
+    let registry = inner.registry.lock().ok().and_then(|r| r.clone());
+    if let Err(e) = inner
+        .store
+        .verify_ready_revision(&model_id, &revision, registry.as_ref())
+    {
+        inner.log.log(
+            "warn",
+            &format!("model verification failed before select: {model_id} @ {revision}: {e}"),
+        );
+        return Err(format!("Model files failed verification: {e}"));
+    }
+    inner.log.log(
+        "info",
+        &format!("model selected after verification: {model_id} @ {revision}"),
+    );
     {
         let mut settings = inner
             .settings
@@ -1093,7 +1132,8 @@ fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
         };
     };
 
-    // Load/cached engine.
+    // Load/cached engine. A model is verified against its ready marker (and
+    // registry entry, when present) before its files are loaded from disk.
     let engine = {
         let mut cache = match inner.engine.lock() {
             Ok(c) => c,
@@ -1107,31 +1147,40 @@ fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
             }
         };
         let key = (model_id.clone(), revision.clone(), model_dir.clone());
-        if let Some(cached) = cache.as_ref() {
-            if cached.key == key {
-                cached.engine.clone()
-            } else {
-                match CandleEngine::load(&model_dir) {
-                    Ok(e) => {
-                        let e = Arc::new(e);
-                        *cache = Some(CachedEngine {
-                            key,
-                            engine: e.clone(),
-                        });
-                        e
-                    }
+        if let Some(cached) = cache.as_ref()
+            && cached.key == key
+        {
+            cached.engine.clone()
+        } else {
+            let verified =
+                match inner
+                    .store
+                    .verify_ready_revision(&model_id, &revision, registry.as_ref())
+                {
+                    Ok(verified) => verified,
                     Err(e) => {
+                        inner.log.log(
+                        "warn",
+                        &format!(
+                            "model verification failed before load: {model_id} @ {revision}: {e}"
+                        ),
+                    );
                         return AskResponse {
                             ok: false,
                             recommendation: None,
                             error_kind: Some("model_load_failed".into()),
-                            error: Some(e.to_string()),
+                            error: Some(format!("Model files failed verification: {e}")),
                         };
                     }
-                }
-            }
-        } else {
-            match CandleEngine::load(&model_dir) {
+                };
+            inner.log.log(
+                "info",
+                &format!(
+                    "model verified before load: {} @ {} sha256={} bytes={}",
+                    verified.model_id, verified.revision, verified.sha256, verified.bytes
+                ),
+            );
+            match CandleEngine::load(&verified.path) {
                 Ok(e) => {
                     let e = Arc::new(e);
                     *cache = Some(CachedEngine {

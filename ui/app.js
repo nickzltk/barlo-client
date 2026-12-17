@@ -282,11 +282,12 @@ const actions = {
     try {
       const res = await invoke("download_model_cmd", { modelId });
       const rev = res && res.installed ? shortRev(res.installed.revision) : shortRev(modelId);
-      let msg = "Model downloaded and verified.";
+      const sha = res && res.installed && res.installed.sha256 ? ` · sha256 ${String(res.installed.sha256).slice(0, 12)}…` : "";
+      let msg = `Model downloaded and verified (rev ${rev}${sha}).`;
       if (res && res.activated && res.previous_revision) {
-        msg = `Updated to rev ${rev} and now active.`;
+        msg = `Updated to rev ${rev}${sha} and now active.`;
       } else if (res && res.activated) {
-        msg = `Installed rev ${rev} and selected it.`;
+        msg = `Installed rev ${rev}${sha} and selected it.`;
       }
       if (res && res.prune_failures && res.prune_failures.length) {
         msg += ` Old revision cleanup failed (${res.prune_failures.join("; ")}) — delete it from the Models list.`;
@@ -759,7 +760,7 @@ function renderModelSelector(dash) {
   const options = [];
   for (const m of dash.models) {
     for (const r of m.installed_revisions || []) {
-      options.push({ modelId: m.id, revision: r.revision, display: m.display_name || r.revision });
+      options.push({ modelId: m.id, revision: r.revision, sha256: r.sha256 || "", display: m.display_name || r.revision });
     }
   }
   if (!options.length) {
@@ -772,7 +773,8 @@ function renderModelSelector(dash) {
       ${options
         .map((o) => {
           const selected = o.modelId === currentId && o.revision === currentRev;
-          return `<option value="${esc(o.modelId)}||${esc(o.revision)}" ${selected ? "selected" : ""}>${esc(o.display)} (${esc(shortRev(o.revision))})</option>`;
+          const sha = o.sha256 ? ` · ${esc(String(o.sha256).slice(0, 12))}…` : "";
+          return `<option value="${esc(o.modelId)}||${esc(o.revision)}" ${selected ? "selected" : ""}>${esc(o.display)} (${esc(shortRev(o.revision))}${sha})</option>`;
         })
         .join("")}
     </select>
@@ -792,7 +794,7 @@ function modelsView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
   let html = `<div class="page-head">
-    <div><h1>Models</h1><p class="sub">Published Barlo models are checked against their SHA-256 and stored by revision. Updating an active model switches to the verified revision and removes the superseded one; every installed revision stays listed below.</p></div>
+    <div><h1>Models</h1><p class="sub">The model list is signature-verified and every download is checked against its SHA-256 for both weights and model.json, then stored by revision. Updating an active model switches to the verified revision and removes the superseded one; every installed revision stays listed below.</p></div>
     <div class="row">
       <button class="secondary" data-action="importLocalModel" ${S.busy.import ? "disabled" : ""}>Import local model folder…</button>
       <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>${S.busy.registry ? "Refreshing…" : "Refresh list"}</button>

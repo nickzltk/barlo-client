@@ -205,10 +205,7 @@ fn partial_existing_lovely_fills_only_missing_files() {
             .unwrap()
     };
     assert_eq!(record("liblovely.so").source, LovelyFileSource::Existing);
-    assert_eq!(
-        record("run_lovely_linux.sh").source,
-        LovelyFileSource::App
-    );
+    assert_eq!(record("run_lovely_linux.sh").source, LovelyFileSource::App);
     let health = mod_health(&paths, &app_data);
     assert!(health.installed, "health: {health:?}");
     assert!(health.lovely_present);

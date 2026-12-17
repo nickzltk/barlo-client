@@ -30,7 +30,10 @@ jobs:
           curl -L --fail -o /tmp/barlo-green.pt \
             https://huggingface.co/nickzltk/barlo/resolve/7661616ac98bbefc0fde315a5337701a0bfe3b5a/barlo_green/model.pt
           echo "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71  /tmp/barlo-green.pt" | sha256sum -c -
-          python scripts/export_inference.py /tmp/barlo-green.pt --out /tmp/barlo-green --model-id barlo-green
+          # The exporter lives in the public barlo repo (PLAN §5.4.2 / §8).
+          curl -L --fail -o /tmp/export_inference.py \
+            https://raw.githubusercontent.com/nickzltk/barlo/main/scripts/export_inference.py
+          python /tmp/export_inference.py /tmp/barlo-green.pt --out /tmp/barlo-green --model-id barlo-green
       - name: Golden parity gate (must be 100% identical)
         env:
           BARLO_TEST_MODEL_DIR: /tmp/barlo-green

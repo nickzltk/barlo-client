@@ -1,23 +1,45 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
+use base64::Engine as _;
+use blake2::{Blake2b512, Digest};
+use ed25519_dalek::{Signer, SigningKey};
+
+use barlo_core::game::backup::sha256_bytes;
 use barlo_core::models::{
-    ModelStore, UpdateTracker, activate_installed_revision, download_model, download_verified,
-    fallback_selection_after_delete, parse_registry,
+    ModelStore, REGISTRY_PUBLIC_KEY, UpdateTracker, activate_installed_revision, download_model,
+    download_verified, fallback_selection_after_delete, fetch_registry_with_key, parse_registry,
+    registry_cache_paths, registry_signature_cache_path, verify_registry_signature,
 };
 
 const SHA: &str = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"; // sha256("foo")
 const DATA: &[u8] = b"foo";
 
+fn model_json_for(weights: &[u8]) -> Vec<u8> {
+    format!(
+        r#"{{"format":"barlo-safetensors-v1","model_id":"barlo-green","config":{{"d_model":384}},"safetensors":{{"file":"model.safetensors","sha256":"{}","bytes":{}}}}}"#,
+        sha256_bytes(weights),
+        weights.len()
+    )
+    .into_bytes()
+}
+
 fn sample_registry(version: u32, revision: &str, with_safetensors: bool) -> String {
+    let manifest = model_json_for(DATA);
     let st = if with_safetensors {
-        r#","safetensors_file":"barlo_green/model.safetensors","safetensors_sha256":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","safetensors_bytes":3"#
+        format!(
+            r#","safetensors_file":"barlo_green/model.safetensors","safetensors_sha256":"{SHA}","safetensors_bytes":3,"model_json_file":"barlo_green/model.json","model_json_sha256":"{}","model_json_bytes":{},"format":"barlo-safetensors-v1","min_client_version":"0.1.0""#,
+            sha256_bytes(&manifest),
+            manifest.len()
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
         r#"{{
@@ -72,6 +94,32 @@ fn registry_validation_and_availability() {
         "xyz\",\"safetensors_bytes\":3",
     );
     assert!(parse_registry(&bad).is_err());
+    let bad_manifest = sample_registry(1, "rev1", true).replace(
+        "\"model_json_bytes\":",
+        "\"model_json_sha256\":\"xyz\",\"model_json_bytes\":",
+    );
+    assert!(parse_registry(&bad_manifest).is_err());
+
+    // A partial v1.1 entry (weights fields only, no model.json/format/min
+    // client version) must remain unavailable rather than guessed.
+    let partial = sample_registry(1, "rev1", true)
+        .replace(",\"model_json_file\":\"barlo_green/model.json\"", "")
+        .replace(
+            &format!(
+                ",\"model_json_sha256\":\"{}\"",
+                sha256_bytes(&model_json_for(DATA))
+            ),
+            "",
+        )
+        .replace(
+            &format!(",\"model_json_bytes\":{}", model_json_for(DATA).len()),
+            "",
+        )
+        .replace(",\"format\":\"barlo-safetensors-v1\"", "");
+    let reg = parse_registry(&partial).unwrap();
+    let e = reg.models.get("barlo-green").unwrap();
+    assert!(!e.is_downloadable());
+    assert!(e.unavailable_reason().unwrap().contains("v1.1"));
 }
 
 fn serve(payload: Vec<u8>, accept_n: usize) -> (String, thread::JoinHandle<()>) {
@@ -248,7 +296,7 @@ fn write_local_model(dir: &Path, weights: &[u8]) -> std::path::PathBuf {
     let src = dir.join("src-model");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("model.safetensors"), weights).unwrap();
-    std::fs::write(src.join("model.json"), br#"{"config":{"d_model":384}}"#).unwrap();
+    std::fs::write(src.join("model.json"), model_json_for(weights)).unwrap();
     src
 }
 
@@ -279,17 +327,14 @@ fn update_activation_switches_and_prunes_only_after_ready_and_selected() {
         .install_local_dir("barlo-green", "rev2", &src, "Barlo Green")
         .unwrap();
     assert!(store.is_ready("barlo-green", "rev1"));
-    let outcome =
-        activate_installed_revision(&mut selected_model, &mut selected_revision, &rev2);
+    let outcome = activate_installed_revision(&mut selected_model, &mut selected_revision, &rev2);
     assert!(outcome.selected);
     assert!(outcome.changed);
     assert_eq!(outcome.previous_revision.as_deref(), Some("rev1"));
     assert_eq!(selected_model.as_deref(), Some("barlo-green"));
     assert_eq!(selected_revision.as_deref(), Some("rev2"));
 
-    let pruned = store
-        .prune_other_revisions("barlo-green", "rev2")
-        .unwrap();
+    let pruned = store.prune_other_revisions("barlo-green", "rev2").unwrap();
     assert_eq!(pruned.deleted, vec!["rev1".to_string()]);
     assert!(pruned.failures.is_empty());
     assert!(!store.is_ready("barlo-green", "rev1"));
@@ -303,8 +348,7 @@ fn update_activation_switches_and_prunes_only_after_ready_and_selected() {
         .unwrap();
     let mut other_model = Some("barlo-blue".to_string());
     let mut other_revision = Some("rev1".to_string());
-    let outcome =
-        activate_installed_revision(&mut other_model, &mut other_revision, &rev3);
+    let outcome = activate_installed_revision(&mut other_model, &mut other_revision, &rev3);
     assert!(!outcome.selected);
     assert!(!outcome.changed);
     assert_eq!(other_model.as_deref(), Some("barlo-blue"));
@@ -314,8 +358,7 @@ fn update_activation_switches_and_prunes_only_after_ready_and_selected() {
     // Re-activating the already selected revision is a no-op.
     let mut same_model = Some("barlo-green".to_string());
     let mut same_revision = Some("rev3".to_string());
-    let outcome =
-        activate_installed_revision(&mut same_model, &mut same_revision, &rev3);
+    let outcome = activate_installed_revision(&mut same_model, &mut same_revision, &rev3);
     assert!(outcome.selected);
     assert!(!outcome.changed);
 }
@@ -394,4 +437,384 @@ fn deleting_selected_revision_falls_back_to_installed_revision() {
     // Empty store falls back to no selection.
     store.delete_revision("barlo-green", "rev1").unwrap();
     assert!(fallback_selection_after_delete(&store, Some(&reg), "barlo-green").is_none());
+}
+
+#[test]
+fn model_json_size_and_hash_mismatches_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = model_json_for(DATA);
+    let manifest_sha = sha256_bytes(&manifest);
+
+    // Wrong hash: neither artifact nor .part may survive.
+    let dest = dir.path().join("model.json");
+    let (url, server) = serve(manifest.clone(), 1);
+    assert!(
+        download_verified(
+            &url,
+            &dest,
+            manifest.len() as u64,
+            &"0".repeat(64),
+            |_, _| {},
+            &|| false,
+        )
+        .is_err()
+    );
+    server.join().unwrap();
+    assert!(!dest.exists());
+    assert!(!dir.path().join("model.json.part").exists());
+
+    // Payload larger than the declared model.json size is rejected/deleted.
+    let dest2 = dir.path().join("model2.json");
+    let (url2, server2) = serve(manifest.clone(), 1);
+    assert!(
+        download_verified(
+            &url2,
+            &dest2,
+            manifest.len() as u64 - 1,
+            &manifest_sha,
+            |_, _| {},
+            &|| false,
+        )
+        .is_err()
+    );
+    server2.join().unwrap();
+    assert!(!dest2.exists());
+    assert!(!dir.path().join("model2.json.part").exists());
+
+    // Weights hash mismatch removes the artifact/part and does not leave a
+    // ready file behind.
+    let dest3 = dir.path().join("weights.bin");
+    let (url3, server3) = serve(b"bar".to_vec(), 1);
+    assert!(download_verified(&url3, &dest3, 3, SHA, |_, _| {}, &|| false).is_err());
+    server3.join().unwrap();
+    assert!(!dest3.exists());
+    assert!(!dir.path().join("weights.bin.part").exists());
+
+    // Matching model.json succeeds (both hash and size checked).
+    let dest4 = dir.path().join("model4.json");
+    let (url4, server4) = serve(manifest.clone(), 1);
+    download_verified(
+        &url4,
+        &dest4,
+        manifest.len() as u64,
+        &manifest_sha,
+        |_, _| {},
+        &|| false,
+    )
+    .unwrap();
+    server4.join().unwrap();
+    assert_eq!(std::fs::read(&dest4).unwrap(), manifest);
+}
+
+struct TestKey {
+    signing: SigningKey,
+    key_id: [u8; 8],
+}
+
+impl TestKey {
+    fn new(seed: u8) -> Self {
+        Self {
+            signing: SigningKey::from_bytes(&[seed; 32]),
+            key_id: [seed; 8],
+        }
+    }
+
+    fn public_key_b64(&self) -> String {
+        let mut raw = Vec::with_capacity(42);
+        raw.extend_from_slice(b"Ed");
+        raw.extend_from_slice(&self.key_id);
+        raw.extend_from_slice(self.signing.verifying_key().as_bytes());
+        base64::engine::general_purpose::STANDARD.encode(raw)
+    }
+
+    fn sign_prehashed(&self, message: &[u8], trusted_comment: &str) -> String {
+        let digest = Blake2b512::digest(message);
+        let sig = self.signing.sign(&digest).to_bytes();
+        let mut line = Vec::with_capacity(74);
+        line.extend_from_slice(b"ED");
+        line.extend_from_slice(&self.key_id);
+        line.extend_from_slice(&sig);
+        let mut global_msg = Vec::with_capacity(64 + trusted_comment.len());
+        global_msg.extend_from_slice(&sig);
+        global_msg.extend_from_slice(trusted_comment.as_bytes());
+        let global_sig = self.signing.sign(&global_msg).to_bytes();
+        format!(
+            "untrusted comment: signature from barlo test key\n{}\ntrusted comment: {trusted_comment}\n{}\n",
+            base64::engine::general_purpose::STANDARD.encode(line),
+            base64::engine::general_purpose::STANDARD.encode(global_sig),
+        )
+    }
+}
+
+fn serve_routes(
+    routes: HashMap<String, (u16, Vec<u8>)>,
+    accept_n: usize,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for _ in 0..accept_n {
+            let (mut stream, _) = match listener.accept() {
+                Ok(x) => x,
+                Err(_) => break,
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (status, body) = routes
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| (404, Vec::new()));
+            let reason = match status {
+                200 => "OK",
+                304 => "Not Modified",
+                404 => "Not Found",
+                _ => "Status",
+            };
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+    (format!("http://{addr}/registry.json"), handle)
+}
+
+const TRUSTED_COMMENT: &str = "timestamp:1700000000\tfile:registry.json\tprehashed";
+
+#[test]
+fn python_minisign_signature_verifies_in_client() {
+    // Generated by barlo's `barlo.models.signing.sign_bytes` (prehashed Ed25519).
+    const PUB: &str = "RWQAAQIDBAUGBxl/ayPhbIUyxqvIOPrNXqeJvgx2spIDNAOb+os9No1h";
+    const MSG: &[u8] = b"{\"version\": 1, \"file\": \"model\"}\n";
+    const SIG: &str = concat!(
+        "untrusted comment: signature from barlo registry key\n",
+        "RUQAAQIDBAUGB3gt1v+HCbgZLIIPhN40132fRJg5ybtqDmeqRt0STXeMaSz+ld3atkPpqcKCM4xuV5mGfweC71sr7FRlgiHXLQw=\n",
+        "trusted comment: timestamp:1700000000\tfile:registry.json\tprehashed\n",
+        "5GiggaP+CpggwUGFDahXfMQK0YdJFsxWF0AGm/+gf6Bv4AXqC5webjyuhHM4pGqiHglr+B6sko2A2C18ZJ8ABg==\n",
+    );
+    verify_registry_signature(MSG, SIG, PUB).unwrap();
+    assert!(verify_registry_signature(b"tampered", SIG, PUB).is_err());
+}
+
+#[test]
+fn registry_signature_verifies_and_rejects_tampering() {
+    let key = TestKey::new(7);
+    let body = sample_registry(1, "rev1", true);
+    let sig = key.sign_prehashed(body.as_bytes(), TRUSTED_COMMENT);
+    verify_registry_signature(body.as_bytes(), &sig, &key.public_key_b64()).unwrap();
+
+    let tampered_body = body.replace("36% win rate", "99% win rate");
+    assert!(
+        verify_registry_signature(tampered_body.as_bytes(), &sig, &key.public_key_b64()).is_err()
+    );
+    assert!(verify_registry_signature(body.as_bytes(), "", &key.public_key_b64()).is_err());
+    let tampered_sig = sig.replace(
+        TRUSTED_COMMENT,
+        "timestamp:1700000001\tfile:registry.json\tprehashed",
+    );
+    assert!(
+        verify_registry_signature(body.as_bytes(), &tampered_sig, &key.public_key_b64()).is_err()
+    );
+    let other = TestKey::new(9);
+    assert!(verify_registry_signature(body.as_bytes(), &sig, &other.public_key_b64()).is_err());
+    // The embedded production key must at least decode as a Minisign key.
+    let embedded_only = verify_registry_signature(body.as_bytes(), &sig, REGISTRY_PUBLIC_KEY);
+    assert!(embedded_only.is_err());
+}
+
+fn registry_route_map(body: &str, sig: Option<&str>) -> HashMap<String, (u16, Vec<u8>)> {
+    let mut routes = HashMap::new();
+    routes.insert("/registry.json".into(), (200, body.as_bytes().to_vec()));
+    if let Some(sig) = sig {
+        routes.insert(
+            "/registry.json.minisig".into(),
+            (200, sig.as_bytes().to_vec()),
+        );
+    }
+    routes
+}
+
+#[test]
+fn fetch_registry_verifies_valid_signature_and_caches_both_files() {
+    let key = TestKey::new(11);
+    let body = sample_registry(1, "rev1", true);
+    let sig = key.sign_prehashed(body.as_bytes(), TRUSTED_COMMENT);
+    let routes = registry_route_map(&body, Some(&sig));
+    let (url, server) = serve_routes(routes, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let fetch = fetch_registry_with_key(
+        &url,
+        dir.path(),
+        Duration::from_secs(3),
+        &key.public_key_b64(),
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert!(!fetch.from_cache);
+    assert!(!fetch.offline);
+    assert!(fetch.registry.models.contains_key("barlo-green"));
+    let (cache, _) = registry_cache_paths(dir.path());
+    assert_eq!(std::fs::read_to_string(cache).unwrap(), body);
+    let sig_cache = registry_signature_cache_path(dir.path());
+    assert_eq!(std::fs::read_to_string(sig_cache).unwrap(), sig);
+}
+
+#[test]
+fn fetch_registry_rejects_tampered_and_missing_signatures() {
+    let key = TestKey::new(13);
+    let body = sample_registry(1, "rev1", true);
+    let good_sig = key.sign_prehashed(body.as_bytes(), TRUSTED_COMMENT);
+
+    // Signature valid for a different body.
+    let bad_sig = key.sign_prehashed(b"different", TRUSTED_COMMENT);
+    let routes = registry_route_map(&body, Some(&bad_sig));
+    let (url, server) = serve_routes(routes, 2);
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        fetch_registry_with_key(
+            &url,
+            dir.path(),
+            Duration::from_secs(3),
+            &key.public_key_b64()
+        )
+        .is_err()
+    );
+    server.join().unwrap();
+    let (cache, _) = registry_cache_paths(dir.path());
+    assert!(!cache.exists(), "tampered registry must not be cached");
+
+    // Missing .minisig (404).
+    let routes = registry_route_map(&body, None);
+    let (url, server) = serve_routes(routes, 2);
+    let err = fetch_registry_with_key(
+        &url,
+        dir.path(),
+        Duration::from_secs(3),
+        &key.public_key_b64(),
+    )
+    .unwrap_err();
+    server.join().unwrap();
+    assert!(err.to_string().contains("signature"), "{err}");
+    assert!(!cache.exists());
+
+    // Sanity: the valid signature would have been accepted.
+    let routes = registry_route_map(&body, Some(&good_sig));
+    let (url, server) = serve_routes(routes, 2);
+    let fetch = fetch_registry_with_key(
+        &url,
+        dir.path(),
+        Duration::from_secs(3),
+        &key.public_key_b64(),
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert!(fetch.registry.models.contains_key("barlo-green"));
+}
+
+#[test]
+fn offline_cached_registry_is_reverified_against_signature() {
+    let key = TestKey::new(15);
+    let body = sample_registry(1, "rev1", true);
+    let sig = key.sign_prehashed(body.as_bytes(), TRUSTED_COMMENT);
+    let routes = registry_route_map(&body, Some(&sig));
+    let (url, server) = serve_routes(routes, 2);
+    let dir = tempfile::tempdir().unwrap();
+    fetch_registry_with_key(
+        &url,
+        dir.path(),
+        Duration::from_secs(3),
+        &key.public_key_b64(),
+    )
+    .unwrap();
+    server.join().unwrap();
+
+    // Server is gone: verified cache is used offline.
+    let offline = fetch_registry_with_key(
+        &url,
+        dir.path(),
+        Duration::from_secs(1),
+        &key.public_key_b64(),
+    )
+    .unwrap();
+    assert!(offline.from_cache && offline.offline);
+
+    // Tampered cached registry fails signature re-check and is not used.
+    let (cache, _) = registry_cache_paths(dir.path());
+    let sig_cache = registry_signature_cache_path(dir.path());
+    let tampered = body.replace("36% win rate", "99% win rate");
+    std::fs::write(&cache, &tampered).unwrap();
+    assert!(
+        fetch_registry_with_key(
+            &url,
+            dir.path(),
+            Duration::from_secs(1),
+            &key.public_key_b64()
+        )
+        .is_err()
+    );
+
+    // Restore registry, tamper cached signature -> still rejected.
+    std::fs::write(&cache, &body).unwrap();
+    let bad_sig = key.sign_prehashed(b"different", TRUSTED_COMMENT);
+    std::fs::write(&sig_cache, &bad_sig).unwrap();
+    assert!(
+        fetch_registry_with_key(
+            &url,
+            dir.path(),
+            Duration::from_secs(1),
+            &key.public_key_b64()
+        )
+        .is_err()
+    );
+
+    // Restore signature: a 304 response may reuse the cache only because it
+    // verifies again.
+    std::fs::write(&sig_cache, &sig).unwrap();
+    let mut routes = HashMap::new();
+    routes.insert("/registry.json".into(), (304, Vec::new()));
+    let (url304, server304) = serve_routes(routes, 1);
+    let not_modified = fetch_registry_with_key(
+        &url304,
+        dir.path(),
+        Duration::from_secs(3),
+        &key.public_key_b64(),
+    )
+    .unwrap();
+    server304.join().unwrap();
+    assert!(not_modified.from_cache && !not_modified.offline);
+
+    // 304 with a tampered cached registry is rejected.
+    std::fs::write(&cache, &tampered).unwrap();
+    let mut routes = HashMap::new();
+    routes.insert("/registry.json".into(), (304, Vec::new()));
+    let (url304, server304) = serve_routes(routes, 1);
+    assert!(
+        fetch_registry_with_key(
+            &url304,
+            dir.path(),
+            Duration::from_secs(3),
+            &key.public_key_b64()
+        )
+        .is_err()
+    );
+    server304.join().unwrap();
 }

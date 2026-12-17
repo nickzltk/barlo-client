@@ -414,9 +414,7 @@ fn install_mod_inner(
             .as_ref()
             .and_then(|m| m.files.iter().find(|f| f.path == rel_posix));
         let prior_owned = dest.is_file()
-            && prior.is_some_and(|f| {
-                sha256_file(&dest).is_ok_and(|digest| digest == f.sha256)
-            });
+            && prior.is_some_and(|f| sha256_file(&dest).is_ok_and(|digest| digest == f.sha256));
         let had_backup = if dest.is_file() && !prior_owned {
             if let Some(b) = backup_file(&dest)? {
                 backups.push(b);
@@ -471,15 +469,12 @@ fn install_mod_inner(
             // Preserve Barlo ownership across reinstalls when the file is
             // still the exact bytes Barlo recorded earlier.
             let source = match prior {
-                Some(prev)
-                    if prev.source == LovelyFileSource::App && prev.sha256 == digest =>
-                {
+                Some(prev) if prev.source == LovelyFileSource::App && prev.sha256 == digest => {
                     LovelyFileSource::App
                 }
                 _ => LovelyFileSource::Existing,
             };
-            let had_backup =
-                source == LovelyFileSource::App && prior.is_some_and(|p| p.had_backup);
+            let had_backup = source == LovelyFileSource::App && prior.is_some_and(|p| p.had_backup);
             manifest.lovely_files.push(LovelyFileRecord {
                 path: dest,
                 sha256: digest,

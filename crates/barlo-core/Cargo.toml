@@ -20,10 +20,13 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
 log = "0.4"
+minisign-verify = "0.3.2"
 
 [dev-dependencies]
 tempfile = "3"
 base64 = "0.22"
+blake2 = "0.10"
+ed25519-dalek = "2"
 
 [features]
 default = []

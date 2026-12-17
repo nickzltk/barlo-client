@@ -12,7 +12,7 @@ but the real-game companion-mod test still needs a machine with Balatro.
 |---|---|---|
 | Sim embed spike | ✅ Done | `vendor/antezero-sim` (upstream commit `4475dad…`, MIT) with additive `BalEnv::from_game`. `tests/observation.rs` checks byte-identical obs/sel/mask/specs/hctx between live env buffers and `Game::from_dump` → `from_game` on multiple seeds/states, including blind-select not being auto-advanced. |
 | Policy port spike (candle) | ✅ Done | `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}`. Verified against upstream torch policy: **960/960 actions and 960/960 picks identical** across blind select, hand select, shop, all five pack types (barlo-green, 8 seeded games). Value logits max abs diff ~1e-5. 43-state golden fixture committed at `tests/data/golden_fixture.jsonl`; script to regenerate in `scripts/make_golden.py`. |
-| Weight export | ✅ Done (script) | `scripts/export_inference.py` writes `model.safetensors` + `model.json` from `model.pt` (torch state-dict names preserved). Needs to land in the public `barlo` repo with registry v1.1 fields (PLAN §8). |
+| Weight export | ✅ Done (in barlo repo) | `scripts/export_inference.py` moved to the public `barlo` repo; writes `model.safetensors` + `model.json` from `model.pt` (torch state-dict names preserved, manifest with source/safetensors hashes, config, tensor manifest, model_id). Publishing/CI (`publish-model.yml`, `scripts/publish_model.py`) uploads both files, verifies the HF tree, updates + signs `models/registry.json` (PLAN §5.4.2/§8). |
 | Mod spike (real Balatro) | ⚠️ Not yet run in-game | Standalone Lovely-only mod implemented (`mod/barlo-client/`) and Lua-syntax/smoke tested; serializer ported field-for-field from upstream `state.lua`. Must be hand-tested in a real Balatro 1.0.1o + Lovely 0.10.0 install (capture dumps at each decision state and validate `from_dump`). |
 | Tauri spike | ✅ Done | Tauri 2 shell compiles (`cargo check -p barlo-client`) with background watcher, registry fetch, model download/import, Ask button, mod install/uninstall, settings and logs. |
 
@@ -26,7 +26,7 @@ but the real-game companion-mod test still needs a machine with Balatro.
 | State → observation | ✅ Done | Exact upstream encoder via vendored sim; `obs_hide_face_down: true`. |
 | Inference pipeline | ✅ Done | CPU candle policy, greedy action + 5-step card picker + HandMasker; ~30 ms/decision in release on the dev machine. |
 | Ask button + recommendation panel | ✅ Done | Friendly action label, highlighted cards, confidence %, critic value, model name/headline disclaimer, error states. |
-| Model manager | ✅ Mostly | Registry fetch with ETag/offline cache, schema version rejection, resumable SHA-256-verified downloads with progress/cancel, per-revision store, update tracker + UI Download/Later banner. Successful updates to a selected model auto-activate the new revision, clear its engine cache, and prune superseded revisions of that model only; Models UI lists every installed revision with select/delete. **Blocked on barlo repo:** live registry lacks `safetensors_*` fields; local import workaround in UI. |
+| Model manager | ✅ Mostly | Registry + Minisign signature verification (embedded Ed25519 public key, cached offline/304 copies re-verified before use), strict schema validation, ETag/offline cache, resumable exact-size + SHA-256 verified downloads of both `model.safetensors` and `model.json` (2 MB cap) with progress/cancel, per-revision store, ready-marker/registry verification before select/load, update tracker + UI Download/Later banner. Successful updates to a selected model auto-activate the new revision, clear its engine cache, and prune superseded revisions of that model only; Models UI lists every installed revision with select/delete and shows revision + truncated SHA-256. **Blocked on barlo repo:** live registry still has v1 entries without the v1.1 fields; local import workaround in UI. |
 | Error states | ✅ Done | No game, mod not installed, waiting/no state, stale state, game version warning, no model, model load/inference failure; one-click fixes where applicable. |
 | Logs | ✅ Done | Rotating local log file, viewable in Settings. |
 | CI | ✅ Added | `.github/workflows/ci.yml` (fmt, clippy -D warnings, tests, Tauri check across 3 OS), `parity.yml` (downloads pinned model, exports safetensors, runs golden parity gate), `release.yml` (unsigned installers + checksums + attestations). |
@@ -49,10 +49,12 @@ Not planned now (PLAN §10).
 - Upstream `sim` crate did not expose a way to build the observation from a
   dumped `Game`; we vendored the crate and added `BalEnv::from_game` (13 lines
   + doc comment). Keep that patch minimal when re-pinning upstream.
-- `scripts/export_inference.py` is currently in this repo; it should be moved
-  to the public `barlo` repo (`scripts/export_inference.py` per PLAN §8) and
-  registry entries updated with `safetensors_file`, `safetensors_sha256`,
-  `safetensors_bytes`, `min_client_version`.
+- `scripts/export_inference.py` now lives in the public `barlo` repo alongside
+  `scripts/publish_model.py`, `scripts/sign_registry.py` and
+  `models/registry.json.minisig`. The live registry still has v1 entries until
+  the next publish run adds `safetensors_*`, `model_json_*`, `format`, and
+  `min_client_version`; the client rejects unsigned registries, so the signed
+  `registry.json.minisig` must be pushed with the registry.
 - Golden fixture in `tests/data/golden_fixture.jsonl` is a 43-state smoke
   corpus (~1.9 MB). The full 960-state corpus was generated and verified
   locally; publish it as a pinned release asset for CI when the release exists.
