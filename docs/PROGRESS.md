@@ -21,7 +21,7 @@ but the real-game companion-mod test still needs a machine with Balatro.
 | Area | Status | Notes |
 |---|---|---|
 | Onboarding/game detection | ✅ Core + UI | Steam `libraryfolders.vdf` parsing, Windows/macOS/Linux paths, Proton save dir detection, manual folder picker/input fallback. |
-| Mod install/backup/restore/health | ✅ Done | Pinned Lovely v0.10.0 assets + SHA-256, tar.gz/zip extraction, refuse non-Lovely `winmm.dll`, `.barlo-backup` restore, manifest, hash health check. Unit tested. |
+| Mod install/backup/restore/health | ✅ Done | Pinned Lovely v0.10.0 assets + SHA-256, tar.gz/zip extraction, refuse non-Lovely `winmm.dll`, existing Lovely/Steamodded detection + reuse (never overwritten/removed), `.barlo-backup` restore, manifest with per-file Lovely source, hash health check. Unit tested. |
 | Game watcher | ✅ Done | 200 ms poll, lock file skip, 8 MB cap, seq tracking, corrupt retries (3 then waiting), stale detection (>10 s), version soft-warning. Unit tested. |
 | State → observation | ✅ Done | Exact upstream encoder via vendored sim; `obs_hide_face_down: true`. |
 | Inference pipeline | ✅ Done | CPU candle policy, greedy action + 5-step card picker + HandMasker; ~30 ms/decision in release on the dev machine. |

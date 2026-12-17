@@ -2,7 +2,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use barlo_core::game::install::{
-    extract_lovely_archive, install_mod_with_lovely, mod_health, uninstall_mod, write_mod_config,
+    LovelyFileSource, detect_lovely, extract_lovely_archive, install_mod, install_mod_with_lovely,
+    load_manifest, mod_health, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::{
     ArchiveKind, GamePaths, Platform, mods_dir_for, parse_library_folders,
@@ -23,28 +24,24 @@ fn lovely_payload() -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn install_backs_up_and_uninstall_restores() {
+fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
     let dir = tempfile::tempdir().unwrap();
     let game_dir = dir.path().join("Balatro");
     let save_dir = dir.path().join("save");
     let app_data = dir.path().join("appdata");
     std::fs::create_dir_all(&game_dir).unwrap();
     std::fs::create_dir_all(&save_dir).unwrap();
-    // A pre-existing Lovely DLL must be backed up, not refused.
-    std::fs::write(game_dir.join("winmm.dll"), b"OLD LOVELY v1").unwrap();
     let paths = test_paths(&game_dir, &save_dir);
 
     let report = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
     assert_eq!(report.mod_version, "0.1.0");
     assert_eq!(report.lovely_version, "0.10.0");
+    assert!(!report.lovely_reused);
     assert_eq!(
         std::fs::read(game_dir.join("winmm.dll")).unwrap(),
         b"NEW LOVELY WINMM v2"
     );
-    assert_eq!(
-        std::fs::read(game_dir.join("winmm.dll.barlo-backup")).unwrap(),
-        b"OLD LOVELY v1"
-    );
+    assert!(!game_dir.join("winmm.dll.barlo-backup").exists());
     let mod_dir = paths.mods_dir.join("barlo-client");
     for f in [
         "lovely.toml",
@@ -63,6 +60,8 @@ fn install_backs_up_and_uninstall_restores() {
     assert!(health.hash_match);
     assert!(health.mod_dir_present);
     assert!(health.lovely_present);
+    assert!(!health.lovely_external);
+    assert!(!health.steamodded_present);
     assert!(health.issues.is_empty());
 
     // Changing one mod file makes health report drift.
@@ -71,19 +70,199 @@ fn install_backs_up_and_uninstall_restores() {
     assert!(!health.installed);
     assert!(!health.hash_match);
 
-    // Uninstall removes exactly its files and restores the backup.
+    // Uninstall removes exactly its files.
     write_mod_config(&save_dir, false, 400).unwrap();
     let changed = uninstall_mod(&paths, &app_data).unwrap();
     assert!(!changed.is_empty());
+    assert!(!game_dir.join("winmm.dll").exists());
+    assert!(!mod_dir.exists());
+    assert!(!save_dir.join("barlo_config.json").exists());
+    assert!(!app_data.join("barlo_mod_manifest.json").exists());
+    assert!(!mod_health(&paths, &app_data).installed);
+}
+
+#[test]
+fn reuses_existing_lovely_with_steamodded_and_leaves_it_on_uninstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    std::fs::write(game_dir.join("winmm.dll"), b"OLD LOVELY v1").unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+    std::fs::create_dir_all(paths.mods_dir.join("Steamodded")).unwrap();
+
+    let detected = detect_lovely(&paths);
+    assert!(detected.complete());
+    assert!(detected.steamodded_present);
+    assert_eq!(detected.valid_files.len(), 1);
+
+    // Complete existing Lovely: no download is attempted.
+    let report = install_mod(&paths, &app_data).unwrap();
+    assert!(report.lovely_reused);
+    assert_eq!(report.lovely_version, "existing");
     assert_eq!(
         std::fs::read(game_dir.join("winmm.dll")).unwrap(),
         b"OLD LOVELY v1"
     );
     assert!(!game_dir.join("winmm.dll.barlo-backup").exists());
-    assert!(!mod_dir.exists());
-    assert!(!save_dir.join("barlo_config.json").exists());
+    let manifest = load_manifest(&app_data).unwrap().unwrap();
+    assert_eq!(manifest.lovely_files[0].source, LovelyFileSource::Existing);
+
+    let health = mod_health(&paths, &app_data);
+    assert!(health.installed, "health: {health:?}");
+    assert!(health.lovely_present);
+    assert!(health.lovely_external);
+    assert!(health.steamodded_present);
+    assert!(health.issues.is_empty());
+
+    // Uninstall removes the mod but never touches Lovely or Steamodded.
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"OLD LOVELY v1"
+    );
+    assert!(paths.mods_dir.join("Steamodded").is_dir());
+    assert!(!paths.mods_dir.join("barlo-client").exists());
     assert!(!app_data.join("barlo_mod_manifest.json").exists());
-    assert!(!mod_health(&paths, &app_data).installed);
+}
+
+#[test]
+fn reinstall_preserves_ownership_of_barlo_installed_lovely() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    let second_payload = vec![("winmm.dll".to_string(), b"ANOTHER LOVELY v3".to_vec())];
+    let report = install_mod_with_lovely(&paths, &app_data, &second_payload).unwrap();
+    assert!(report.lovely_reused);
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"NEW LOVELY WINMM v2"
+    );
+    assert_eq!(report.lovely_version, "0.10.0");
+    let manifest = load_manifest(&app_data).unwrap().unwrap();
+    assert_eq!(manifest.lovely_files[0].source, LovelyFileSource::App);
+    let health = mod_health(&paths, &app_data);
+    assert!(health.installed, "health: {health:?}");
+    assert!(!health.lovely_external);
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert!(!game_dir.join("winmm.dll").exists());
+    assert!(!paths.mods_dir.join("barlo-client").exists());
+}
+
+#[test]
+fn partial_existing_lovely_fills_only_missing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    std::fs::write(game_dir.join("liblovely.so"), b"existing lovely library").unwrap();
+    let paths = GamePaths {
+        game_dir: game_dir.clone(),
+        mods_dir: save_dir.join("Mods"),
+        save_dir: save_dir.clone(),
+        platform: Platform::Linux,
+        via_proton: false,
+    };
+    let payload = vec![
+        (
+            "liblovely.so".to_string(),
+            b"pinned lovely library".to_vec(),
+        ),
+        (
+            "run_lovely_linux.sh".to_string(),
+            b"#!/bin/sh\necho lovely\n".to_vec(),
+        ),
+    ];
+
+    let report = install_mod_with_lovely(&paths, &app_data, &payload).unwrap();
+    assert!(report.lovely_reused);
+    assert_eq!(report.lovely_version, "0.10.0");
+    assert_eq!(
+        std::fs::read(game_dir.join("liblovely.so")).unwrap(),
+        b"existing lovely library"
+    );
+    assert_eq!(
+        std::fs::read(game_dir.join("run_lovely_linux.sh")).unwrap(),
+        b"#!/bin/sh\necho lovely\n"
+    );
+    let manifest = load_manifest(&app_data).unwrap().unwrap();
+    let record = |name: &str| {
+        manifest
+            .lovely_files
+            .iter()
+            .find(|f| f.path.file_name().and_then(|s| s.to_str()) == Some(name))
+            .unwrap()
+    };
+    assert_eq!(record("liblovely.so").source, LovelyFileSource::Existing);
+    assert_eq!(
+        record("run_lovely_linux.sh").source,
+        LovelyFileSource::App
+    );
+    let health = mod_health(&paths, &app_data);
+    assert!(health.installed, "health: {health:?}");
+    assert!(health.lovely_present);
+    assert!(health.lovely_external);
+    assert!(health.issues.is_empty());
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert!(game_dir.join("liblovely.so").is_file());
+    assert!(!game_dir.join("run_lovely_linux.sh").exists());
+    assert!(!paths.mods_dir.join("barlo-client").exists());
+}
+
+#[test]
+fn old_manifest_without_source_deserializes_and_uninstalls_as_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    std::fs::create_dir_all(&app_data).unwrap();
+    std::fs::write(game_dir.join("winmm.dll"), b"NEW LOVELY WINMM v2").unwrap();
+    std::fs::write(game_dir.join("winmm.dll.barlo-backup"), b"OLD LOVELY v1").unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+    let manifest = serde_json::json!({
+        "mod_version": "0.1.0",
+        "mod_dir": paths.mods_dir.join("barlo-client"),
+        "mod_hash": "deadbeef",
+        "files": [],
+        "lovely_files": [{
+            "path": game_dir.join("winmm.dll"),
+            "sha256": "legacy",
+            "had_backup": true
+        }],
+        "lovely_version": "0.10.0",
+        "created_save_config": false
+    });
+    std::fs::write(
+        app_data.join("barlo_mod_manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = load_manifest(&app_data).unwrap().unwrap();
+    assert_eq!(loaded.lovely_files.len(), 1);
+    assert_eq!(loaded.lovely_files[0].source, LovelyFileSource::App);
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"OLD LOVELY v1"
+    );
+    assert!(!game_dir.join("winmm.dll.barlo-backup").exists());
+    assert!(!app_data.join("barlo_mod_manifest.json").exists());
 }
 
 #[test]

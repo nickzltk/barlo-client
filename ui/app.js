@@ -637,7 +637,7 @@ function onboardingHtml() {
         <h2>What the companion mod does</h2>
         <div class="steps">
           <div class="step"><div class="step-num">1</div><div><strong>Reads only.</strong> At settled decision points it writes a JSON snapshot of the game state to your Balatro save folder. It never plays moves or edits saves.</div></div>
-          <div class="step"><div class="step-num">2</div><div><strong>Lovely loader.</strong> Balatro mods load through Lovely, the community-standard injector (MIT). The app installs a pinned, checksum-verified copy and backs up anything it touches.</div></div>
+          <div class="step"><div class="step-num">2</div><div><strong>Lovely loader.</strong> Balatro mods load through Lovely, the community-standard injector (MIT). If Lovely is already installed (for example via Steamodded), the app reuses it untouched; otherwise it installs a pinned, checksum-verified copy.</div></div>
           <div class="step"><div class="step-num">3</div><div><strong>Local inference.</strong> The model runs on your CPU. Your game state never leaves this computer.</div></div>
         </div>
         <button class="secondary" data-action="tab" data-tab="models">I don't have Balatro — just browse models</button>
@@ -658,7 +658,7 @@ function installModCardHtml(dash) {
         </div>
         <span class="badge good">Detected</span>
       </div>
-      <p class="sub small" style="margin-top:12px">Install the tiny read-only companion mod with one click. It loads through Lovely (the standard Balatro mod loader) and writes only the current game state to your save folder. Nothing asks for admin rights; existing files are backed up and restored on uninstall.</p>
+      <p class="sub small" style="margin-top:12px">Install the tiny read-only companion mod with one click. It loads through Lovely (the standard Balatro mod loader) and writes only the current game state to your save folder. Nothing asks for admin rights; an existing Lovely install is reused untouched, and files Barlo adds are removed on uninstall.</p>
       ${health && health.issues && health.issues.length ? `<div class="banner warn">${health.issues.map(esc).join("<br>")}</div>` : ""}
       ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
       ${S.installReport ? `<div class="banner info">Companion mod installed (hash ${esc(S.installReport.mod_hash.slice(0, 16))}…). Start Balatro and begin a run.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
@@ -874,14 +874,18 @@ function setupView() {
     <h2>Companion mod</h2>
     <div class="row">
       <span class="badge ${health && health.mod_dir_present ? "good" : "bad"}">Mod files ${health && health.mod_dir_present ? "present" : "missing"}</span>
-      <span class="badge ${health && health.lovely_present ? "good" : "bad"}">Lovely ${health && health.lovely_present ? "present" : "missing"}</span>
+      <span class="badge ${health && health.lovely_present ? "good" : "bad"}">Lovely ${health && health.lovely_present ? "present" : "missing"}${health && health.lovely_present && health.lovely_external ? " (existing)" : ""}</span>
+      ${health && health.steamodded_present ? `<span class="badge good">Steamodded detected</span>` : ""}
       <span class="badge ${health && health.hash_match ? "good" : "warn"}">Hash ${health && health.hash_match ? "match" : "not verified"}</span>
       ${health && health.mod_hash ? `<span class="badge mono" title="${esc(health.mod_hash)}">${esc(health.mod_hash.slice(0, 12))}…</span>` : ""}
     </div>
+    <div class="sub small" style="margin-top:10px">${health && health.lovely_external
+      ? `Using your existing Lovely install${health.steamodded_present ? " (Steamodded detected)" : ""}. Barlo will leave it untouched.`
+      : `Lovely v${esc((S.info && S.info.lovely_version) || "0.10.0")} will be installed only if it is not already present.`}</div>
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
-    ${S.installReport ? `<div class="banner info">Installed v${esc(S.installReport.mod_version)} with Lovely v${esc(S.installReport.lovely_version)}.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an MIT-licensed Lua injector placed in the game folder (it is the standard Balatro mod loader). Before replacing anything, existing files are copied to <span class="mono">.barlo-backup</span>. Uninstalling restores them. Barlo refuses to overwrite a non-Lovely <span class="mono">winmm.dll</span>.</p>
+    ${S.installReport ? `<div class="banner info">Installed v${esc(S.installReport.mod_version)} ${S.installReport.lovely_reused ? "and kept your existing Lovely install" : `with Lovely v${esc(S.installReport.lovely_version)}`}.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
+    <p class="sub small" style="margin-top:12px">Lovely is an MIT-licensed Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), Barlo reuses it and never overwrites or removes it. When Barlo installs Lovely itself, uninstalling removes only those files and restores backups. Barlo refuses to overwrite a non-Lovely <span class="mono">winmm.dll</span>.</p>
     <div class="row">
       <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : health && health.installed ? "Reinstall mod" : "Install companion mod"}</button>
       ${health && (health.mod_dir_present || health.lovely_present) ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
@@ -914,6 +918,12 @@ function settingsView() {
         <p class="sub small" style="margin-bottom:10px">The app checks the public model registry and remembers the last revision you saw per model. When a new revision appears, a Download / Later banner shows up.</p>
         <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>Check model list now</button>
         ${dash && dash.registry_offline ? `<span class="badge warn" style="margin-left:8px">Offline — using cached list</span>` : ""}
+      </div>
+      <div class="card">
+        <h2>Files Barlo touches</h2>
+        ${dash && dash.managed_files && dash.managed_files.length
+          ? `<div class="small" style="line-height:1.8">${dash.managed_files.map((f) => `<div class="row spread"><span class="mono small">${esc(f.path)}</span><span class="badge ${f.managed ? "warn" : "good"}">${f.managed ? "managed by Barlo" : "left untouched"}</span></div>`).join("")}</div>`
+          : `<p class="sub small" style="margin:0">No game folder selected yet.</p>`}
       </div>
       <div class="card">
         <h2>Privacy</h2>

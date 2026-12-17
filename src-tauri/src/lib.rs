@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barlo_core::game::install::{
-    ModHealth, bundled_mod_hash, install_mod, mod_health, uninstall_mod, write_mod_config,
+    LOVELY_VERSION, ModHealth, bundled_mod_hash, install_mod, managed_files as list_managed_files,
+    mod_health, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::{GamePaths, StateWatcher, WatchEvent, detect_paths, is_supported_version};
 use barlo_core::inference::engine::validate_input;
@@ -184,9 +185,16 @@ struct ModelCard {
 }
 
 #[derive(Serialize)]
+struct ManagedFileView {
+    path: String,
+    managed: bool,
+}
+
+#[derive(Serialize)]
 struct Dashboard {
     paths: Option<GamePaths>,
     mod_health: Option<ModHealth>,
+    managed_files: Vec<ManagedFileView>,
     watch_status: String,
     watch_error: Option<String>,
     models: Vec<ModelCard>,
@@ -508,7 +516,7 @@ fn get_app_info(state: State<'_, AppState>) -> AppInfo {
         version: CLIENT_VERSION.to_string(),
         supported_game_version: SUPPORTED_GAME_VERSION.to_string(),
         data_dir: state.inner.data_dir.display().to_string(),
-        lovely_version: "0.10.0".into(),
+        lovely_version: LOVELY_VERSION.into(),
         bundled_mod_hash: bundled_mod_hash(),
         registry_url: DEFAULT_REGISTRY_URL.into(),
     }
@@ -524,6 +532,18 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
     let inner = &state.inner;
     let paths = inner.paths.lock().ok().and_then(|p| p.clone());
     let health = paths.as_ref().map(|p| mod_health(p, &inner.data_dir));
+    let managed_files = paths
+        .as_ref()
+        .map(|p| {
+            list_managed_files(p, &inner.data_dir)
+                .into_iter()
+                .map(|(path, managed)| ManagedFileView {
+                    path: path.display().to_string(),
+                    managed,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let registry = inner.registry.lock().ok().and_then(|r| r.clone());
     let installed = inner.store.list_installed().unwrap_or_default();
     let settings = inner.settings.lock().map(|s| s.clone()).unwrap_or_default();
@@ -601,6 +621,7 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
     Dashboard {
         paths,
         mod_health: health,
+        managed_files,
         watch_status: inner
             .watch_status
             .lock()

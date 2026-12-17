@@ -15,6 +15,7 @@ use crate::{Error, Result};
 
 pub const MOD_ID: &str = "barlo-client";
 pub const MOD_VERSION: &str = "0.1.0";
+pub const LOVELY_VERSION: &str = "0.10.0";
 const MANIFEST_FILE: &str = "barlo_mod_manifest.json";
 
 const MOD_FILES: [(&str, &str); 6] = [
@@ -64,11 +65,53 @@ pub struct ModManifest {
     pub created_save_config: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LovelyFileSource {
+    /// Written by Barlo from the pinned Lovely release.
+    #[default]
+    App,
+    /// Pre-existing Lovely (e.g. installed by Steamodded); never modified or removed.
+    Existing,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LovelyFileRecord {
     pub path: PathBuf,
     pub sha256: String,
     pub had_backup: bool,
+    #[serde(default)]
+    pub source: LovelyFileSource,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExistingLovely {
+    pub valid_files: Vec<(PathBuf, Vec<u8>)>,
+    pub missing_files: Vec<PathBuf>,
+    pub conflicting_files: Vec<PathBuf>,
+    pub steamodded_present: bool,
+    /// Whether existing injector files equal the pinned release; `None` when
+    /// the pinned files have not been loaded for comparison.
+    pub matches_pinned: Option<bool>,
+}
+
+impl ExistingLovely {
+    pub fn complete(&self) -> bool {
+        self.missing_files.is_empty()
+            && self.conflicting_files.is_empty()
+            && !self.valid_files.is_empty()
+    }
+
+    pub fn any_present(&self) -> bool {
+        !self.valid_files.is_empty()
+    }
+
+    fn file_bytes(&self, name: &str) -> Option<&[u8]> {
+        self.valid_files
+            .iter()
+            .find(|(path, _)| path.file_name().and_then(|s| s.to_str()) == Some(name))
+            .map(|(_, bytes)| bytes.as_slice())
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -78,6 +121,7 @@ pub struct InstallReport {
     pub mod_hash: String,
     pub mod_version: String,
     pub lovely_version: String,
+    pub lovely_reused: bool,
     pub lovely_files: Vec<PathBuf>,
     pub backups: Vec<PathBuf>,
     pub warnings: Vec<String>,
@@ -88,6 +132,8 @@ pub struct ModHealth {
     pub installed: bool,
     pub mod_dir_present: bool,
     pub lovely_present: bool,
+    pub lovely_external: bool,
+    pub steamodded_present: bool,
     pub hash_match: bool,
     pub mod_hash: Option<String>,
     pub expected_hash: Option<String>,
@@ -125,6 +171,67 @@ fn is_lovely_bytes(name: &str, bytes: &[u8]) -> bool {
             .zip(needle)
             .all(|(a, b)| a.to_ascii_lowercase() == *b)
     })
+}
+
+fn check_lovely_conflicts(existing: &ExistingLovely) -> Result<()> {
+    match existing.conflicting_files.first() {
+        Some(path) => Err(Error::ModInstall(format!(
+            "refusing to overwrite existing non-Lovely file {}",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn matches_pinned_files(existing: &ExistingLovely, pinned: &[(String, Vec<u8>)]) -> Option<bool> {
+    if existing.valid_files.is_empty() {
+        return Some(false);
+    }
+    Some(existing.valid_files.iter().all(|(path, bytes)| {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        pinned
+            .iter()
+            .find(|(n, _)| n == name)
+            .is_some_and(|(_, pinned_bytes)| pinned_bytes == bytes)
+    }))
+}
+
+/// Inspect the game folder for the platform's Lovely injector files and
+/// whether Steamodded is present in the Mods folder.
+pub fn detect_lovely(paths: &GamePaths) -> ExistingLovely {
+    let mut valid_files = Vec::new();
+    let mut missing_files = Vec::new();
+    let mut conflicting_files = Vec::new();
+    for name in paths.platform.lovely_files() {
+        let path = paths.game_dir.join(name);
+        if !path.is_file() {
+            missing_files.push(path);
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) if is_lovely_bytes(name, &bytes) => valid_files.push((path, bytes)),
+            _ => conflicting_files.push(path),
+        }
+    }
+    let steamodded_present = paths.mods_dir.is_dir()
+        && std::fs::read_dir(&paths.mods_dir)
+            .map(|entries| {
+                entries.flatten().any(|entry| {
+                    entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                        && entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("steamodded"))
+                })
+            })
+            .unwrap_or(false);
+    ExistingLovely {
+        valid_files,
+        missing_files,
+        conflicting_files,
+        steamodded_present,
+        matches_pinned: None,
+    }
 }
 
 /// Extract the platform's files from a Lovely release archive.
@@ -218,13 +325,22 @@ pub fn fetch_lovely_archive(platform: Platform, app_data_dir: &Path) -> Result<V
     Ok(std::fs::read(&dest)?)
 }
 
-/// Full one-click install: downloads pinned Lovely, extracts it and writes the
-/// companion mod. `paths.via_proton` adds a launch-option warning.
+/// Full one-click install: reuses a valid existing Lovely install, otherwise
+/// downloads the pinned release and fills any missing platform files, then
+/// writes the companion mod. `paths.via_proton` adds a launch-option warning.
 pub fn install_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<InstallReport> {
-    let asset = paths.platform.lovely_asset();
-    let archive = fetch_lovely_archive(paths.platform, app_data_dir)?;
-    let lovely = extract_lovely_archive(paths.platform, &archive, asset.archive)?;
-    install_mod_with_lovely(paths, app_data_dir, &lovely)
+    let mut existing = detect_lovely(paths);
+    check_lovely_conflicts(&existing)?;
+    let pinned = if existing.complete() {
+        None
+    } else {
+        let asset = paths.platform.lovely_asset();
+        let archive = fetch_lovely_archive(paths.platform, app_data_dir)?;
+        let files = extract_lovely_archive(paths.platform, &archive, asset.archive)?;
+        existing.matches_pinned = matches_pinned_files(&existing, &files);
+        Some(files)
+    };
+    install_mod_inner(paths, app_data_dir, existing, pinned.as_deref())
 }
 
 /// Install with already-extracted Lovely files (also used by offline tests).
@@ -232,6 +348,18 @@ pub fn install_mod_with_lovely(
     paths: &GamePaths,
     app_data_dir: &Path,
     lovely_files: &[(String, Vec<u8>)],
+) -> Result<InstallReport> {
+    let mut existing = detect_lovely(paths);
+    check_lovely_conflicts(&existing)?;
+    existing.matches_pinned = matches_pinned_files(&existing, lovely_files);
+    install_mod_inner(paths, app_data_dir, existing, Some(lovely_files))
+}
+
+fn install_mod_inner(
+    paths: &GamePaths,
+    app_data_dir: &Path,
+    existing: ExistingLovely,
+    pinned_lovely: Option<&[(String, Vec<u8>)]>,
 ) -> Result<InstallReport> {
     if !paths.game_dir.is_dir() {
         return Err(Error::ModInstall(format!(
@@ -241,23 +369,23 @@ pub fn install_mod_with_lovely(
     }
     let platform = paths.platform;
     let wanted = platform.lovely_files();
-    // Validate all Lovely files first, before writing anything.
+    // Validate that every missing Lovely file can be filled from the pinned
+    // release before writing anything.
     for name in wanted {
-        let Some((_, bytes)) = lovely_files.iter().find(|(n, _)| n == name) else {
+        if existing.file_bytes(name).is_some() {
+            continue;
+        }
+        let available = pinned_lovely
+            .and_then(|files| files.iter().find(|(n, _)| n == name))
+            .is_some();
+        if !available {
             return Err(Error::ModInstall(format!(
                 "missing Lovely file {name} for {platform:?}"
             )));
-        };
-        let target = paths.game_dir.join(name);
-        if target.is_file() && !is_lovely_bytes(name, &std::fs::read(&target)?) {
-            return Err(Error::ModInstall(format!(
-                "refusing to overwrite existing non-Lovely file {}",
-                target.display()
-            )));
         }
-        let _ = bytes;
     }
 
+    let previous = load_manifest(app_data_dir).ok().flatten();
     let mod_dir = paths.mods_dir.join(MOD_ID);
     std::fs::create_dir_all(&mod_dir)?;
     std::fs::create_dir_all(&paths.save_dir)?;
@@ -269,32 +397,40 @@ pub fn install_mod_with_lovely(
         mod_hash: String::new(),
         files: Vec::new(),
         lovely_files: Vec::new(),
-        lovely_version: "0.10.0".to_string(),
+        lovely_version: LOVELY_VERSION.to_string(),
         created_save_config: false,
     };
     let mut backups = Vec::new();
 
-    // Write mod files, backing up any pre-existing files.
+    // Write mod files, backing up any pre-existing files that Barlo did not
+    // install itself (reinstalling our own unchanged files creates no backup).
     for (rel, content) in MOD_FILES {
         let dest = mod_dir.join(rel);
+        let rel_posix = rel.replace('\\', "/");
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let had_backup = if dest.is_file() {
-            let bak = backup_file(&dest)?;
-            if let Some(b) = bak {
+        let prior = previous
+            .as_ref()
+            .and_then(|m| m.files.iter().find(|f| f.path == rel_posix));
+        let prior_owned = dest.is_file()
+            && prior.is_some_and(|f| {
+                sha256_file(&dest).is_ok_and(|digest| digest == f.sha256)
+            });
+        let had_backup = if dest.is_file() && !prior_owned {
+            if let Some(b) = backup_file(&dest)? {
                 backups.push(b);
                 true
             } else {
                 false
             }
         } else {
-            false
+            prior_owned && prior.is_some_and(|f| f.had_backup)
         };
         let bytes = content.as_bytes();
         write_atomic(&dest, bytes)?;
         manifest.files.push(ManifestFile {
-            path: rel.replace('\\', "/"),
+            path: rel_posix,
             sha256: sha256_bytes(bytes),
             had_backup,
         });
@@ -309,6 +445,11 @@ pub fn install_mod_with_lovely(
             sha256: sha256_bytes(DEFAULT_CONFIG.as_bytes()),
             had_backup: false,
         });
+    } else if let Some(prior) = previous
+        .as_ref()
+        .and_then(|m| m.files.iter().find(|f| f.path == "barlo_config.json"))
+    {
+        manifest.files.push(prior.clone());
     }
     let cfg_save = paths.save_dir.join("barlo_config.json");
     if !cfg_save.exists() {
@@ -316,34 +457,64 @@ pub fn install_mod_with_lovely(
         manifest.created_save_config = true;
     }
 
-    // Install Lovely files into the game dir.
+    // Keep valid existing Lovely files untouched; fill only missing ones from
+    // the pinned release.
+    let mut lovely_reused = false;
     for name in wanted {
-        let (_, bytes) = lovely_files
-            .iter()
-            .find(|(n, _)| n == name)
-            .expect("validated above");
         let dest = paths.game_dir.join(name);
-        let had_backup = if dest.is_file() {
-            if let Some(b) = backup_file(&dest)? {
-                backups.push(b);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        if let Some(bytes) = existing.file_bytes(name) {
+            lovely_reused = true;
+            let digest = sha256_bytes(bytes);
+            let prior = previous
+                .as_ref()
+                .and_then(|m| m.lovely_files.iter().find(|f| f.path == dest));
+            // Preserve Barlo ownership across reinstalls when the file is
+            // still the exact bytes Barlo recorded earlier.
+            let source = match prior {
+                Some(prev)
+                    if prev.source == LovelyFileSource::App && prev.sha256 == digest =>
+                {
+                    LovelyFileSource::App
+                }
+                _ => LovelyFileSource::Existing,
+            };
+            let had_backup =
+                source == LovelyFileSource::App && prior.is_some_and(|p| p.had_backup);
+            manifest.lovely_files.push(LovelyFileRecord {
+                path: dest,
+                sha256: digest,
+                had_backup,
+                source,
+            });
+            continue;
+        }
+        let (_, bytes) = pinned_lovely
+            .and_then(|files| files.iter().find(|(n, _)| n == name))
+            .expect("validated above");
         write_atomic(&dest, bytes)?;
         #[cfg(unix)]
         if name.ends_with(".sh") {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
         }
+        let prior_had_backup = previous
+            .as_ref()
+            .and_then(|m| m.lovely_files.iter().find(|f| f.path == dest))
+            .is_some_and(|f| f.had_backup)
+            && backup_path(&dest).is_file();
         manifest.lovely_files.push(LovelyFileRecord {
             path: dest,
             sha256: sha256_bytes(bytes),
-            had_backup,
+            had_backup: prior_had_backup,
+            source: LovelyFileSource::App,
         });
+    }
+    if !manifest
+        .lovely_files
+        .iter()
+        .any(|f| f.source == LovelyFileSource::App)
+    {
+        manifest.lovely_version = "existing".to_string();
     }
 
     let (hash, _) = hash_dir(&mod_dir)?;
@@ -369,6 +540,7 @@ pub fn install_mod_with_lovely(
         mod_hash: hash,
         mod_version: MOD_VERSION.to_string(),
         lovely_version: manifest.lovely_version.clone(),
+        lovely_reused,
         lovely_files: manifest
             .lovely_files
             .iter()
@@ -414,6 +586,11 @@ pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathB
         }
     }
     for f in &manifest.lovely_files {
+        // Pre-existing Lovely files (e.g. from Steamodded) are never removed
+        // or restored by Barlo. Legacy manifests default to `app`.
+        if f.source == LovelyFileSource::Existing {
+            continue;
+        }
         if f.path.is_file() {
             let _ = std::fs::remove_file(&f.path);
             changed.push(f.path.clone());
@@ -440,22 +617,40 @@ pub fn mod_hash(paths: &GamePaths) -> Result<String> {
 
 pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
     let manifest = load_manifest(app_data_dir).ok().flatten();
+    let existing = detect_lovely(paths);
     let mod_dir = paths.mods_dir.join(MOD_ID);
     let mut issues = Vec::new();
     let mod_dir_present = mod_dir.is_dir();
     if !mod_dir_present {
         issues.push("Companion mod folder is not installed.".to_string());
     }
-    let mut lovely_present = true;
-    for name in paths.platform.lovely_files() {
-        let p = paths.game_dir.join(name);
-        if !p.is_file() {
-            lovely_present = false;
-            issues.push(format!(
-                "Lovely file {name} is missing from the game folder."
-            ));
-        }
+    let lovely_present = existing.complete();
+    for p in &existing.conflicting_files {
+        issues.push(format!(
+            "Refusing to overwrite non-Lovely file {}.",
+            p.display()
+        ));
     }
+    for p in &existing.missing_files {
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+        issues.push(format!(
+            "Lovely file {name} is missing from the game folder."
+        ));
+    }
+    let app_lovely: Vec<PathBuf> = manifest
+        .as_ref()
+        .map(|m| {
+            m.lovely_files
+                .iter()
+                .filter(|f| f.source == LovelyFileSource::App)
+                .map(|f| f.path.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let lovely_external = existing
+        .valid_files
+        .iter()
+        .any(|(path, _)| !app_lovely.contains(path));
     let actual_hash = if mod_dir_present {
         hash_dir(&mod_dir).ok().map(|(h, _)| h)
     } else {
@@ -474,6 +669,8 @@ pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
         installed,
         mod_dir_present,
         lovely_present,
+        lovely_external,
+        steamodded_present: existing.steamodded_present,
         hash_match,
         mod_hash: actual_hash,
         expected_hash,
@@ -498,21 +695,29 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Used by the UI/settings to show which files are managed by the app.
+/// Files touched by or relevant to the app, with whether Barlo manages them
+/// (may remove/restore) or leaves them untouched (pre-existing Lovely).
 pub fn managed_files(paths: &GamePaths, app_data_dir: &Path) -> Vec<(PathBuf, bool)> {
+    let manifest = load_manifest(app_data_dir).ok().flatten();
     let mut out = Vec::new();
     for (rel, _) in MOD_FILES {
-        out.push((paths.mods_dir.join(MOD_ID).join(rel), false));
+        out.push((paths.mods_dir.join(MOD_ID).join(rel), true));
     }
     for name in paths.platform.lovely_files() {
-        out.push((paths.game_dir.join(name), true));
+        let path = paths.game_dir.join(name);
+        let managed = manifest.as_ref().is_some_and(|m| {
+            m.lovely_files
+                .iter()
+                .any(|f| f.path == path && f.source == LovelyFileSource::App)
+        });
+        out.push((path, managed));
     }
-    if let Ok(Some(m)) = load_manifest(app_data_dir) {
+    if let Some(m) = manifest {
         for f in m.files {
             if f.had_backup {
                 out.push((
                     paths.mods_dir.join(MOD_ID).join(f.path + BACKUP_SUFFIX),
-                    false,
+                    true,
                 ));
             }
         }
