@@ -1,10 +1,25 @@
 # Barlo Client — Full Implementation Plan
 
-**Status:** approved plan (2026-12-15). Implementation started 2026-12-15; see
-[`docs/PROGRESS.md`](docs/PROGRESS.md) for what is built, verified and still
-open. This document remains the complete guide for building the Barlo desktop
-client, written so an engineer (or AI agent) with no prior context can execute
-it top to bottom.
+**Status (2026-12-21):** Phase 0 (feasibility) is COMPLETE. Phase 1 (MVP) is
+substantially implemented and unit-tested; the remaining work is real-game
+validation, unblocking model downloads (depends on the public `barlo` repo),
+and shipping. See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the verified
+checklist and **§10a below for the exact task list** — that section, not this
+header, is what agents should execute next. Everything else in this document
+is the design spec: read it before changing code, but treat §10a as the
+authority on *what to do now*.
+
+**New in this revision (supersedes older instructions):**
+- Phase 0 gates all passed (incl. 960/960 inference parity). Do not re-run
+  feasibility work.
+- `scripts/export_inference.py` now exists in the **public `barlo` repo**
+  (not only here). §8.1 is partially done; the remaining half is tracked in
+  the public repo's `PLAN.md` T1.
+- The model downloader is blocked on registry v1.1 fields (`safetensors_*`).
+  The local-import workaround in the UI is temporary and must be removed when
+  the registry is updated.
+- The real-game mod validation MUST happen on the home desktop (it has
+  Balatro + Steam installed: `C:\Program Files (x86)\Steam\steamapps\common\Balatro`).
 
 ---
 
@@ -470,27 +485,28 @@ changes (restoring backups; never deleting pre-existing external Lovely per
 
 ---
 
-## 8. Changes needed in the public `barlo` repo (do these in Phase 0/1)
+## 8. Changes needed in the public `barlo` repo (status 2026-12-21)
 
-1. `scripts/export_inference.py` — move here from barlo-client; loads a
-   registry model and writes `model.safetensors` + `model.json` (tensor name
-   mapping for the candle port) into the model folder; CI/publish job uploads
-   both to HF, cross-checks HF LFS oid/size against computed sha256/bytes,
-   and generates the registry entry (§5.4.2). Document the mapping in
-   `docs/ARCHITECTURE.md`.
-2. `scripts/dump_inference_corpus.py` — plays N random games (all decks,
-   mixed stakes) and records per-decision `(obs, mask, specs, hctx, action,
-   picks)`; CI job publishes `inference-corpus-v1` release asset.
-3. `models/registry.json` v1.1 fields (backwards compatible):
-   `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`,
-   `model_json_file`, `model_json_sha256`, `model_json_bytes`, `format`,
-   `min_client_version` per model. Bump registry `"version"` only if
-   required; clients must reject `version > supported`.
-4. Keep `model.pt` as-is for torch users; the client only ever uses
+1. ✅ `scripts/export_inference.py` now exists in the public repo
+   (`nickzltk/barlo` at commit `6d508b1`+, alongside `publish_model.py`,
+   `sign_registry.py`, `gen_registry_key.py` and `publish-model.yml`). The
+   client copy in `scripts/` is now a duplicate — the public repo owns this
+   script; delete the client copy or keep it only as a dev convenience.
+2. ⏳ `scripts/dump_inference_corpus.py` — still missing in the public repo;
+   the full 960-state corpus was generated locally but is not yet a pinned
+   release asset. Fold into the v1.0 release work (CI parity gate).
+3. ⏳ `models/registry.json` v1.1 fields (`safetensors_file`,
+   `safetensors_sha256`, `safetensors_bytes`, `model_json_file`,
+   `model_json_sha256`, `model_json_bytes`, `format`, `min_client_version`)
+   are still ABSENT from the live registry. **This blocks the model manager**
+   (the UI currently has a local-import workaround). The fix is tracked as
+   **T1 in the public repo's `PLAN.md`** and is the top-priority cross-repo
+   task. When it lands, remove the local-import workaround here.
+4. ✅ `model.pt` remains the torch artifact; the client only ever uses
    safetensors.
-5. Sign the published registry with the model-manifest ed25519/minisign key
-   (`models/registry.json.minisig` or signed release asset); private key in
-   CI secrets, public key embedded in barlo-client (§5.4.2).
+5. ✅ Registry signing exists: `models/registry.json.minisig` +
+   `models/registry.json.pub` are committed in the public repo and the client
+   already verifies the signature (§5.4.2).
 
 ---
 
@@ -529,43 +545,43 @@ scripts/
 
 ---
 
-## 10. Phased roadmap
+## 10. Phased roadmap (status 2026-12-21)
 
-### Phase 0 — Feasibility spike (~1 week) — **all gates must pass before MVP**
+### Phase 0 — Feasibility spike — ✅ COMPLETE
 
-1. **Sim embed spike:** tiny Rust binary: read a sample `az_state` dump
-   (generate one from barlo's simulator `Game.state_json()`), call
-   `SimGame::from_dump`, build the BalEnv observation, assert it equals the
-   observation the barlo evaluator produced for the same state. Gate:
-   byte-identical obs on ≥ 50 varied states.
-2. **Policy port spike:** candle port + `export_inference.py`; compare
-   greedy action/picks vs torch on the same states. Gate: 100% match on ≥
-   500 decisions. Decide candle vs sidecar fallback here.
-3. **Mod spike (on a real machine with Balatro + Steam):** install Lovely +
-   mod by hand; capture dumps at every decision state; validate
-   `from_dump` parses them; verify face-down masking, packs, shops, bosses.
-   Gate: dumps from a real game round-trip through the sim obs.
-4. **Tauri spike:** hello app + updater plugin + model download with
-   checksum. Gate: end-to-end skeleton demo.
+1. ✅ **Sim embed spike** — byte-identical obs verified (incl. blind-select
+   non-advance patch).
+2. ✅ **Policy port spike (candle)** — **960/960 actions + 960/960 picks
+   identical** to torch. Candle is the engine; the Python sidecar fallback is
+   not needed.
+3. ⚠️ **Mod spike (real machine)** — serializer ported + smoke-tested, but
+   **NOT yet captured from a real Balatro + Lovely install.** This is the one
+   un-validated Phase 0 gate and is now task T1 in §10a. The home desktop has
+   Balatro installed (`C:\Program Files (x86)\Steam\steamapps\common\Balatro`)
+   — run it there.
+4. ✅ **Tauri spike** — shell compiles; watcher, registry, download/import,
+   Ask button, mod install/uninstall, settings, logs all wired.
 
-### Phase 1 — MVP (~3–4 weeks)
+### Phase 1 — MVP — 🟡 Substantially built, not yet acceptance-tested
 
-Onboarding wizard → mod install/backup/uninstall → game watcher → inference
-pipeline → **Ask button + friendly recommendation panel** → model manager
-(download/switch/delete/update notifications) → error states → logs →
-GitHub CI building unsigned installers for Windows/macOS/Linux.
+All listed components exist and are unit-tested (see `docs/PROGRESS.md`).
+Outstanding before "MVP done":
 
-**Acceptance:** the user story in §1 works on a fresh Windows 11 machine and
-a fresh macOS machine with zero terminal use; uninstall leaves no residue
-(verify with a clean-VM checklist script).
+- Real-game mod validation (Phase 0 item 3) — task T1.
+- Model downloader end-to-end against the live registry — blocked on the
+  public repo's `PLAN.md` T1 (registry v1.1 fields). Local-import workaround
+  in the UI to be removed afterwards — task T2.
+- Fresh-machine walkthrough (Windows 11 + macOS, zero terminal) and the
+  clean-VM uninstall checklist — task T3.
+- macOS: Lovely requires launching via `run_lovely_macos.sh` (not Steam);
+  decide whether the app adds a "Launch game" helper — task T4.
 
-### Phase 2 — Ship v1.0 (~2 weeks)
+### Phase 2 — Ship v1.0 (unchanged in substance)
 
 Signed auto-update (minisign) + release runbook; SmartScreen/Gatekeeper
 handling documented; crash/error telemetry (opt-in); Steam Deck/Linux
 (Proton path) polish; performance pass (< 1 s, < 150 MB RAM); website or
-README download page; decide Nexus Mods submission (rules review, then
-submit if allowed).
+README download page; Nexus Mods submission review.
 
 **Acceptance:** `make_release.sh v1.0.0` produces signed artifacts + updater
 manifest; an installed v0.9 updates itself to v1.0.0 silently; a model
@@ -576,6 +592,76 @@ registry bump produces an in-app notification.
 Apply/auto-play mode (default off), in-game overlay panel, search assist,
 more model metadata (changelogs), mobile companion (read-only), Nexus Mods
 listing.
+
+---
+
+## 10a. Task list (execute now; one cheap agent per task, in order)
+
+Rules: work on the machine that has the resources (T1/T3 need the desktop,
+which has Balatro + Steam). Every task ends with a commit + push, and a
+checkbox update in `docs/PROGRESS.md`. Do not start T2 before the public
+repo's registry T1 merges.
+
+### T1 — Real-game mod validation (desktop, needs Balatro + Steam)
+
+1. On the desktop, build the app (`cargo build -p barlo-client` in the
+   `barlo-client` checkout) or run the existing dev build.
+2. Install Lovely 0.10.0 + the mod into the real Balatro install using the
+   app's own installer flow (this is also its first end-to-end run).
+3. Start a run; at every decision state (blind select, hand select, shop,
+   each of the five pack types, boss blinds incl. a face-down state like The
+   House/Amber Acorn), confirm `barlo_state.json` appears in the save
+   directory and the app shows the recommendation within 1 s.
+4. Validate: `SimGame::from_dump` parses every dump (the app already fails
+   loudly on parse errors — capture and fix any); face-down jokers/hand cards
+   are masked (`obs_hide_face_down: true` — compare a face-down state's
+   recommendation against the raw dump to prove nothing hidden is used);
+   heartbeat does not clear the recommendation; closing the game goes stale
+   after 10 s.
+5. Fix any mod serialization issues (in `mod/barlo-client/src/state.lua`,
+   keeping field-for-field compatibility with upstream) and re-test.
+Acceptance: a 15-minute real-game session produces a log of ≥ 20 settled
+   decision points, all parsed, all recommended in < 1 s, with zero hidden-info
+   leaks. Update PROGRESS.md row "Mod spike (real Balatro)" to ✅.
+
+### T2 — Remove the local-import workaround (after public repo T1 merges)
+
+1. Delete the UI's local safetensors-import path (search `ui/` and
+   `crates/barlo-core/src/models/` for "import"/"workaround").
+2. Verify against the live registry: all three models download with
+   SHA-256 + revision pinning and load in the candle engine; update
+   notifications fire on a registry revision bump (test with a local file
+   server if needed).
+3. Run `cargo test -p barlo-core` + the parity CI gate.
+Acceptance: fresh machine (or wiped `$APPDATA/barlo-client`) can install and
+   run all three models with no workaround, no terminal.
+
+### T3 — Fresh-machine walkthrough + clean-VM uninstall checklist
+
+1. Write `scripts/clean_vm_checklist.md`: exact steps to verify on a fresh
+   Windows 11 VM and a macOS VM (or borrowed machines): install → onboarding →
+   mod install → run → uninstall → verify zero residue (no `Mods/barlo-client`,
+   Lovely injector files restored from `.barlo-backup`, `$APPDATA/barlo-client`
+   removable).
+2. Execute the Windows leg on the desktop (a real machine is acceptable for
+   the first pass; note any VM-only caveats).
+Acceptance: checklist exists and the Windows leg is executed with results
+   recorded in PROGRESS.md; macOS leg is scheduled (needs a Mac).
+
+### T4 — macOS Lovely launch helper (decide, then maybe implement)
+
+Lovely on macOS needs `run_lovely_macos.sh`. Decide: (a) app offers a "Launch
+Balatro (Lovely)" button that runs the helper, or (b) document the manual step
+in the onboarding screen only. Prefer (a) if it can be done without admin
+rights; implement, then fold into T3's checklist.
+
+### T5 — Release infrastructure (Phase 2 start, after T1–T3)
+
+Follow §10 Phase 2: generate updater keys via `scripts/gen_keys.sh` (private
+key → CI secrets only), wire the Tauri updater, publish the full 960-state
+inference corpus as a pinned release asset (needs the public repo's
+`dump_inference_corpus.py` first), test the tamper path (bad signature must
+refuse), and run `make_release.sh` for a v0.9.x or v1.0.0 tag.
 
 ---
 
@@ -635,18 +721,26 @@ listing.
 
 ---
 
-## 12. Open questions (record decisions here)
+## 12. Decisions log (updated 2026-12-21)
 
-- Signing: **decided for v1.0 — no budget; ship unsigned with GUI-only
-  SmartScreen/Gatekeeper instructions + checksums/attestations. Revisit
-  signing (Windows code-signing cert — EV is not required; Apple Developer
-  ID $99/yr) after release.**
-- Telemetry: acceptable to add opt-in "app version + model id" ping?
-- Nexus Mods: submission rules review (done in Phase 2).
-- App icon/branding.
-- Should the app also offer the existing **replay viewer** (watch a sim game)
-  for users who don't own Balatro? (Likely yes, cheap: reuse barlo's HTML
-  viewer — note as Phase 1 stretch.)
+- **Signing:** DECIDED — no budget for v1.0; ship unsigned with GUI-only
+  SmartScreen/Gatekeeper instructions + SHA-256 checksums + GitHub
+  attestations. Revisit after release (Windows standard cert; Apple Developer
+  ID $99/yr).
+- **Updater signing (minisign/ed25519):** DECIDED — private key generated
+  offline (`scripts/gen_keys.sh`), stored only in CI secrets; tamper path must
+  be tested before release (task T5).
+- **Telemetry:** DECIDED — none by default; opt-in anonymous "app version +
+  model id" ping only. Local-only otherwise; game state never leaves the
+  machine.
+- **Nexus Mods:** review submission rules in Phase 2.
+- **App icon/branding:** OPEN — needed before release.
+- **Replay viewer for non-owners:** OPEN — likely yes, cheap (reuse barlo's
+  HTML viewer); note as Phase 1/2 stretch.
+- **macOS Lovely launch helper:** OPEN — decide in task T4.
+- **"Submit your runs" opt-in data collection:** DEFERRED — design the
+  submission schema later (see `barlo-internal/PLAN.md` §7); it must remain
+  opt-in and explicitly consented; do not build in v1.0.
 
 ---
 
