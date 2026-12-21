@@ -18,8 +18,12 @@ authority on *what to do now*.
 - The model downloader is blocked on registry v1.1 fields (`safetensors_*`).
   The local-import workaround in the UI is temporary and must be removed when
   the registry is updated.
-- The real-game mod validation MUST happen on the home desktop (it has
-  Balatro + Steam installed: `C:\Program Files (x86)\Steam\steamapps\common\Balatro`).
+- The real-game mod validation MUST happen on a machine with Balatro + Steam.
+  **Both available machines qualify:** the home desktop (Windows + Steam,
+  `C:\Program Files (x86)\Steam\steamapps\common\Balatro`) and this laptop
+  (Linux + Steam, `~/.steam/steam/steamapps/common/Balatro`). Running it on
+  the laptop additionally exercises the Linux/Proton save-dir path (pitfall
+  #17) — do both legs before v1.0.
 
 ---
 
@@ -597,17 +601,27 @@ listing.
 
 ## 10a. Task list (execute now; one cheap agent per task, in order)
 
-Rules: work on the machine that has the resources (T1/T3 need the desktop,
-which has Balatro + Steam). Every task ends with a commit + push, and a
-checkbox update in `docs/PROGRESS.md`. Do not start T2 before the public
+Rules: work on the machine that has the resources (T1 needs a machine with
+Balatro + Steam — both the desktop (Windows) and laptop (Linux) qualify; T3's
+Windows leg can run on the desktop). Every task ends with a commit + push, and
+a checkbox update in `docs/PROGRESS.md`. Do not start T2 before the public
 repo's registry T1 merges.
 
-### T1 — Real-game mod validation (desktop, needs Balatro + Steam)
+### T1 — Real-game mod validation (needs Balatro + Steam; run on BOTH machines)
 
-1. On the desktop, build the app (`cargo build -p barlo-client` in the
-   `barlo-client` checkout) or run the existing dev build.
+Balatro + Steam are installed on **both** the home desktop (Windows) and the
+laptop (Linux). The validation must pass on both; each leg also covers a
+different platform path (Windows `winmm.dll` Lovely loader vs Linux
+`liblovely.so` + `run_lovely_linux.sh` + Proton save-dir detection). A Mac
+leg stays open until a Mac is available.
+
+Per machine:
+1. Build the app (`cargo build -p barlo-client` in the `barlo-client`
+   checkout) or run the existing dev build.
 2. Install Lovely 0.10.0 + the mod into the real Balatro install using the
-   app's own installer flow (this is also its first end-to-end run).
+   app's own installer flow (this is also its first end-to-end run). On
+   Linux/Proton, confirm the save-dir autodetection finds the game's save
+   directory under `compatdata/2379780/pfx/...` (pitfall #17).
 3. Start a run; at every decision state (blind select, hand select, shop,
    each of the five pack types, boss blinds incl. a face-down state like The
    House/Amber Acorn), confirm `barlo_state.json` appears in the save
@@ -620,9 +634,10 @@ repo's registry T1 merges.
    after 10 s.
 5. Fix any mod serialization issues (in `mod/barlo-client/src/state.lua`,
    keeping field-for-field compatibility with upstream) and re-test.
-Acceptance: a 15-minute real-game session produces a log of ≥ 20 settled
-   decision points, all parsed, all recommended in < 1 s, with zero hidden-info
-   leaks. Update PROGRESS.md row "Mod spike (real Balatro)" to ✅.
+Acceptance per machine: a 15-minute real-game session produces a log of ≥ 20
+   settled decision points, all parsed, all recommended in < 1 s, with zero
+   hidden-info leaks. Update PROGRESS.md row "Mod spike (real Balatro)" to ✅
+   only when **both** the Windows and Linux legs pass.
 
 ### T2 — Remove the local-import workaround (after public repo T1 merges)
 
