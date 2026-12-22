@@ -871,11 +871,20 @@ function playView() {
   return html;
 }
 
+function modelSelectLabel(m) {
+  if (m.id === "barlo-general") return "Barlo (general)";
+  const name = modelDisplayName(m);
+  if (name !== m.id) return name;
+  // No display name from the registry: prettify the id ("barlo-green" -> "Barlo Green").
+  const slug = String(m.id || "").replace(/^barlo-/, "").replace(/[-_]+/g, " ").trim();
+  return slug ? `Barlo ${slug.replace(/^./, (c) => c.toUpperCase())}` : "Barlo";
+}
+
 function renderModelSelector(dash) {
   const options = [];
   for (const m of dash.models) {
     for (const r of m.installed_revisions || []) {
-      options.push({ modelId: m.id, revision: r.revision, sha256: r.sha256 || "", display: m.display_name || r.revision });
+      options.push({ modelId: m.id, revision: r.revision, sha256: r.sha256 || "", label: modelSelectLabel(m), display: m.display_name || m.id });
     }
   }
   if (!options.length) {
@@ -883,13 +892,17 @@ function renderModelSelector(dash) {
   }
   const currentId = dash.selected_model;
   const currentRev = dash.selected_revision;
+  const labelCounts = {};
+  for (const o of options) labelCounts[o.label] = (labelCounts[o.label] || 0) + 1;
   return `<label class="small muted">Model
     <select id="model-select" onchange="barlo.selectFromSelect(this)">
       ${options
         .map((o) => {
           const selected = o.modelId === currentId && o.revision === currentRev;
-          const sha = o.sha256 ? ` · ${esc(String(o.sha256).slice(0, 12))}…` : "";
-          return `<option value="${esc(o.modelId)}||${esc(o.revision)}" ${selected ? "selected" : ""}>${esc(o.display)} (${esc(shortRev(o.revision))}${sha})</option>`;
+          // Only disambiguate with the revision when the same model has several installed revisions.
+          const rev = labelCounts[o.label] > 1 ? ` (${esc(shortRev(o.revision))})` : "";
+          const title = `${o.display} · revision ${o.revision}${o.sha256 ? ` · sha256 ${o.sha256}` : ""}`;
+          return `<option value="${esc(o.modelId)}||${esc(o.revision)}" title="${esc(title)}" ${selected ? "selected" : ""}>${esc(o.label)}${rev}</option>`;
         })
         .join("")}
     </select>
