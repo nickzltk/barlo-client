@@ -10,6 +10,7 @@
 //!   per-revision local storage.
 //! * [`logging`] — small rotating file logger.
 
+pub mod compat;
 pub mod game;
 pub mod inference;
 pub mod logging;

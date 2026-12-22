@@ -1,0 +1,609 @@
+//! Model/client compatibility contract parsing and validation.
+//!
+//! Canonical cross-repo protocol: `barlo/CONTRACTS.md` §Model/client
+//! compatibility protocol. A client must fail closed before loading or running
+//! a model whose contract it does not fully understand.
+//!
+//! New manifests declare their full contract (`arch`, `runtime`, `obs_schema`,
+//! `action_schema`, `env_schema`/`sim_commit`, `state`, features, `config`,
+//! `tensors`). Manifests published before those fields existed are accepted as
+//! the explicit **legacy v1 baseline** only when they have no new-style field
+//! and pass the v1 format/arch/config/tensor checks.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::models::registry::version_at_least;
+use crate::{CLIENT_VERSION, Error, Result};
+
+/// Artifact packaging format supported by this client (contract C6 v1).
+pub const SUPPORTED_FORMAT: &str = "barlo-safetensors-v1";
+/// Only transformer family this client implements (contract C3 v1).
+pub const SUPPORTED_ARCH_ID: &str = "policy";
+pub const SUPPORTED_ARCH_VERSION: &str = "v1";
+/// Runtime implementation this client ships (Rust/candle CPU).
+pub const SUPPORTED_RUNTIME: &str = "candle";
+/// Observation / action / environment contract versions (C1, C2, C5 v1).
+pub const SUPPORTED_OBS_SCHEMA: &str = "v1";
+pub const SUPPORTED_ACTION_SCHEMA: &str = "v1";
+pub const SUPPORTED_ENV_SCHEMA: &str = "v1";
+pub const SUPPORTED_SIM_COMMIT: &str = "4475dadcdebca50653143f1a6d8185f82c69ddc3";
+/// Required features this client implements. Empty for the v1 baseline.
+pub const SUPPORTED_REQUIRED_FEATURES: &[&str] = &[];
+/// State contract supported by this client (stateless v1).
+pub const SUPPORTED_STATE: &str = "stateless";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArchContract {
+    pub id: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TensorSpec {
+    pub shape: Vec<usize>,
+    pub dtype: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModelManifest {
+    pub format: String,
+    pub arch: ArchContract,
+    pub runtime: String,
+    pub obs_schema: String,
+    pub action_schema: String,
+    pub env_schema: String,
+    pub sim_commit: Option<String>,
+    pub state: String,
+    pub required_features: Vec<String>,
+    pub optional_features: Vec<String>,
+    pub config: Value,
+    pub tensors: BTreeMap<String, TensorSpec>,
+    /// True when the manifest predates the explicit contract fields and was
+    /// accepted as the documented v1 baseline.
+    pub legacy_v1: bool,
+}
+
+fn invalid(msg: impl Into<String>) -> Error {
+    Error::Model(format!("invalid model manifest: {}", msg.into()))
+}
+
+fn unsupported(msg: impl Into<String>) -> Error {
+    Error::Model(format!(
+        "unsupported model: {} — update Barlo Client",
+        msg.into()
+    ))
+}
+
+fn require_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a str> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid(format!("missing or empty string field `{key}`")))
+}
+
+fn normalize_version(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "1.0" | "v1" | "v1.0" => Some("v1"),
+        _ => None,
+    }
+}
+
+fn normalize_obs_schema(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "v1" | "barlo-obs-v1" => Some("v1"),
+        _ => None,
+    }
+}
+
+fn normalize_action_schema(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "v1" | "barlo-action-v1" => Some("v1"),
+        _ => None,
+    }
+}
+
+fn normalize_env_schema(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "v1" | "barlo-env-v1" => Some("v1"),
+        _ => None,
+    }
+}
+
+fn normalize_runtime(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "candle" | "barlo-candle-v1" => Some("candle"),
+        _ => None,
+    }
+}
+
+fn parse_arch(obj: &serde_json::Map<String, Value>) -> Result<ArchContract> {
+    let Some(Value::Object(arch)) = obj.get("arch") else {
+        return Err(invalid("new-style manifest requires an `arch` object"));
+    };
+    let id = require_str(arch, "id")?.to_string();
+    let raw_version = match arch.get("version") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return Err(invalid("`arch.version` must be a string or integer")),
+    };
+    let Some(version) = normalize_version(&raw_version) else {
+        return Err(unsupported(format!(
+            "architecture {} version {:?} is not supported (supported: {SUPPORTED_ARCH_ID} {SUPPORTED_ARCH_VERSION})",
+            id, raw_version
+        )));
+    };
+    if id != SUPPORTED_ARCH_ID || version != SUPPORTED_ARCH_VERSION {
+        return Err(unsupported(format!(
+            "architecture {id} {version} is not supported (supported: {SUPPORTED_ARCH_ID} {SUPPORTED_ARCH_VERSION})"
+        )));
+    }
+    Ok(ArchContract {
+        id: id.to_string(),
+        version: version.to_string(),
+    })
+}
+
+fn parse_state(obj: &serde_json::Map<String, Value>) -> Result<String> {
+    let Some(state) = obj.get("state") else {
+        return Err(invalid("missing required field `state`"));
+    };
+    let kind = match state {
+        Value::String(s) => s.as_str(),
+        Value::Object(m) => m
+            .get("type")
+            .or_else(|| m.get("kind"))
+            .or_else(|| m.get("mode"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("`state` object needs a `type` or `kind` string"))?,
+        _ => return Err(invalid("`state` must be a string or object")),
+    };
+    if matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "stateless" | "none"
+    ) {
+        Ok(SUPPORTED_STATE.to_string())
+    } else {
+        Err(unsupported(format!(
+            "state contract {kind:?} is not supported (this client supports stateless models only)"
+        )))
+    }
+}
+
+fn parse_features(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+    required: bool,
+) -> Result<Vec<String>> {
+    let Some(value) = obj.get(key) else {
+        if required {
+            return Err(invalid(format!("missing required field `{key}`")));
+        }
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(invalid(format!("`{key}` must be an array of strings")));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(s) = item.as_str().filter(|s| !s.trim().is_empty()) else {
+            return Err(invalid(format!("`{key}` must contain non-empty strings")));
+        };
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+fn validate_config_basic(config: &Value, arch: &ArchContract) -> Result<()> {
+    let Some(obj) = config.as_object() else {
+        return Err(invalid("`config` must be an object"));
+    };
+    if let Some(cfg_arch) = obj.get("arch") {
+        let Some(cfg_arch) = cfg_arch.as_str() else {
+            return Err(invalid("`config.arch` must be a string"));
+        };
+        if cfg_arch != arch.id {
+            return Err(unsupported(format!(
+                "config arch {cfg_arch:?} does not match manifest arch {:?}",
+                arch.id
+            )));
+        }
+    }
+    for key in ["d_model", "layers", "heads"] {
+        if let Some(v) = obj.get(key)
+            && v.as_u64().is_none_or(|n| n == 0)
+        {
+            return Err(invalid(format!(
+                "`config.{key}` must be a positive integer"
+            )));
+        }
+    }
+    if let Some(v) = obj.get("value_bins")
+        && v.as_i64() != Some(0)
+    {
+        return Err(unsupported(format!(
+            "value_bins={v} is not supported (only scalar value heads are supported)"
+        )));
+    }
+    if let Some(v) = obj.get("value_range") {
+        let ok = v
+            .as_array()
+            .is_some_and(|a| a.len() == 2 && a.iter().all(|x| x.is_number()));
+        if !ok {
+            return Err(invalid("`config.value_range` must be two numbers"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_tensors(obj: &serde_json::Map<String, Value>) -> Result<BTreeMap<String, TensorSpec>> {
+    let Some(value) = obj.get("tensors") else {
+        return Err(invalid("missing required field `tensors`"));
+    };
+    let Some(map) = value.as_object() else {
+        return Err(invalid("`tensors` must be an object"));
+    };
+    if map.is_empty() {
+        return Err(invalid("`tensors` must not be empty"));
+    }
+    let mut out = BTreeMap::new();
+    for (name, spec) in map {
+        let Some(spec_obj) = spec.as_object() else {
+            return Err(invalid(format!("tensor `{name}` spec must be an object")));
+        };
+        let shape_arr = spec_obj
+            .get("shape")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid(format!("tensor `{name}` is missing a `shape` array")))?;
+        let mut shape = Vec::with_capacity(shape_arr.len());
+        for dim in shape_arr {
+            let Some(d) = dim.as_u64() else {
+                return Err(invalid(format!(
+                    "tensor `{name}` shape must contain non-negative integers"
+                )));
+            };
+            shape.push(usize::try_from(d).map_err(|_| {
+                invalid(format!("tensor `{name}` shape dimension {d} is too large"))
+            })?);
+        }
+        let dtype = spec_obj
+            .get("dtype")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(format!("tensor `{name}` is missing `dtype`")))?;
+        if !dtype.eq_ignore_ascii_case("float32") && !dtype.eq_ignore_ascii_case("f32") {
+            return Err(unsupported(format!(
+                "tensor `{name}` dtype {dtype:?} is not supported (only float32)"
+            )));
+        }
+        out.insert(
+            name.clone(),
+            TensorSpec {
+                shape,
+                dtype: "float32".into(),
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn parse_optional_min_client_version(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<Option<String>> {
+    let Some(value) = obj.get("min_client_version") else {
+        return Ok(None);
+    };
+    let Some(min) = value.as_str().filter(|s| !s.trim().is_empty()) else {
+        return Err(invalid(
+            "`min_client_version` must be a non-empty version string",
+        ));
+    };
+    if !version_at_least(CLIENT_VERSION, min) {
+        return Err(unsupported(format!(
+            "this model needs Barlo Client v{min} or newer (you have v{CLIENT_VERSION})"
+        )));
+    }
+    Ok(Some(min.to_string()))
+}
+
+impl ModelManifest {
+    pub fn parse_bytes(bytes: &[u8]) -> Result<Self> {
+        let value: Value = serde_json::from_slice(bytes)
+            .map_err(|e| invalid(format!("model.json is not valid JSON: {e}")))?;
+        Self::parse_value(&value)
+    }
+
+    pub fn parse_value(value: &Value) -> Result<Self> {
+        let Some(obj) = value.as_object() else {
+            return Err(invalid("model.json must be a JSON object"));
+        };
+        let format = require_str(obj, "format")?.to_string();
+        if format != SUPPORTED_FORMAT {
+            return Err(unsupported(format!(
+                "artifact format {format:?} is not supported (supported: {SUPPORTED_FORMAT})"
+            )));
+        }
+
+        // Legacy v1 manifests predate the explicit contract fields. Only
+        // accept them when none of the new-style fields are present at all.
+        let new_markers = [
+            "runtime",
+            "obs_schema",
+            "action_schema",
+            "env_schema",
+            "sim_commit",
+            "state",
+            "required_features",
+            "optional_features",
+        ];
+        let has_new_marker = new_markers.iter().any(|k| obj.contains_key(*k))
+            || obj.get("arch").is_some_and(Value::is_object);
+        let config = obj
+            .get("config")
+            .cloned()
+            .ok_or_else(|| invalid("missing required field `config`"))?;
+        let tensors = parse_tensors(obj)?;
+        let _ = parse_optional_min_client_version(obj)?;
+
+        if !has_new_marker {
+            if let Some(arch) = obj.get("arch")
+                && arch.as_str() != Some(SUPPORTED_ARCH_ID)
+            {
+                return Err(unsupported(format!(
+                    "architecture {arch} is not supported (legacy v1 supports only {SUPPORTED_ARCH_ID:?})"
+                )));
+            }
+            let arch = ArchContract {
+                id: SUPPORTED_ARCH_ID.to_string(),
+                version: SUPPORTED_ARCH_VERSION.to_string(),
+            };
+            validate_config_basic(&config, &arch)?;
+            return Ok(ModelManifest {
+                format,
+                arch,
+                runtime: SUPPORTED_RUNTIME.to_string(),
+                obs_schema: SUPPORTED_OBS_SCHEMA.to_string(),
+                action_schema: SUPPORTED_ACTION_SCHEMA.to_string(),
+                env_schema: SUPPORTED_ENV_SCHEMA.to_string(),
+                sim_commit: Some(SUPPORTED_SIM_COMMIT.to_string()),
+                state: SUPPORTED_STATE.to_string(),
+                required_features: Vec::new(),
+                optional_features: Vec::new(),
+                config,
+                tensors,
+                legacy_v1: true,
+            });
+        }
+
+        let arch = parse_arch(obj)?;
+        let runtime_raw = require_str(obj, "runtime")?;
+        let Some(runtime) = normalize_runtime(runtime_raw) else {
+            return Err(unsupported(format!(
+                "runtime {runtime_raw:?} is not supported (supported: {SUPPORTED_RUNTIME})"
+            )));
+        };
+        let obs_raw = require_str(obj, "obs_schema")?;
+        let Some(obs_schema) = normalize_obs_schema(obs_raw) else {
+            return Err(unsupported(format!(
+                "observation schema {obs_raw:?} is not supported (supported: {SUPPORTED_OBS_SCHEMA})"
+            )));
+        };
+        let action_raw = require_str(obj, "action_schema")?;
+        let Some(action_schema) = normalize_action_schema(action_raw) else {
+            return Err(unsupported(format!(
+                "action schema {action_raw:?} is not supported (supported: {SUPPORTED_ACTION_SCHEMA})"
+            )));
+        };
+        let sim_commit = match obj.get("sim_commit") {
+            Some(Value::String(s)) if s == SUPPORTED_SIM_COMMIT => Some(s.clone()),
+            Some(Value::String(s)) => {
+                return Err(unsupported(format!(
+                    "simulator commit {s:?} is not supported (supported: {SUPPORTED_SIM_COMMIT})"
+                )));
+            }
+            Some(_) => return Err(invalid("`sim_commit` must be a string")),
+            None => None,
+        };
+        let env_schema = match obj.get("env_schema") {
+            Some(Value::String(raw)) => match normalize_env_schema(raw) {
+                Some(v) => v.to_string(),
+                None => {
+                    return Err(unsupported(format!(
+                        "environment schema {raw:?} is not supported (supported: {SUPPORTED_ENV_SCHEMA})"
+                    )));
+                }
+            },
+            Some(_) => return Err(invalid("`env_schema` must be a string")),
+            None if sim_commit.is_some() => SUPPORTED_ENV_SCHEMA.to_string(),
+            None => {
+                return Err(invalid(
+                    "new-style manifest requires `env_schema` or `sim_commit`",
+                ));
+            }
+        };
+        if sim_commit.is_none() && env_schema != SUPPORTED_ENV_SCHEMA {
+            return Err(unsupported(format!(
+                "environment schema {env_schema:?} is not supported"
+            )));
+        }
+        let state = parse_state(obj)?;
+        let required_features = parse_features(obj, "required_features", true)?;
+        for feature in &required_features {
+            if !SUPPORTED_REQUIRED_FEATURES.contains(&feature.as_str()) {
+                return Err(unsupported(format!(
+                    "required feature {feature:?} is not supported by this client"
+                )));
+            }
+        }
+        let optional_features = parse_features(obj, "optional_features", true)?;
+        validate_config_basic(&config, &arch)?;
+        Ok(ModelManifest {
+            format,
+            arch,
+            runtime: runtime.to_string(),
+            obs_schema: obs_schema.to_string(),
+            action_schema: action_schema.to_string(),
+            env_schema,
+            sim_commit,
+            state,
+            required_features,
+            optional_features,
+            config,
+            tensors,
+            legacy_v1: false,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn legacy_manifest() -> Value {
+        json!({
+            "format": "barlo-safetensors-v1",
+            "arch": "policy",
+            "config": {
+                "arch": "policy",
+                "d_model": 384,
+                "layers": 8,
+                "heads": 12,
+                "value_bins": 0,
+                "value_range": [-2.0, 78.0]
+            },
+            "tensors": {
+                "readout": {"shape": [384], "dtype": "float32"}
+            },
+            "safetensors": {"file": "model.safetensors", "sha256": "0".repeat(64), "bytes": 1}
+        })
+    }
+
+    fn new_manifest() -> Value {
+        json!({
+            "format": "barlo-safetensors-v1",
+            "arch": {"id": "policy", "version": "v1"},
+            "runtime": "candle",
+            "obs_schema": "v1",
+            "action_schema": "v1",
+            "env_schema": "v1",
+            "sim_commit": SUPPORTED_SIM_COMMIT,
+            "state": {"type": "stateless"},
+            "required_features": [],
+            "optional_features": ["future_hud_hint"],
+            "config": {
+                "arch": "policy",
+                "d_model": 384,
+                "layers": 8,
+                "heads": 12,
+                "value_bins": 0
+            },
+            "tensors": {
+                "readout": {"shape": [384], "dtype": "float32"}
+            }
+        })
+    }
+
+    #[test]
+    fn accepts_legacy_v1_as_explicit_baseline() {
+        let m = ModelManifest::parse_value(&legacy_manifest()).unwrap();
+        assert!(m.legacy_v1);
+        assert_eq!(m.arch.id, "policy");
+        assert_eq!(m.arch.version, "v1");
+        assert_eq!(m.obs_schema, "v1");
+        assert_eq!(m.state, "stateless");
+    }
+
+    #[test]
+    fn accepts_new_v1_contract_manifest() {
+        let m = ModelManifest::parse_value(&new_manifest()).unwrap();
+        assert!(!m.legacy_v1);
+        assert_eq!(m.runtime, "candle");
+        assert_eq!(m.action_schema, "v1");
+        assert_eq!(m.sim_commit.as_deref(), Some(SUPPORTED_SIM_COMMIT));
+        assert_eq!(m.optional_features, vec!["future_hud_hint"]);
+    }
+
+    #[test]
+    fn rejects_partial_new_contract_and_unknown_values() {
+        // New-style arch object with missing contract fields: never guess.
+        let mut partial = legacy_manifest();
+        partial["arch"] = json!({"id": "policy", "version": "v1"});
+        let err = ModelManifest::parse_value(&partial)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid model manifest"), "{err}");
+
+        let mut bad_arch = new_manifest();
+        bad_arch["arch"] = json!({"id": "transformer-v2", "version": "v2"});
+        let err = ModelManifest::parse_value(&bad_arch)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut bad_obs = new_manifest();
+        bad_obs["obs_schema"] = json!("v2");
+        let err = ModelManifest::parse_value(&bad_obs)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut bad_env = new_manifest();
+        bad_env["sim_commit"] = json!("deadbeef");
+        let err = ModelManifest::parse_value(&bad_env)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut bad_runtime = new_manifest();
+        bad_runtime["runtime"] = json!("onnx");
+        let err = ModelManifest::parse_value(&bad_runtime)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut bad_feature = new_manifest();
+        bad_feature["required_features"] = json!(["last_tarot_planet"]);
+        let err = ModelManifest::parse_value(&bad_feature)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut stateful = new_manifest();
+        stateful["state"] = json!({"type": "stateful", "reset": "on_run"});
+        let err = ModelManifest::parse_value(&stateful)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("stateless"), "{err}");
+    }
+
+    #[test]
+    fn rejects_bad_tensor_specs_and_high_min_client_version() {
+        let mut bad_dtype = new_manifest();
+        bad_dtype["tensors"]["readout"]["dtype"] = json!("float16");
+        let err = ModelManifest::parse_value(&bad_dtype)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("float32"), "{err}");
+
+        let mut bad_shape = new_manifest();
+        bad_shape["tensors"]["readout"]["shape"] = json!([384, -1]);
+        let err = ModelManifest::parse_value(&bad_shape)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("non-negative"), "{err}");
+
+        let mut future = new_manifest();
+        future["min_client_version"] = json!("99.0.0");
+        let err = ModelManifest::parse_value(&future).unwrap_err().to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut bad_format = legacy_manifest();
+        bad_format["format"] = json!("barlo-safetensors-v2");
+        let err = ModelManifest::parse_value(&bad_format)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+    }
+}
