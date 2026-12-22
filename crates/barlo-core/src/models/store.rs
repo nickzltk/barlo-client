@@ -10,7 +10,6 @@ use super::download::{download_verified, verify_sha256_file};
 use super::registry::{
     HF_BASE_URL, MAX_MODEL_JSON_BYTES, ModelEntry, Registry, SUPPORTED_MODEL_FORMAT,
 };
-use crate::game::backup::sha256_file;
 use crate::{Error, Result};
 
 const READY_MARKER: &str = ".barlo-ready.json";
@@ -378,67 +377,6 @@ impl ModelStore {
             }
         }
         Ok(outcome)
-    }
-
-    /// Install an already exported local model directory (`model.safetensors`
-    /// + `model.json`). Useful for development and tests.
-    pub fn install_local_dir(
-        &self,
-        model_id: &str,
-        revision: &str,
-        source_dir: &Path,
-        display_name: &str,
-    ) -> Result<InstalledModel> {
-        let src_weights = source_dir.join(WEIGHTS_FILE);
-        let src_config = source_dir.join(CONFIG_FILE);
-        if !src_weights.is_file() || !src_config.is_file() {
-            return Err(Error::Model(format!(
-                "{} must contain {WEIGHTS_FILE} and {CONFIG_FILE}",
-                source_dir.display()
-            )));
-        }
-        let dir = self.revision_dir(model_id, revision);
-        std::fs::create_dir_all(&dir)?;
-        let bytes = std::fs::metadata(&src_weights)?.len();
-        let sha = sha256_file(&src_weights)?;
-        let config_bytes = std::fs::metadata(&src_config)?.len();
-        let config_sha = sha256_file(&src_config)?;
-        let format = std::fs::read(&src_config)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|cfg| {
-                cfg.get("format")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        let dest_weights = dir.join(WEIGHTS_FILE);
-        std::fs::copy(&src_weights, &dest_weights)?;
-        std::fs::copy(&src_config, dir.join(CONFIG_FILE))?;
-        let installed_at = now_secs();
-        write_marker(
-            &dir,
-            &ReadyMarker {
-                model_id: model_id.to_string(),
-                revision: revision.to_string(),
-                bytes,
-                sha256: sha.clone(),
-                display_name: display_name.to_string(),
-                installed_at,
-                format,
-                model_json_sha256: config_sha,
-                model_json_bytes: config_bytes,
-            },
-        )?;
-        Ok(InstalledModel {
-            model_id: model_id.to_string(),
-            revision: revision.to_string(),
-            path: dir,
-            bytes,
-            sha256: sha,
-            display_name: display_name.to_string(),
-            installed_at,
-        })
     }
 
     fn write_ready(&self, marker: &ReadyMarker) -> Result<()> {

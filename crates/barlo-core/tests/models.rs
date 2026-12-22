@@ -14,7 +14,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use barlo_core::game::backup::sha256_bytes;
 use barlo_core::inference::CandleEngine;
 use barlo_core::models::{
-    DEFAULT_REGISTRY_URL, ModelStore, REGISTRY_PUBLIC_KEY, UpdateTracker,
+    DEFAULT_REGISTRY_URL, InstalledModel, ModelStore, REGISTRY_PUBLIC_KEY, UpdateTracker,
     activate_installed_revision, download_model, download_verified,
     fallback_selection_after_delete, fetch_registry, fetch_registry_with_key, parse_registry,
     registry_cache_paths, registry_signature_cache_path, verify_registry_signature,
@@ -281,15 +281,11 @@ fn store_keeps_revisions_and_updates_detect_new_revisions() {
     std::fs::write(src.join("model.safetensors"), b"weights").unwrap();
     std::fs::write(src.join("model.json"), br#"{"config":{"d_model":384}}"#).unwrap();
     let store = ModelStore::new(dir.path().join("appdata"));
-    let m1 = store
-        .install_local_dir("barlo-green", "rev1", &src, "Barlo Green")
-        .unwrap();
+    let m1 = install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
     assert!(m1.path.ends_with("rev1"));
     assert!(store.is_ready("barlo-green", "rev1"));
     // Install a second revision without discarding the first.
-    store
-        .install_local_dir("barlo-green", "rev2", &src, "Barlo Green")
-        .unwrap();
+    install_test_revision(&store, "barlo-green", "rev2", &src, "Barlo Green");
     assert_eq!(store.list_installed().unwrap().len(), 2);
     assert!(store.delete_revision("barlo-green", "rev1").unwrap());
     assert!(!store.is_ready("barlo-green", "rev1"));
@@ -329,17 +325,54 @@ fn write_local_model(dir: &Path, weights: &[u8]) -> std::path::PathBuf {
     src
 }
 
+fn install_test_revision(
+    store: &ModelStore,
+    model_id: &str,
+    revision: &str,
+    src: &Path,
+    display: &str,
+) -> InstalledModel {
+    let weights = std::fs::read(src.join("model.safetensors")).unwrap();
+    let config = std::fs::read(src.join("model.json")).unwrap();
+    let dir = store.revision_dir(model_id, revision);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("model.safetensors"), &weights).unwrap();
+    std::fs::write(dir.join("model.json"), &config).unwrap();
+    let installed_at = 1_700_000_000u64;
+    let marker = serde_json::json!({
+        "model_id": model_id,
+        "revision": revision,
+        "bytes": weights.len() as u64,
+        "sha256": sha256_bytes(&weights),
+        "display_name": display,
+        "installed_at": installed_at,
+        "format": "barlo-safetensors-v1",
+        "model_json_sha256": sha256_bytes(&config),
+        "model_json_bytes": config.len() as u64,
+    });
+    std::fs::write(
+        dir.join(".barlo-ready.json"),
+        serde_json::to_string_pretty(&marker).unwrap(),
+    )
+    .unwrap();
+    InstalledModel {
+        model_id: model_id.to_string(),
+        revision: revision.to_string(),
+        path: dir,
+        bytes: weights.len() as u64,
+        sha256: sha256_bytes(&weights),
+        display_name: display.to_string(),
+        installed_at,
+    }
+}
+
 #[test]
 fn update_activation_switches_and_prunes_only_after_ready_and_selected() {
     let dir = tempfile::tempdir().unwrap();
     let src = write_local_model(dir.path(), b"weights");
     let store = ModelStore::new(dir.path().join("appdata"));
-    store
-        .install_local_dir("barlo-green", "rev1", &src, "Barlo Green")
-        .unwrap();
-    store
-        .install_local_dir("barlo-blue", "rev1", &src, "Barlo Blue")
-        .unwrap();
+    install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
+    install_test_revision(&store, "barlo-blue", "rev1", &src, "Barlo Blue");
     let mut selected_model = Some("barlo-green".to_string());
     let mut selected_revision = Some("rev1".to_string());
 
@@ -352,9 +385,7 @@ fn update_activation_switches_and_prunes_only_after_ready_and_selected() {
 
     // Installing rev2 makes it ready, but the old revision stays until
     // activation + pruning.
-    let rev2 = store
-        .install_local_dir("barlo-green", "rev2", &src, "Barlo Green")
-        .unwrap();
+    let rev2 = install_test_revision(&store, "barlo-green", "rev2", &src, "Barlo Green");
     assert!(store.is_ready("barlo-green", "rev1"));
     let outcome = activate_installed_revision(&mut selected_model, &mut selected_revision, &rev2);
     assert!(outcome.selected);
@@ -372,9 +403,7 @@ fn update_activation_switches_and_prunes_only_after_ready_and_selected() {
 
     // If another model is selected, installing a new green revision neither
     // changes selection nor prunes green's existing revisions.
-    let rev3 = store
-        .install_local_dir("barlo-green", "rev3", &src, "Barlo Green")
-        .unwrap();
+    let rev3 = install_test_revision(&store, "barlo-green", "rev3", &src, "Barlo Green");
     let mut other_model = Some("barlo-blue".to_string());
     let mut other_revision = Some("rev1".to_string());
     let outcome = activate_installed_revision(&mut other_model, &mut other_revision, &rev3);
@@ -397,9 +426,7 @@ fn mismatched_download_leaves_old_revision_selected_and_intact() {
     let dir = tempfile::tempdir().unwrap();
     let src = write_local_model(dir.path(), DATA);
     let store = ModelStore::new(dir.path().join("appdata"));
-    store
-        .install_local_dir("barlo-green", "rev1", &src, "Barlo Green")
-        .unwrap();
+    install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
     let selected_model = Some("barlo-green".to_string());
     let selected_revision = Some("rev1".to_string());
 
@@ -423,9 +450,7 @@ fn same_revision_download_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
     let src = write_local_model(dir.path(), DATA);
     let store = ModelStore::new(dir.path().join("appdata"));
-    let installed = store
-        .install_local_dir("barlo-green", "rev1", &src, "Barlo Green")
-        .unwrap();
+    let installed = install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
     let reg = parse_registry(&sample_registry(1, "rev1", true)).unwrap();
     // Ready marker already exists, so no network request is made (the URL
     // points at the real Hugging Face hub).
@@ -440,15 +465,9 @@ fn deleting_selected_revision_falls_back_to_installed_revision() {
     let dir = tempfile::tempdir().unwrap();
     let src = write_local_model(dir.path(), DATA);
     let store = ModelStore::new(dir.path().join("appdata"));
-    store
-        .install_local_dir("barlo-green", "rev1", &src, "Barlo Green")
-        .unwrap();
-    store
-        .install_local_dir("barlo-green", "rev2", &src, "Barlo Green")
-        .unwrap();
-    store
-        .install_local_dir("barlo-blue", "rev1", &src, "Barlo Blue")
-        .unwrap();
+    install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
+    install_test_revision(&store, "barlo-green", "rev2", &src, "Barlo Green");
+    install_test_revision(&store, "barlo-blue", "rev1", &src, "Barlo Blue");
     let reg = parse_registry(&sample_registry(1, "rev2", true)).unwrap();
 
     // Prefer another revision of the same model.
