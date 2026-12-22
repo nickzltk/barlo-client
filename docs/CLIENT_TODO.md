@@ -71,7 +71,7 @@ Work top to bottom; finish and test each task before starting the next.
   - The Fool: read `last_tarot_planet` from the dump and show what Fool will
     create in the HUD (display-only hint; model still does not see it).
   - Optional: show Blueprint/Brainstorm current copy target.
-- [ ] **9. T1 offline replay + regression fixtures**
+- [x] **9. T1 offline replay + regression fixtures**
   - Replay the 720 captured dumps offline with the real model and assert
     reorder filtering, second pick/skip, targeted picks, and non-reorder
     recommendations unchanged except where masked.

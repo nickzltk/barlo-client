@@ -1457,6 +1457,7 @@ mod tests {
             mask,
             specs: [0, -1, 0].repeat(N_SEL_VERBS),
             hctx: vec![0; sim::balatro::HS_CTX],
+            reorder_may_matter: false,
         };
         let out = policy.predict(&input).expect("tiny model predicts");
         assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);
@@ -1515,6 +1516,7 @@ mod tests {
                 .iter()
                 .map(|v| v.as_i64().unwrap() as i32)
                 .collect(),
+            reorder_may_matter: false,
         };
         let out = policy.predict(&input).expect("tiny model predicts");
         assert_eq!(out.action, 3);

@@ -59,8 +59,38 @@ new model.
   (`1ebe754`, `CandleEngine::is_noop_reorder` in
   `crates/barlo-core/src/inference/engine.rs`).
 - Auto-advise toggle for new game states (`b2c7a13`).
+- Reorder filtering + ping-pong guard (`0d9cf15`): `PolicyInput.reorder_may_matter`
+  comes from the sim; `CandleEngine::recommend` masks `REORDER_JOKERS` when the
+  order is a no-op, cannot matter, or would immediately swap back after the
+  user followed our last reorder while the board is unchanged.
+- Display fixes (`36e2d0e`): Cerulean Bell forced cards included in picks/order/
+  highlighting; Death labelled `copy #source → #target`; pack remaining picks
+  from `s[30]` + Skip-pack hint; The Fool HUD hint from the raw dump's
+  `last_tarot_planet`; Blueprint/Brainstorm copy-target hints.
+- T1 fixtures + offline replay (`tests/data/t1/`, `examples/replay_t1.rs`):
+  720 dumps replayed with `barlo-green`; raw `REORDER_JOKERS` 284 → filtered
+  178 (106 real reorders kept; all 10 pack reorders filtered to picks/actions);
+  non-reorder recommendations unchanged (0); errors 0.
 
-### Still proposed in `barlo-client`
+### Offline replay result (client, 2026-12-22)
+
+Command:
+`cargo run --release -p barlo-core --example replay_t1 -- <model_dir> <dump_dir>...`
+
+- 720 captured dumps replayed with `barlo-green` (obs v1 / sim `4475dadc…`).
+- Raw `REORDER_JOKERS`: 284 (`selecting_hand` 234, `shop` 31, `blind_select` 9,
+  packs 10).
+- Filtered to next-best action: 178; kept real order-changing reorders: 106.
+- Pack reorders: 10 raw → 10 filtered (e.g. picks/opens/use consumable);
+  non-reorder recommendations changed: 0; errors: 0.
+- Filtered-to actions included `PLAY_PAIR` 55, `DISCARD` 39, `PLAY_TWO_PAIR` 26,
+  `OPEN_0` 9, `SELECT_BLIND` 9, `PLAY_FULL_HOUSE` 8, `END_SHOP` 7, `REROLL` 6,
+  `PICK_0` 4, `BUY_*` 5, `PICK_1/2/3` 5, `OPEN_1` 3, `USE_CONS_0` 1,
+  `SELL_JOKER_2` 1.
+- Fixtures: `tests/data/t1/` (real captured dumps) + synthetic decoder tests
+  for forced cards, Death, stone, face-down and Blueprint/Brainstorm hints.
+
+### Client follow-up items (status 2026-12-22: implemented; real-game rerun pending)
 
 1. **Reorder filtering (P1)**
    - Expose the sim's `reorder_may_matter` result in the observation path

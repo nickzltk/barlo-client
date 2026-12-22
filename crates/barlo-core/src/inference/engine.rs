@@ -55,6 +55,14 @@ impl CandleEngine {
         &self.policy
     }
 
+    /// Clear advisor-only state (the reorder ping-pong guard). Used by
+    /// offline replay/tests so each state is evaluated independently.
+    pub fn reset_advisor_state(&self) {
+        if let Ok(mut guard) = self.reorder_guard.lock() {
+            *guard = None;
+        }
+    }
+
     /// A `REORDER_JOKERS` action that leaves the jokers in their current order.
     fn is_noop_reorder(action: &FriendlyAction) -> bool {
         action.action == "REORDER_JOKERS"

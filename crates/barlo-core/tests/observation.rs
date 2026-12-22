@@ -96,6 +96,30 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     let pick = action_names().iter().position(|n| n == "PICK_0").unwrap();
     let action = decode_action(pick, &[], &state).unwrap();
     assert!(action.label.contains("1 pick left"), "{}", action.label);
+
+    // Mega pack with two picks left.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/t1/standard_pack_choices2.json");
+    let bytes = std::fs::read(&path).expect("read mega pack fixture");
+    let (_, input) = parse_state_bytes(&bytes).expect("parse mega pack fixture");
+    let state = decode_state(&input);
+    assert_eq!(state.pack_choices, 2);
+    let action = decode_action(pick, &[], &state).unwrap();
+    assert!(action.label.contains("2 picks left"), "{}", action.label);
+
+    // The Wheel face-down hand renders hidden cards as "?".
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/t1/face_down_wheel.json");
+    let bytes = std::fs::read(&path).expect("read face-down fixture");
+    let (_, input) = parse_state_bytes(&bytes).expect("parse face-down fixture");
+    let state = decode_state(&input);
+    assert!(
+        state
+            .hand
+            .iter()
+            .any(|c| c.face_down && c.kind == "hidden" && c.label == "?"),
+        "expected a face-down hidden hand card"
+    );
 }
 
 #[test]
