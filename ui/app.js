@@ -343,10 +343,17 @@ const actions = {
   },
   async deleteModel(el) {
     const modelId = el.dataset.model;
-    const revision = el.dataset.revision;
-    if (!window.confirm(`Delete ${modelId} (${shortRev(revision)}) from this computer?`)) return;
+    const revisions = String(el.dataset.revisions || el.dataset.revision || "")
+      .split(",")
+      .filter(Boolean);
+    if (!revisions.length) return;
+    const name = el.dataset.name || modelId;
+    const extra = revisions.length > 1 ? ` (${revisions.length} installed revisions)` : "";
+    if (!window.confirm(`Delete ${name}${extra} from this computer?`)) return;
     await withBusy("delete:" + modelId, async () => {
-      await invoke("delete_model", { modelId, revision });
+      for (const revision of revisions) {
+        await invoke("delete_model", { modelId, revision });
+      }
       S.dashboard = await invoke("get_dashboard");
       showToast("Model deleted.", "good");
     });
@@ -1023,6 +1030,7 @@ function modelCardHtml(m) {
       ${downloadBtn}
       ${m.hf_card_url ? `<button class="ghost" data-action="openCard" data-url="${esc(m.hf_card_url)}">Model card</button>` : ""}
       <button class="secondary" data-action="toggleModelInfo" data-model="${esc(m.id)}">Info</button>
+      ${hasInstalled ? `<button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-name="${esc(modelDisplayName(m))}" data-revisions="${esc(revisions.map((r) => r.revision).join(","))}">Delete</button>` : ""}
     </div>
     ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
     ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
