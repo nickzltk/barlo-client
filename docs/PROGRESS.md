@@ -31,14 +31,14 @@ leg is still pending.
 | Error states | ✅ Done | No game, mod not installed, waiting/no state, stale state, game version warning, no model, model load/inference failure; one-click fixes where applicable. |
 | Logs | ✅ Done | Rotating local log file, viewable in Settings. |
 | CI | ✅ Added | `.github/workflows/ci.yml` (fmt, clippy -D warnings, tests, Tauri check across 3 OS), `parity.yml` (downloads pinned model, exports safetensors, runs golden parity gate), `release.yml` (unsigned installers + checksums + attestations). |
-| Real-game/manual verification | 🟡 In progress | Linux/Proton leg passed (see Phase 0 row). Remaining: Windows leg, fresh Windows/macOS zero-terminal walkthrough, clean-VM uninstall checklist. |
-| MacOS/Lovely launch | ⚠️ Caveat | Lovely on macOS requires launching via `run_lovely_macos.sh` (not through Steam). The setup screen notes this; a future helper could launch the game directly. |
+| Real-game/manual verification | 🟡 In progress | Linux/Proton leg passed (see Phase 0 row). T3 checklist written (`scripts/clean_vm_checklist.md`); remaining: execute Windows/macOS legs. |
+| MacOS/Lovely launch | ✅ Implemented (Mac test pending) | Lovely on macOS requires launching via `run_lovely_macos.sh`; T4 option (a) adds a **Launch Balatro (Lovely)** button (Play/Setup) backed by the `launch_game_lovely` Tauri command. Real macOS verification is in `scripts/clean_vm_checklist.md`. |
 
 ## Phase 2 — Ship v1.0 (not started)
 
 - Tauri updater plugin wiring + signed updates (`scripts/gen_keys.sh`, release workflow signing secrets).
 - Windows EV/standard signing / Apple Developer ID notarization (decided: unsigned v1.0 with GUI-only first-launch instructions + SHA-256 + attestations).
-- SmartScreen/Gatekeeper help page, Steam Deck/Linux polish (automate the Proton `winmm` DLL override so no Steam launch option is needed), performance/RAM pass, website/README download page, Nexus Mods submission review.
+- SmartScreen/Gatekeeper help page, Steam Deck/Linux polish (Proton `winmm` DLL override automated in the prefix on install/uninstall, 2026-12-22), performance/RAM pass, website/README download page, Nexus Mods submission review.
 - Optional opt-in telemetry (currently none; local-only by design).
 
 ## Phase 3 — Later

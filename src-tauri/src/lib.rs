@@ -11,7 +11,10 @@ use barlo_core::game::install::{
     LOVELY_VERSION, ModHealth, bundled_mod_hash, install_mod, managed_files as list_managed_files,
     mod_health, uninstall_mod, write_mod_config,
 };
-use barlo_core::game::{GamePaths, StateWatcher, WatchEvent, detect_paths, is_supported_version};
+use barlo_core::game::paths::macos_lovely_script;
+use barlo_core::game::{
+    GamePaths, Platform, StateWatcher, WatchEvent, detect_paths, is_supported_version,
+};
 use barlo_core::inference::engine::validate_input;
 use barlo_core::inference::{
     CandleEngine, PolicyInput, Recommendation, StateSummary, decode_state,
@@ -797,6 +800,39 @@ fn get_mod_health(state: State<'_, AppState>) -> Option<ModHealth> {
     Some(mod_health(&paths, &state.inner.data_dir))
 }
 
+fn macos_lovely_launch_script(paths: &GamePaths) -> Result<PathBuf, String> {
+    if paths.platform != Platform::MacOs {
+        return Err("Launching Balatro through Lovely is only available on macOS.".into());
+    }
+    let script = macos_lovely_script(&paths.game_dir);
+    if !script.is_file() {
+        return Err(
+            "run_lovely_macos.sh was not found in the Balatro folder. Reinstall the companion mod."
+                .into(),
+        );
+    }
+    Ok(script)
+}
+
+#[tauri::command]
+fn launch_game_lovely(state: State<'_, AppState>) -> Result<(), String> {
+    let paths = require_paths(&state.inner)?;
+    let script = macos_lovely_launch_script(&paths)?;
+    std::process::Command::new("/bin/bash")
+        .arg(&script)
+        .current_dir(&paths.game_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not launch Balatro: {e}"))?;
+    state.inner.log.log(
+        "info",
+        &format!("launched Balatro via Lovely: {}", script.display()),
+    );
+    Ok(())
+}
+
 #[tauri::command]
 async fn download_model_cmd(
     app: AppHandle,
@@ -1295,6 +1331,7 @@ pub fn run() {
             install_companion_mod,
             uninstall_companion_mod,
             get_mod_health,
+            launch_game_lovely,
             download_model_cmd,
             cancel_model_download,
             delete_model,

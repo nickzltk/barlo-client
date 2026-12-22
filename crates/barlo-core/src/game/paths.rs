@@ -361,3 +361,8 @@ pub fn normalize_game_dir(p: &Path) -> Option<PathBuf> {
 pub fn proton_launch_option() -> &'static str {
     "WINEDLLOVERRIDES=\"winmm=n,b\" %command%"
 }
+
+/// macOS Lovely launch helper installed next to the game.
+pub fn macos_lovely_script(game_dir: &Path) -> PathBuf {
+    game_dir.join("run_lovely_macos.sh")
+}

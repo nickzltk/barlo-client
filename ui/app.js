@@ -251,6 +251,14 @@ const actions = {
       showToast("Companion mod removed and backups restored.", "good");
     });
   },
+  async launchGameLovely() {
+    try {
+      await invoke("launch_game_lovely");
+      showToast("Launching Balatro through Lovely…", "good");
+    } catch (e) {
+      showToast("Launch failed: " + String(e && e.message ? e.message : e), "bad");
+    }
+  },
   async refreshRegistry() {
     await withBusy("registry", async () => {
       await invoke("refresh_registry");
@@ -686,9 +694,11 @@ function playView() {
   const state = S.state;
   const summary = state && state.summary;
   const rec = S.recommendation;
+  const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
   let html = `<div class="page-head">
       <div><h1>Play</h1><p class="sub">Read the table, then ask Barlo for one clear recommendation.</p></div>
       <div class="row">
+        ${isMac ? `<button class="primary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
         ${renderModelSelector(dash)}
       </div>
     </div>`;
@@ -892,7 +902,7 @@ function setupView() {
       <input id="manual-path" type="text" placeholder="…or paste the Balatro folder path" style="flex:1;min-width:220px" value="${esc(S.manualPath)}" />
       <button class="secondary" data-action="setGamePath">Use this folder</button>
     </div>
-    ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: Lovely needs this Steam launch option for Balatro: <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></div>` : ""}
+    ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: Barlo configures the Wine <span class="mono">winmm</span> override in Balatro's Proton prefix automatically on install. If the mod does not load, set this Steam launch option: <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></div>` : ""}
   </div>`;
 
   html += `<div class="card">
@@ -913,6 +923,7 @@ function setupView() {
     <p class="sub small" style="margin-top:12px">Lovely is an MIT-licensed Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), Barlo reuses it and never overwrites or removes it. When Barlo installs Lovely itself, uninstalling removes only those files and restores backups. Barlo refuses to overwrite a non-Lovely <span class="mono">winmm.dll</span>.</p>
     <div class="row">
       <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : health && health.installed ? "Reinstall mod" : "Install companion mod"}</button>
+      ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
       ${health && (health.mod_dir_present || health.lovely_present) ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
     </div>
   </div>`;

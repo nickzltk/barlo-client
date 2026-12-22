@@ -10,6 +10,10 @@ use super::backup::{
     BACKUP_SUFFIX, backup_file, backup_path, hash_dir, restore_backup, sha256_bytes, sha256_file,
 };
 use super::paths::{ArchiveKind, GamePaths, Platform};
+use super::proton::{
+    ProtonOverrideOutcome, ProtonOverrideRecord, ensure_winmm_override,
+    proton_prefix_from_save_dir, restore_winmm_override,
+};
 use crate::models::download::download_verified;
 use crate::{Error, Result};
 
@@ -63,6 +67,9 @@ pub struct ModManifest {
     pub lovely_files: Vec<LovelyFileRecord>,
     pub lovely_version: String,
     pub created_save_config: bool,
+    /// Proton/Wine DLL override written for Lovely on Linux/Proton.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proton_override: Option<ProtonOverrideRecord>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -387,6 +394,7 @@ fn install_mod_inner(
     }
 
     let previous = load_manifest(app_data_dir).ok().flatten();
+    let previous_override = previous.as_ref().and_then(|m| m.proton_override.clone());
     let mod_dir = paths.mods_dir.join(MOD_ID);
     std::fs::create_dir_all(&mod_dir)?;
     std::fs::create_dir_all(&paths.save_dir)?;
@@ -400,6 +408,7 @@ fn install_mod_inner(
         lovely_files: Vec::new(),
         lovely_version: LOVELY_VERSION.to_string(),
         created_save_config: false,
+        proton_override: None,
     };
     let mut backups = Vec::new();
 
@@ -515,18 +524,50 @@ fn install_mod_inner(
 
     let (hash, _) = hash_dir(&mod_dir)?;
     manifest.mod_hash = hash.clone();
-    write_manifest(app_data_dir, &manifest)?;
 
     let mut warnings = Vec::new();
     if paths.via_proton {
-        warnings.push(
-            "Steam Deck / Proton: set the Steam launch option WINEDLLOVERRIDES=\"winmm=n,b\" %command% and restart Balatro."
-                .into(),
-        );
+        match proton_prefix_from_save_dir(&paths.save_dir) {
+            Some(prefix) => match ensure_winmm_override(&prefix) {
+                Ok(ProtonOverrideOutcome::Applied(record)) => {
+                    let record = match previous_override {
+                        Some(prev) if prev.path == record.path => ProtonOverrideRecord {
+                            path: record.path,
+                            previous: prev.previous,
+                            section_existed: prev.section_existed,
+                        },
+                        _ => record,
+                    };
+                    manifest.proton_override = Some(record);
+                }
+                Ok(ProtonOverrideOutcome::AlreadyPresent) => {
+                    manifest.proton_override = previous_override;
+                }
+                Ok(ProtonOverrideOutcome::NoPrefix) => {
+                    warnings.push(
+                        "Steam Deck / Proton: could not find the Proton prefix; set the Steam launch option WINEDLLOVERRIDES=\"winmm=n,b\" %command% and restart Balatro."
+                            .into(),
+                    );
+                }
+                Err(e) => {
+                    warnings.push(format!(
+                        "Steam Deck / Proton: could not write the Wine winmm override ({e}); set the Steam launch option WINEDLLOVERRIDES=\"winmm=n,b\" %command% and restart Balatro."
+                    ));
+                }
+            },
+            None => {
+                warnings.push(
+                    "Steam Deck / Proton: could not find the Proton prefix; set the Steam launch option WINEDLLOVERRIDES=\"winmm=n,b\" %command% and restart Balatro."
+                        .into(),
+                );
+            }
+        }
     }
+    write_manifest(app_data_dir, &manifest)?;
+
     if platform == Platform::MacOs {
         warnings.push(
-            "macOS: launch Balatro with run_lovely_macos.sh (Lovely does not load through Steam on macOS)."
+            "macOS: launch Balatro with the \"Launch Balatro (Lovely)\" button (Lovely does not load through Steam on macOS)."
                 .into(),
         );
     }
@@ -632,6 +673,11 @@ pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathB
     {
         let _ = std::fs::remove_dir(&paths.mods_dir);
         changed.push(paths.mods_dir.clone());
+    }
+    if let Some(record) = &manifest.proton_override
+        && restore_winmm_override(record)?
+    {
+        changed.push(record.path.clone());
     }
     let _ = std::fs::remove_file(manifest_path(app_data_dir));
     Ok(changed)

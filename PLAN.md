@@ -582,7 +582,8 @@ Outstanding before "MVP done":
 
 Signed auto-update (minisign) + release runbook; SmartScreen/Gatekeeper
 handling documented; crash/error telemetry (opt-in); Steam Deck/Linux
-(Proton path) polish — automate the Wine `winmm` DLL override in the Proton prefix so no Steam launch option is needed; performance pass (< 1 s, < 150 MB RAM); website or
+(Proton path) polish — Proton `winmm` DLL override automated on install/uninstall
+(2026-12-22); performance pass (< 1 s, < 150 MB RAM); website or
 README download page; Nexus Mods submission review.
 
 **Acceptance:** `make_release.sh v1.0.0` produces signed artifacts + updater
@@ -649,24 +650,25 @@ Acceptance per machine: a 15-minute real-game session produces a log of ≥ 20
 Acceptance: fresh machine (or wiped `$APPDATA/barlo-client`) can install and
    run all three models with no workaround, no terminal.
 
-### T3 — Fresh-machine walkthrough + clean-VM uninstall checklist
+### T3 — Fresh-machine walkthrough + clean-VM uninstall checklist — 🟡 CHECKLIST WRITTEN (2026-12-22); EXECUTION PENDING
 
-1. Write `scripts/clean_vm_checklist.md`: exact steps to verify on a fresh
+1. ✅ Write `scripts/clean_vm_checklist.md`: exact steps to verify on a fresh
    Windows 11 VM and a macOS VM (or borrowed machines): install → onboarding →
    mod install → run → uninstall → verify zero residue (no `Mods/barlo-client`,
    Lovely injector files restored from `.barlo-backup`, `$APPDATA/barlo-client`
    removable).
-2. Execute the Windows leg on the desktop (a real machine is acceptable for
+2. ⏳ Execute the Windows leg on the desktop (a real machine is acceptable for
    the first pass; note any VM-only caveats).
 Acceptance: checklist exists and the Windows leg is executed with results
    recorded in PROGRESS.md; macOS leg is scheduled (needs a Mac).
 
-### T4 — macOS Lovely launch helper (decide, then maybe implement)
+### T4 — macOS Lovely launch helper (decide, then maybe implement) — ✅ IMPLEMENTED (2026-12-22); macOS verification pending
 
-Lovely on macOS needs `run_lovely_macos.sh`. Decide: (a) app offers a "Launch
-Balatro (Lovely)" button that runs the helper, or (b) document the manual step
-in the onboarding screen only. Prefer (a) if it can be done without admin
-rights; implement, then fold into T3's checklist.
+Decided option (a): the app offers a **Launch Balatro (Lovely)** button that
+runs `run_lovely_macos.sh` (no admin rights needed). Implemented the Tauri
+`launch_game_lovely` command (macOS only, script presence checked, spawns via
+`/bin/bash` detached) and the button on Play/Setup. Folded into T3's checklist
+for real-Mac verification.
 
 ### T5 — Release infrastructure (Phase 2 start, after T1–T3)
 
@@ -750,7 +752,9 @@ refuse), and run `make_release.sh` for a v0.9.x or v1.0.0 tag.
 - **App icon/branding:** OPEN — needed before release.
 - **Replay viewer for non-owners:** OPEN — likely yes, cheap (reuse barlo's
   HTML viewer); note as Phase 1/2 stretch.
-- **macOS Lovely launch helper:** OPEN — decide in task T4.
+- **macOS Lovely launch helper:** DECIDED + implemented (option a: **Launch
+  Balatro (Lovely)** button runs `run_lovely_macos.sh`); real macOS
+  verification pending in T3.
 - **"Submit your runs" opt-in data collection:** DEFERRED — design the
   submission schema later (see `barlo-internal/PLAN.md` §7); it must remain
   opt-in and explicitly consented; do not build in v1.0.

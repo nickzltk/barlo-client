@@ -6,7 +6,8 @@ use barlo_core::game::install::{
     load_manifest, mod_health, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::{
-    ArchiveKind, GamePaths, Platform, mods_dir_for, mods_dir_for_game, parse_library_folders,
+    ArchiveKind, GamePaths, Platform, macos_lovely_script, mods_dir_for, mods_dir_for_game,
+    parse_library_folders,
 };
 
 fn test_paths(game_dir: &std::path::Path, save_dir: &std::path::Path) -> GamePaths {
@@ -375,6 +376,10 @@ fn path_helpers_and_vdf_parser() {
         ),
         PathBuf::from("/home/u/.local/share/Balatro/Mods")
     );
+    assert_eq!(
+        macos_lovely_script(std::path::Path::new("/Applications/Balatro")),
+        PathBuf::from("/Applications/Balatro/run_lovely_macos.sh")
+    );
 }
 
 #[test]
@@ -423,6 +428,110 @@ fn proton_linux_install_uses_windows_lovely_and_save_dir_mods() {
     assert!(!game_dir.join("winmm.dll").exists());
     assert!(!save_dir.join("Mods/barlo-client").exists());
     assert!(!save_dir.join("barlo_config.json").exists());
+}
+
+fn proton_prefix_fixture(reg_contents: &str) -> (tempfile::TempDir, GamePaths, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let prefix = dir.path().join("pfx");
+    let save_dir = prefix.join("drive_c/users/steamuser/AppData/Roaming/Balatro");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let reg = prefix.join("user.reg");
+    std::fs::write(&reg, reg_contents).unwrap();
+    let paths = GamePaths {
+        game_dir,
+        mods_dir: save_dir.join("Mods"),
+        save_dir,
+        platform: Platform::Linux,
+        via_proton: true,
+    };
+    (dir, paths, reg)
+}
+
+#[test]
+fn proton_install_writes_and_restores_winmm_override() {
+    let original = "\
+[Software\\\\Wine\\\\AppDefaults\\\\Balatro.exe] 1700000000
+\"Version\"=\"win11\"
+
+[Software\\\\Wine\\\\DllOverrides] 1700000000
+#time=1dcb20f70d350bc
+\"api-ms-win-crt-heap-l1-1-0\"=\"native,builtin\"
+
+[Software\\\\Wine\\\\Other] 1700000000
+\"keep\"=\"yes\"
+";
+    let (dir, paths, reg) = proton_prefix_fixture(original);
+    let app_data = dir.path().join("appdata");
+
+    let report = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|w| w.contains("WINEDLLOVERRIDES")),
+        "override should remove the launch-option warning: {:?}",
+        report.warnings
+    );
+    let after = std::fs::read_to_string(&reg).unwrap();
+    assert!(after.contains("\"winmm\"=\"native,builtin\""));
+    assert!(after.contains("\"api-ms-win-crt-heap-l1-1-0\"=\"native,builtin\""));
+    assert!(after.contains("\"keep\"=\"yes\""));
+    let manifest = load_manifest(&app_data).unwrap().unwrap();
+    let record = manifest.proton_override.expect("proton override record");
+    assert_eq!(record.previous, None);
+    assert!(record.section_existed);
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    let restored = std::fs::read_to_string(&reg).unwrap();
+    assert_eq!(restored, original);
+}
+
+#[test]
+fn proton_install_restores_previous_winmm_value() {
+    let original = "\
+[Software\\\\Wine\\\\DllOverrides] 1700000000
+\"winmm\"=\"builtin\"
+\"api-ms-win-crt-heap-l1-1-0\"=\"native,builtin\"
+";
+    let (dir, paths, reg) = proton_prefix_fixture(original);
+    let app_data = dir.path().join("appdata");
+
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    let after = std::fs::read_to_string(&reg).unwrap();
+    assert!(after.contains("\"winmm\"=\"native,builtin\""));
+    let manifest = load_manifest(&app_data).unwrap().unwrap();
+    assert_eq!(
+        manifest.proton_override.unwrap().previous.as_deref(),
+        Some("builtin")
+    );
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), original);
+}
+
+#[test]
+fn proton_install_creates_and_removes_missing_dlloverrides_section() {
+    let original = "\
+[Software\\\\Wine\\\\AppDefaults\\\\Balatro.exe] 1700000000
+\"Version\"=\"win11\"
+";
+    let (dir, paths, reg) = proton_prefix_fixture(original);
+    let app_data = dir.path().join("appdata");
+
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    let after = std::fs::read_to_string(&reg).unwrap();
+    assert!(after.contains("[Software\\\\Wine\\\\DllOverrides]"));
+    assert!(after.contains("\"winmm\"=\"native,builtin\""));
+    let manifest = load_manifest(&app_data).unwrap().unwrap();
+    assert!(!manifest.proton_override.unwrap().section_existed);
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    let restored = std::fs::read_to_string(&reg).unwrap();
+    assert!(!restored.contains("DllOverrides"));
+    assert!(restored.contains("\"Version\"=\"win11\""));
 }
 
 #[test]
