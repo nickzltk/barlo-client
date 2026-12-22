@@ -34,6 +34,8 @@ const S = {
   })(),
   lastAutoKey: null,
   autoAskRetry: false,
+  showPerDeck: false,
+  modelInfo: null,
   lastSig: "",
   toastTimer: null,
 };
@@ -441,9 +443,23 @@ const actions = {
       S.logs = await invoke("get_logs");
     });
   },
-  openCard(el) {
+  async openCard(el) {
     const url = el.dataset.url;
-    if (url) window.open(url, "_blank");
+    if (!url) return;
+    try {
+      await invoke("open_url", { url });
+    } catch (e) {
+      showToast("Could not open model card: " + String(e && e.message ? e.message : e), "bad");
+    }
+  },
+  togglePerDeck() {
+    S.showPerDeck = !S.showPerDeck;
+    renderIfChanged(true);
+  },
+  toggleModelInfo(el) {
+    const id = el.dataset.model;
+    S.modelInfo = S.modelInfo === id ? null : id;
+    renderIfChanged(true);
   },
   async quit() {
     try {
@@ -882,13 +898,142 @@ actions.selectFromSelect = async function (el) {
   });
 };
 
+const MODEL_INFO = {
+  // Published Gold-stake win rates from nickzltk/barlo metrics (2026-12-22).
+  // General per-deck rates: barlo_general test_18b1000_v2 (1000 games/deck).
+  // Specialist rate: latest pooled/fresh result in that model's metrics.json.
+  "barlo-general": {
+    goldByDeck: {
+      red: 0.35,
+      blue: 0.544,
+      yellow: 0.513,
+      green: 0.361,
+      black: 0.145,
+      magic: 0.408,
+      nebula: 0.286,
+      ghost: 0.42,
+      abandoned: 0.346,
+      checkered: 0.375,
+      zodiac: 0.453,
+      painted: 0.298,
+      anaglyph: 0.367,
+      plasma: 0.204,
+      erratic: 0.304,
+    },
+  },
+  "barlo-blue": { deck: "blue", goldWinRate: 0.544 },
+  "barlo-green": { deck: "green", goldWinRate: 0.370625 },
+  "barlo-plasma": { deck: "plasma", goldWinRate: 0.243 },
+  "barlo-erratic": { deck: "erratic", goldWinRate: 0.292 },
+};
+
+const DECK_ORDER = [
+  ["red", "Red"],
+  ["blue", "Blue"],
+  ["yellow", "Yellow"],
+  ["green", "Green"],
+  ["black", "Black"],
+  ["magic", "Magic"],
+  ["nebula", "Nebula"],
+  ["ghost", "Ghost"],
+  ["abandoned", "Abandoned"],
+  ["checkered", "Checkered"],
+  ["zodiac", "Zodiac"],
+  ["painted", "Painted"],
+  ["anaglyph", "Anaglyph"],
+  ["plasma", "Plasma"],
+  ["erratic", "Erratic"],
+];
+
+function fmtPct(v) {
+  return (v * 100).toFixed(1) + "%";
+}
+
+function deckDisplay(key) {
+  const found = DECK_ORDER.find(([k]) => k === key);
+  return found ? found[1] : String(key || "").replace(/^b_/, "").replace(/^./, (c) => c.toUpperCase());
+}
+
+function modelDisplayName(m) {
+  if (m.id === "barlo-general") return "Barlo";
+  return String(m.display_name || m.id).split(" — ")[0].trim();
+}
+
+function modelDeckKey(m) {
+  if (Array.isArray(m.decks) && m.decks.length === 1) return String(m.decks[0]).replace(/^b_/, "");
+  return null;
+}
+
+function modelDeckLabel(m) {
+  if (m.id === "barlo-general") return "";
+  const key = modelDeckKey(m);
+  if (key) return `${deckDisplay(key)} deck`;
+  if (m.decks === "all") return "All decks";
+  return "";
+}
+
+function modelInfoHtml(m) {
+  const info = MODEL_INFO[m.id];
+  if (!info) return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
+  const generalRates = MODEL_INFO["barlo-general"].goldByDeck;
+  if (m.id === "barlo-general") {
+    const rows = DECK_ORDER.map(
+      ([key, label]) => `<tr><td>${esc(label)}</td><td>${generalRates[key] != null ? fmtPct(generalRates[key]) : "—"}</td></tr>`
+    ).join("");
+    return `<div class="model-info">
+      <h3>Gold stake win rate by deck</h3>
+      <table class="info-table"><thead><tr><th>Deck</th><th>Barlo</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>`;
+  }
+  const deck = info.deck || modelDeckKey(m);
+  const generalRate = generalRates[deck];
+  return `<div class="model-info">
+    <h3>Gold stake win rate — ${esc(deckDisplay(deck))} deck</h3>
+    <table class="info-table"><thead><tr><th>Model</th><th>Gold win rate</th></tr></thead><tbody>
+      <tr><td>Barlo</td><td>${generalRate != null ? fmtPct(generalRate) : "—"}</td></tr>
+      <tr><td>${esc(modelDisplayName(m))}</td><td>${info.goldWinRate != null ? fmtPct(info.goldWinRate) : "—"}</td></tr>
+    </tbody></table>
+  </div>`;
+}
+
+function modelCardHtml(m) {
+  const revisions = m.installed_revisions || [];
+  const hasInstalled = revisions.length > 0;
+  const exactInstalled = revisions.some((r) => r.revision === m.revision);
+  const dl = S.downloads[m.id];
+  const busy = !!S.busy["dl:" + m.id];
+  const pct = dl && dl.total > 0 ? Math.min(100, Math.round((dl.downloaded / dl.total) * 100)) : 0;
+  const downloadSize = fmtBytes(m.safetensors_bytes ?? (revisions[0] ? revisions[0].bytes : null));
+  let downloadBtn = "";
+  if (busy) {
+    downloadBtn = `<button class="danger" data-action="cancelDownload" data-model="${esc(m.id)}">Cancel download</button><span class="muted small">${pct}%${dl && dl.total ? ` · ${fmtBytes(dl.downloaded)} / ${fmtBytes(dl.total)}` : " · starting…"}</span>`;
+  } else if (m.downloadable && (!hasInstalled || !exactInstalled)) {
+    downloadBtn = `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">${hasInstalled ? "Update" : "Download"} (${esc(downloadSize)})</button>`;
+  } else if (hasInstalled) {
+    downloadBtn = `<button class="secondary" disabled>Downloaded</button>`;
+  } else {
+    downloadBtn = `<button class="secondary" disabled title="${esc(m.unavailable_reason || "")}">Unavailable</button>`;
+  }
+  const deckLabel = modelDeckLabel(m);
+  return `<div class="card model-card">
+    <div class="head">
+      <div class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</div>
+    </div>
+    <div class="actions">
+      ${downloadBtn}
+      ${m.hf_card_url ? `<button class="ghost" data-action="openCard" data-url="${esc(m.hf_card_url)}">Model card</button>` : ""}
+      <button class="secondary" data-action="toggleModelInfo" data-model="${esc(m.id)}">Info</button>
+    </div>
+    ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
+  </div>`;
+}
+
 function modelsView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
-  const dataDir = S.info && S.info.data_dir;
-  const modelsDir = dataDir ? `${dataDir}${dataDir.includes("\\") ? "\\" : "/"}models` : null;
   let html = `<div class="page-head">
-    <div><h1>Models</h1><p class="sub">Download the model(s) from huggingface.co/nickzltk/barlo. You can choose which models you want. They are stored at ${modelsDir ? `<span class="mono">${esc(modelsDir)}</span>` : "the <span class=\"mono\">models</span> folder in your app data directory"}.</p></div>
+    <div><h1>Models</h1></div>
     <div class="row">
       <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>${S.busy.registry ? "Refreshing…" : "Refresh list"}</button>
     </div>
@@ -903,58 +1048,24 @@ function modelsView() {
     html += `<div class="card"><h2>No models yet</h2><p class="sub small">The model list hasn't loaded. Press “Refresh list” when you're online.</p></div>`;
     return html;
   }
-  for (const m of dash.models) {
-    const revisions = m.installed_revisions || [];
-    const hasInstalled = revisions.length > 0;
-    const exactInstalled = revisions.some((r) => r.revision === m.revision);
-    const anySelected = revisions.some((r) => r.selected);
-    const newest = revisions.length ? revisions[0] : null;
-    const dl = S.downloads[m.id];
-    const busy = !!S.busy["dl:" + m.id];
-    const pct = dl && dl.total > 0 ? Math.min(100, Math.round((dl.downloaded / dl.total) * 100)) : 0;
-    const downloadSize = fmtBytes(m.safetensors_bytes ?? (newest ? newest.bytes : null));
-    html += `<div class="card model-card">
-      <div class="head">
-        <div>
-          <div class="name">${esc(m.display_name)}</div>
-          ${m.headline ? `<div class="headline">${esc(m.headline)}</div>` : ""}
-        </div>
-        <div class="row">
-          ${anySelected ? '<span class="badge good">Selected</span>' : ""}
-          ${hasInstalled ? `<span class="badge good">Installed${revisions.length > 1 ? ` · ${revisions.length} revisions` : ""}</span>` : ""}
-          ${!m.downloadable && !hasInstalled ? `<span class="badge warn">Unavailable</span>` : ""}
-          ${hasInstalled && !exactInstalled && m.downloadable ? `<span class="badge gold">Update available</span>` : ""}
-        </div>
+  const general = dash.models.find((m) => m.id === "barlo-general" || m.role === "generalist") || dash.models[0];
+  const deckIndex = (m) => {
+    const key = modelDeckKey(m);
+    const i = DECK_ORDER.findIndex(([k]) => k === key);
+    return i < 0 ? 999 : i;
+  };
+  const specialists = dash.models
+    .filter((m) => m.id !== general.id)
+    .slice()
+    .sort((a, b) => deckIndex(a) - deckIndex(b));
+  html += modelCardHtml(general);
+  if (specialists.length) {
+    html += `<div class="card per-deck-card">
+      <div class="row spread">
+        <h2 style="margin:0">Per deck models</h2>
+        <button class="secondary" data-action="togglePerDeck">${S.showPerDeck ? "Hide" : "Show"}</button>
       </div>
-      ${m.description ? `<div class="desc">${esc(m.description)}</div>` : ""}
-      <div class="row small muted">
-        <span class="badge">${esc(m.id)}</span>
-        ${m.revision ? `<span class="badge">latest rev ${esc(shortRev(m.revision))}</span>` : ""}
-        ${m.role ? `<span class="badge">${esc(m.role)}</span>` : ""}
-        ${m.safetensors_sha256 ? `<span class="badge">SHA-256 ${esc(String(m.safetensors_sha256).slice(0, 12))}…</span>` : ""}
-      </div>
-      ${m.unavailable_reason && !hasInstalled ? `<div class="banner warn" style="margin-top:10px">${esc(m.unavailable_reason)}</div>` : ""}
-      ${hasInstalled ? `<div style="margin-top:10px">${revisions
-        .map((r) => `<div class="row spread" style="padding:8px 0;border-top:1px solid var(--border, #2a2f3a);gap:10px">
-          <div class="row small" style="flex-wrap:wrap">
-            <span class="badge ${r.selected ? "good" : ""}">rev ${esc(shortRev(r.revision))}${r.revision === m.revision ? " · latest" : ""}</span>
-            ${r.selected ? '<span class="badge good">Selected</span>' : ""}
-            <span class="muted">${esc(fmtBytes(r.bytes))}</span>
-            ${r.installed_at ? `<span class="muted">installed ${esc(fmtDate(r.installed_at))}</span>` : ""}
-            <span class="badge mono" title="${esc(r.sha256)}">${esc(String(r.sha256 || "").slice(0, 12))}…</span>
-          </div>
-          <div class="row">
-            ${!r.selected ? `<button class="secondary" data-action="selectModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Switch to this model</button>` : ""}
-            <button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Delete</button>
-          </div>
-        </div>`).join("")}</div>` : ""}
-      <div class="actions">
-        ${hasInstalled && m.downloadable && !exactInstalled && !busy ? `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">Download update (${esc(downloadSize)})</button>` : ""}
-        ${!hasInstalled && m.downloadable && !busy ? `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">Download (${esc(downloadSize)})</button>` : ""}
-        ${busy ? `<button class="danger" data-action="cancelDownload" data-model="${esc(m.id)}">Cancel download</button><span class="muted small">${pct}%${dl && dl.total ? ` · ${fmtBytes(dl.downloaded)} / ${fmtBytes(dl.total)}` : "starting…"}</span>` : ""}
-        ${m.hf_card_url ? `<button class="ghost" data-action="openCard" data-url="${esc(m.hf_card_url)}">Model card ↗</button>` : ""}
-      </div>
-      ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+      ${S.showPerDeck ? `<div class="per-deck-list">${specialists.map(modelCardHtml).join("")}</div>` : ""}
     </div>`;
   }
   return html;
@@ -1082,6 +1193,8 @@ function renderIfChanged(force) {
     S.installError,
     S.modConfig,
     S.autoAsk,
+    S.showPerDeck,
+    S.modelInfo,
   ]);
   if (!force && sig === S.lastSig) return;
   S.lastSig = sig;

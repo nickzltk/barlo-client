@@ -1270,6 +1270,39 @@ fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
 }
 
 #[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/nickzltk/barlo/")
+        && !url.starts_with("https://huggingface.co/nickzltk/barlo")
+    {
+        return Err("Refusing to open an unexpected URL.".into());
+    }
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", &url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not open link: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 fn set_mod_config(state: State<'_, AppState>, enabled: bool, poll_ms: u32) -> Result<(), String> {
     let paths = require_paths(&state.inner)?;
     write_mod_config(&paths.save_dir, enabled, poll_ms).map_err(|e| e.to_string())?;
@@ -1337,6 +1370,7 @@ pub fn run() {
             delete_model,
             select_model,
             ask_barlo,
+            open_url,
             set_mod_config,
             get_logs,
             quit_app
