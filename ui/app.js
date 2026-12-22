@@ -524,19 +524,15 @@ function recommendationHtml(rec, dashboard) {
         <h3 style="margin:0;color:#f1e2b4">What Barlo would do</h3>
         <span class="badge gold">${esc(configValue(type))}</span>
       </div>
-      <div class="rec-label">${esc(rec.action.label)}</div>
-      ${rec.action.picked && rec.action.picked.length ? `<div class="row" style="margin-bottom:10px">${rec.action.picked.map((p) => `<span class="badge">${esc(p)}</span>`).join("")}</div>` : ""}
       <div class="rec-meta">
         <span class="badge">Confidence ${esc(confLabel)}</span>
-        <span class="badge">Critic value ${rec.value >= 0 ? "+" : ""}${Number(rec.value).toFixed(1)}</span>
+
         <span class="badge">${Number(rec.inference_ms).toFixed(0)} ms on this PC</span>
       </div>
       <div class="meter" title="Model confidence in this action"><div style="width:${conf}%"></div></div>
-      <div class="disclaimer">
-        <strong>${esc(modelName)}</strong>${headline ? ` — ${esc(headline)}` : ""}.<br />
-        Confidence is how sure the model is about this action, not your chance of winning. Barlo is giving advice, not playing for you.
-      </div>
-    </div>`;
+    </div>`
+		//<span class="badge">Critic value ${rec.value >= 0 ? "+" : ""}${Number(rec.value).toFixed(1)}</span>
+		;
 }
 
 function configValue(v) {
@@ -673,7 +669,7 @@ function installModCardHtml(dash) {
         </div>
         <span class="badge good">Detected</span>
       </div>
-      <p class="sub small" style="margin-top:12px">Install the tiny read-only companion mod with one click. It loads through Lovely (the standard Balatro mod loader) and writes only the current game state to your save folder. Nothing asks for admin rights; an existing Lovely install is reused untouched, and files Barlo adds are removed on uninstall.</p>
+      <p class="sub small" style="margin-top:12px">Please install the 'Lovely' mod. This is a standard mod Balatro mods use to implement their stuff. If you already have Lovely, i.e. if you have other Balatro mods through Steamodded (which should already have Lovely installed), it should have been detected. We use Lovely to read your current game state.</p>
       ${health && health.issues && health.issues.length ? `<div class="banner warn">${health.issues.map(esc).join("<br>")}</div>` : ""}
       ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
       ${S.installReport ? `<div class="banner info">Companion mod installed (hash ${esc(S.installReport.mod_hash.slice(0, 16))}…). Start Balatro and begin a run.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
@@ -696,7 +692,7 @@ function playView() {
   const rec = S.recommendation;
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
   let html = `<div class="page-head">
-      <div><h1>Play</h1><p class="sub">Read the table, then ask Barlo for one clear recommendation.</p></div>
+      <div><h1>Play</h1></div>
       <div class="row">
         ${isMac ? `<button class="primary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
         ${renderModelSelector(dash)}
@@ -721,9 +717,9 @@ function playView() {
       title = "Waiting for a valid game state…";
       body = state.error
         ? "The state file is being rewritten or was unreadable: " + state.error
-        : "The state file is unreadable; retrying.";
+        : "The state file is unreadable, retrying.";
     } else if (status === "missing") {
-      body = "No state file yet. Make sure the companion mod is installed, launch Balatro through Lovely, and start a run.";
+      body = "State file not found. Start a run.";
     } else if (status === "no_game") {
       title = "Balatro not found";
       body = "Set your Balatro folder in Setup.";
@@ -732,13 +728,11 @@ function playView() {
       <div class="card">
         <h2>${esc(title)}</h2>
         <p class="sub small">${esc(body)}</p>
-        <div class="row"><span class="badge">${esc(status)}</span>${state && state.profile ? `<span class="badge">Profile ${esc(state.profile)}</span>` : ""}</div>
-        <button class="ghost" data-action="tab" data-tab="setup" style="margin-top:12px">Check mod health</button>
+        <div class="row">${state && state.profile ? `<span class="badge">Profile ${esc(state.profile)}</span>` : ""}</div>
       </div>
       <div class="card">
         <h2>What would Barlo do?</h2>
-        <p class="sub small">Once a decision point is detected, the big button appears here. Barlo reads the visible table (face-down cards stay hidden) and runs the selected model locally.</p>
-        <span class="badge">Local inference</span> <span class="badge">No state leaves your PC</span>
+        <p class="sub small">Once a decision point is detected, the big button appears here. Barlo reads the game state and runs the selected model locally.</p>
       </div>
     </div>`;
     return html;
@@ -752,12 +746,10 @@ function playView() {
     <div>
       <div class="card">
         <h2 style="margin-bottom:4px">Stuck? Ask Barlo.</h2>
-        <p class="sub small">One recommendation for this exact position, in plain words.</p>
         <button class="primary big" data-action="ask" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "What would Barlo do?"}</button>
         ${askErrorHtml(S.askError)}
       </div>
       ${recCurrent ? recommendationHtml(rec, dash) : ""}
-      ${!recCurrent && !S.askError ? `<div class="card" style="margin-top:14px"><h3>How it works</h3><p class="sub small" style="margin:0">Press the button above. Barlo turns the visible table into the model's input, runs the model once on this PC, and explains the move. Nothing is sent over the internet.</p></div>` : ""}
     </div>
   </div>`;
   return html;
@@ -800,14 +792,16 @@ actions.selectFromSelect = async function (el) {
 function modelsView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
+  const dataDir = S.info && S.info.data_dir;
+  const modelsDir = dataDir ? `${dataDir}${dataDir.includes("\\") ? "\\" : "/"}models` : null;
   let html = `<div class="page-head">
-    <div><h1>Models</h1><p class="sub">The model list is signature-verified and every download is checked against its SHA-256 for both weights and model.json, then stored by revision. Updating an active model switches to the verified revision and removes the superseded one; every installed revision stays listed below.</p></div>
+    <div><h1>Models</h1><p class="sub">Download the model(s) from huggingface.co/nickzltk/barlo. You can choose which models you want. They are stored at ${modelsDir ? `<span class="mono">${esc(modelsDir)}</span>` : "the <span class=\"mono\">models</span> folder in your app data directory"}.</p></div>
     <div class="row">
       <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>${S.busy.registry ? "Refreshing…" : "Refresh list"}</button>
     </div>
   </div>`;
   if (dash.registry_offline) {
-    html += `<div class="banner info">You're offline — showing the last saved model list.</div>`;
+    html += `<div class="banner info">You're offline, showing the last saved model list.</div>`;
   }
   if (dash.registry_error) {
     html += `<div class="banner bad">Couldn't refresh the model list: ${esc(dash.registry_error)}${!dash.has_registry ? " Check your internet connection and press Refresh list." : ""}</div>`;
@@ -878,7 +872,7 @@ function setupView() {
   if (!dash) return `<div class="card">Loading…</div>`;
   const paths = dash.paths;
   const health = dash.mod_health;
-  let html = `<div class="page-head"><div><h1>Setup</h1><p class="sub">Everything Barlo installs is per-user, backed up first, and removable here.</p></div></div>`;
+  let html = `<div class="page-head"><div><h1>Setup</h1></div></div>`;
   if (!paths) {
     html += onboardingHtml();
     return html;
@@ -902,7 +896,7 @@ function setupView() {
       <input id="manual-path" type="text" placeholder="…or paste the Balatro folder path" style="flex:1;min-width:220px" value="${esc(S.manualPath)}" />
       <button class="secondary" data-action="setGamePath">Use this folder</button>
     </div>
-    ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: Barlo configures the Wine <span class="mono">winmm</span> override in Balatro's Proton prefix automatically on install. If the mod does not load, set this Steam launch option: <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></div>` : ""}
+    ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: If the mod does not load, try and set this Steam launch option:<b> <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></b></div>`  : ""}
   </div>`;
 
   html += `<div class="card">
@@ -920,7 +914,7 @@ function setupView() {
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
     ${S.installReport ? `<div class="banner info">Installed v${esc(S.installReport.mod_version)} ${S.installReport.lovely_reused ? "and kept your existing Lovely install" : `with Lovely v${esc(S.installReport.lovely_version)}`}.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an MIT-licensed Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), Barlo reuses it and never overwrites or removes it. When Barlo installs Lovely itself, uninstalling removes only those files and restores backups. Barlo refuses to overwrite a non-Lovely <span class="mono">winmm.dll</span>.</p>
+    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), we reuse it.</p>
     <div class="row">
       <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : health && health.installed ? "Reinstall mod" : "Install companion mod"}</button>
       ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
@@ -934,7 +928,7 @@ function settingsView() {
   const info = S.info;
   const dash = S.dashboard;
   const enc = S.installReport ? JSON.stringify(S.installReport, null, 2) : "";
-  let html = `<div class="page-head"><div><h1>Settings</h1><p class="sub">Small controls, logs, and details about what this app touches.</p></div></div>`;
+  let html = `<div class="page-head"><div><h1>Settings</h1></div></div>`;
   html += `<div class="panel-grid">
     <div>
       <div class="card">
@@ -950,26 +944,13 @@ function settingsView() {
         <button class="secondary" data-action="saveModConfig" ${!dash || !dash.paths ? "disabled" : ""}>Save mod settings</button>
       </div>
       <div class="card">
-        <h2>Model updates</h2>
-        <p class="sub small" style="margin-bottom:10px">The app checks the public model registry and remembers the last revision you saw per model. When a new revision appears, a Download / Later banner shows up.</p>
-        <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>Check model list now</button>
-        ${dash && dash.registry_offline ? `<span class="badge warn" style="margin-left:8px">Offline — using cached list</span>` : ""}
-      </div>
-      <div class="card">
-        <h2>Files Barlo touches</h2>
-        ${dash && dash.managed_files && dash.managed_files.length
-          ? `<div class="small" style="line-height:1.8">${dash.managed_files.map((f) => `<div class="row spread"><span class="mono small">${esc(f.path)}</span><span class="badge ${f.managed ? "warn" : "good"}">${f.managed ? "managed by Barlo" : "left untouched"}</span></div>`).join("")}</div>`
-          : `<p class="sub small" style="margin:0">No game folder selected yet.</p>`}
-      </div>
-      <div class="card">
         <h2>Privacy</h2>
-        <p class="sub small" style="margin:0">Local-only by design: no telemetry, no cloud inference, no game-state uploads. Network traffic is limited to fetching the model registry, verified model downloads, and the pinned Lovely release during mod installation.</p>
+        <p class="sub small" style="margin:0">The only stuff connected online is downloading models. The AI model is entirely local after that, running on your computer.</p>
       </div>
     </div>
     <div>
       <div class="card">
         <h2>Logs</h2>
-        <p class="sub small">A local log with rotation lives in your app data folder. Share it only if you choose to.</p>
         <button class="secondary" data-action="loadLogs" ${S.busy.logs ? "disabled" : ""}>${S.busy.logs ? "Reading…" : "Refresh logs"}</button>
         ${S.logs !== null ? `<pre class="logs">${esc(S.logs || "(empty log)")}</pre>` : ""}
       </div>
@@ -984,7 +965,6 @@ function settingsView() {
             <div>Data folder: <span class="mono">${esc(info.data_dir)}</span></div>
             <div>Registry: <span class="mono">${esc(info.registry_url)}</span></div>
           </div>` : `<div class="muted small">Loading…</div>`}
-        <div class="disclaimer">Barlo is not affiliated with or endorsed by Balatro's creators. Barlo gives advice, not guarantees; face-down cards stay hidden. Third-party notices are in THIRD_PARTY_NOTICES.md.</div>
       </div>
     </div>
   </div>`;
