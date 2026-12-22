@@ -25,6 +25,15 @@ const S = {
   installError: null,
   manualPath: "",
   modConfig: { enabled: true, poll_ms: 200 },
+  autoAsk: (() => {
+    try {
+      return localStorage.getItem("barlo-auto-ask") === "1";
+    } catch (_) {
+      return false;
+    }
+  })(),
+  lastAutoKey: null,
+  autoAskRetry: false,
   lastSig: "",
   toastTimer: null,
 };
@@ -145,9 +154,23 @@ async function loadState() {
       S.recommendation = null;
       S.recKey = null;
       S.askError = null;
+      S.lastAutoKey = null;
     } else if (S.recommendation && S.recKey && S.recKey !== newKey) {
       S.recommendation = null;
       S.recKey = null;
+    }
+    if (
+      S.autoAsk &&
+      !S.busy.ask &&
+      newKey &&
+      newKey !== S.lastAutoKey &&
+      state &&
+      state.status === "ready" &&
+      !state.stale &&
+      state.summary
+    ) {
+      S.lastAutoKey = newKey;
+      actions.ask();
     }
     renderIfChanged();
   } catch (e) {
@@ -339,14 +362,21 @@ const actions = {
   },
   async ask() {
     if (S.busy.ask) return;
+    const askedKey = stateKey(S.state);
     S.busy.ask = true;
     S.askError = null;
     renderIfChanged();
     try {
       const res = await invoke("ask_barlo");
-      if (res.ok && res.recommendation) {
+      if (stateKey(S.state) !== askedKey) {
+        // State changed while inference was running; drop the stale result
+        // and retry for the new state if auto-advise is on.
+        S.recommendation = null;
+        S.recKey = null;
+        if (S.autoAsk) S.autoAskRetry = true;
+      } else if (res.ok && res.recommendation) {
         S.recommendation = res.recommendation;
-        S.recKey = stateKey(S.state);
+        S.recKey = askedKey;
       } else {
         S.recommendation = null;
         S.askError = { kind: res.error_kind || "error", message: res.error || "Something went wrong." };
@@ -355,8 +385,43 @@ const actions = {
       S.askError = { kind: "error", message: String(e && e.message ? e.message : e) };
     } finally {
       S.busy.ask = false;
+      const retry = S.autoAskRetry;
+      S.autoAskRetry = false;
       renderIfChanged();
+      if (
+        retry &&
+        S.autoAsk &&
+        S.state &&
+        S.state.status === "ready" &&
+        !S.state.stale &&
+        S.state.summary
+      ) {
+        S.lastAutoKey = stateKey(S.state);
+        actions.ask();
+      }
     }
+  },
+  toggleAutoAsk(checked) {
+    S.autoAsk = !!checked;
+    try {
+      localStorage.setItem("barlo-auto-ask", S.autoAsk ? "1" : "0");
+    } catch (_) {
+      // ignore storage failures
+    }
+    const key = stateKey(S.state);
+    if (
+      S.autoAsk &&
+      !S.busy.ask &&
+      S.state &&
+      S.state.status === "ready" &&
+      !S.state.stale &&
+      S.state.summary &&
+      !(S.recommendation && S.recKey === key)
+    ) {
+      S.lastAutoKey = key;
+      actions.ask();
+    }
+    renderIfChanged(true);
   },
   goModels() {
     S.tab = "models";
@@ -747,6 +812,10 @@ function playView() {
       <div class="card">
         <h2 style="margin-bottom:4px">Stuck? Ask Barlo.</h2>
         <button class="primary big" data-action="ask" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "What would Barlo do?"}</button>
+        <label class="row small muted" style="margin-top:8px;cursor:pointer;gap:6px">
+          <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
+          Auto-advise on every new game state
+        </label>
         ${askErrorHtml(S.askError)}
       </div>
       ${recCurrent ? recommendationHtml(rec, dash) : ""}
@@ -851,7 +920,7 @@ function modelsView() {
             <span class="badge mono" title="${esc(r.sha256)}">${esc(String(r.sha256 || "").slice(0, 12))}…</span>
           </div>
           <div class="row">
-            ${!r.selected ? `<button class="secondary" data-action="selectModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Use this revision</button>` : ""}
+            ${!r.selected ? `<button class="secondary" data-action="selectModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Switch to this model</button>` : ""}
             <button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-revision="${esc(r.revision)}">Delete</button>
           </div>
         </div>`).join("")}</div>` : ""}
@@ -929,18 +998,6 @@ function settingsView() {
   html += `<div class="panel-grid">
     <div>
       <div class="card">
-        <h2>Companion mod behaviour</h2>
-        <div class="form-row">
-          <label class="radio"><input id="cfg-enabled" type="checkbox" ${S.modConfig.enabled ? "checked" : ""} /> Generate advice state file</label>
-        </div>
-        <div class="form-row">
-          <label class="small muted">Poll interval (ms)</label>
-          <input id="cfg-poll" type="number" min="50" max="60000" step="50" value="${esc(S.modConfig.poll_ms)}" style="width:110px" />
-          <span class="muted small">The mod writes a snapshot at each settled decision point; this is its polling budget.</span>
-        </div>
-        <button class="secondary" data-action="saveModConfig" ${!dash || !dash.paths ? "disabled" : ""}>Save mod settings</button>
-      </div>
-      <div class="card">
         <h2>Privacy</h2>
         <p class="sub small" style="margin:0">The only stuff connected online is downloading models. The AI model is entirely local after that, running on your computer.</p>
       </div>
@@ -986,6 +1043,7 @@ function renderIfChanged(force) {
     S.installReport,
     S.installError,
     S.modConfig,
+    S.autoAsk,
   ]);
   if (!force && sig === S.lastSig) return;
   S.lastSig = sig;
