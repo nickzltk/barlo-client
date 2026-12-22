@@ -27,7 +27,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Reject unsupported/mismatched models before inference; fail closed.
   - Tests: legacy v1 model loads, unsupported manifest/config/tensor fails,
     manifest-vs-safetensors mismatch fails.
-- [ ] **3. Inference-boundary schema validation**
+- [x] **3. Inference-boundary schema validation**
   - Validate observation length/layout, selection vector, action count/names,
     mask length, specs/hctx dimensions and decoder agreement before
     inference.

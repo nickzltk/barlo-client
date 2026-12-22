@@ -559,6 +559,7 @@ impl Policy {
 
     /// Run the transformer + heads + greedy card picker on one decision.
     pub fn predict(&self, input: &PolicyInput) -> Result<PolicyOutput> {
+        super::engine::validate_input(input)?;
         let x = input.x();
         let fwd = self.forward(&x)?;
 

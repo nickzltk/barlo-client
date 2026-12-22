@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::actions::{action_names, hand_names};
 use super::ids::{blind_key, center_key};
 use super::observe::{PolicyInput, group};
+use crate::{Error, Result};
 
 const RANK_LABEL: [&str; 15] = [
     "", "", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A",
@@ -557,12 +558,21 @@ fn reorder_joker_labels(picks: &[i32], jokers: &[Card]) -> (Vec<String>, Vec<Ord
 }
 
 /// Render a friendly label for an action and its picks.
-pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -> FriendlyAction {
+///
+/// Unknown action indices are a hard schema error: never map them to another
+/// action or invent a fallback label.
+pub fn decode_action(
+    action_index: usize,
+    picks: &[i32],
+    state: &StateSummary,
+) -> Result<FriendlyAction> {
     let names = action_names();
-    let action_name = names
-        .get(action_index)
-        .cloned()
-        .unwrap_or_else(|| format!("ACTION_{action_index}"));
+    let Some(action_name) = names.get(action_index).cloned() else {
+        return Err(Error::Inference(format!(
+            "unknown action index {action_index}; this client supports action schema v1 ({} actions) — update Barlo Client",
+            names.len()
+        )));
+    };
     let pick_area = if action_name == "REORDER_JOKERS" {
         "jokers"
     } else if action_name == "PLAY"
@@ -717,7 +727,7 @@ pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -
         }
     };
 
-    FriendlyAction {
+    Ok(FriendlyAction {
         action: action_name,
         picks: picks.to_vec(),
         picked,
@@ -725,7 +735,7 @@ pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -
         action_type,
         pick_area: pick_area.to_string(),
         order,
-    }
+    })
 }
 
 #[cfg(test)]

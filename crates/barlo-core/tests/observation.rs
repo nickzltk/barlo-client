@@ -79,20 +79,20 @@ fn decoder_renders_friendly_state_and_actions() {
     // At least one card has a readable label.
     assert!(state.hand.iter().any(|c| !c.label.is_empty()));
 
-    let leave = decode_action(6, &[], &state);
+    let leave = decode_action(6, &[], &state).unwrap();
     assert_eq!(leave.label, "Leave shop");
     assert_eq!(leave.action, "END_SHOP");
     assert_eq!(leave.pick_area, "none");
 
-    let select = decode_action(2, &[], &state);
+    let select = decode_action(2, &[], &state).unwrap();
     assert!(select.label.starts_with("Select blind:"));
     assert_eq!(select.pick_area, "none");
 
-    let play = decode_action(141, &[0, 1], &state);
+    let play = decode_action(141, &[0, 1], &state).unwrap();
     assert_eq!(play.action, "PLAY_FLUSH_FIVE");
     assert!(play.label.starts_with("Play Flush Five"));
     assert_eq!(play.pick_area, "hand");
-    let discard = decode_action(1, &[0], &state);
+    let discard = decode_action(1, &[0], &state).unwrap();
     assert!(discard.label.starts_with("Discard: "));
     assert_eq!(discard.pick_area, "hand");
 
@@ -124,7 +124,7 @@ fn decoder_renders_friendly_state_and_actions() {
         .iter()
         .position(|n| n == "REORDER_JOKERS")
         .unwrap();
-    let reorder = decode_action(reorder_idx, &[1, 0, 2], &joker_state);
+    let reorder = decode_action(reorder_idx, &[1, 0, 2], &joker_state).unwrap();
     assert_eq!(reorder.action, "REORDER_JOKERS");
     assert_eq!(reorder.pick_area, "jokers");
     assert_eq!(
@@ -161,7 +161,7 @@ fn decoder_renders_friendly_state_and_actions() {
         joker("F"),
         joker("G"),
     ];
-    let reorder = decode_action(reorder_idx, &[6, 4, 2, 1, 0], &joker_state);
+    let reorder = decode_action(reorder_idx, &[6, 4, 2, 1, 0], &joker_state).unwrap();
     assert_eq!(reorder.label, "Reorder jokers");
     assert_eq!(reorder.picked, vec!["#7 G", "#5 E", "#3 C", "#2 B", "#1 A"]);
     let order: Vec<(usize, &str)> = reorder
@@ -183,8 +183,21 @@ fn decoder_renders_friendly_state_and_actions() {
     );
 
     // Already in the same order: say so instead of pretending to reorder.
-    let same = decode_action(reorder_idx, &[0, 1, 2], &joker_state_with_three);
+    let same = decode_action(reorder_idx, &[0, 1, 2], &joker_state_with_three).unwrap();
     assert_eq!(same.label, "Joker order is already set");
+
+    // Every action name in schema v1 decodes, and an out-of-range action is a
+    // hard error (never a fallback label).
+    for i in 0..action_names().len() {
+        assert!(
+            decode_action(i, &[], &state).is_ok(),
+            "action {i} should decode"
+        );
+    }
+    let err = decode_action(action_names().len(), &[], &state)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("unknown action index"), "{err}");
 
     // Decoding never exposes raw face-down cards from the dump: a synthetic
     // face-down hand row renders as "?".
