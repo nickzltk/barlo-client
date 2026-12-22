@@ -2,10 +2,12 @@
 //! `candle` policy can be swapped for another backend (e.g. a bundled Python
 //! sidecar) without touching the app layer.
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
 
 use super::actions::{N_ACTIONS, N_SEL_VERBS, action_names, sel_verbs};
-use super::decoder::{FriendlyAction, StateSummary, decode_action, decode_state};
+use super::decoder::{Card, FriendlyAction, StateSummary, decode_action, decode_state};
 use super::observe::{OBS_LEN, PolicyInput, SEL_LEN, SPEC_LEN};
 use super::policy::{Policy, PolicyOutput};
 use crate::{Error, Result};
@@ -28,15 +30,24 @@ pub trait InferenceEngine: Send + Sync {
     fn predict(&self, input: &PolicyInput) -> Result<PolicyOutput>;
 }
 
+#[derive(Clone, Debug)]
+struct ReorderGuard {
+    board_key: String,
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
 /// The CPU `candle` implementation.
 pub struct CandleEngine {
     policy: Policy,
+    reorder_guard: Mutex<Option<ReorderGuard>>,
 }
 
 impl CandleEngine {
     pub fn load(model_dir: &std::path::Path) -> Result<Self> {
         Ok(Self {
             policy: Policy::load(model_dir)?,
+            reorder_guard: Mutex::new(None),
         })
     }
 
@@ -54,6 +65,69 @@ impl CandleEngine {
                 .all(|(i, slot)| slot.from == i + 1)
     }
 
+    fn joker_identity(card: &Card) -> String {
+        format!(
+            "{}|{}|{}|{}",
+            card.center,
+            card.label,
+            card.detail.as_deref().unwrap_or(""),
+            card.face_down
+        )
+    }
+
+    fn joker_order_key(jokers: &[Card]) -> Vec<String> {
+        jokers.iter().map(Self::joker_identity).collect()
+    }
+
+    /// Board identity ignoring joker order, so following a reorder can be
+    /// distinguished from an actual board change.
+    fn board_key(summary: &StateSummary) -> String {
+        let mut canonical = summary.clone();
+        canonical.highlighted.clear();
+        canonical
+            .jokers
+            .sort_by(|a, b| Self::joker_identity(a).cmp(&Self::joker_identity(b)));
+        serde_json::to_string(&canonical).unwrap_or_default()
+    }
+
+    fn reorder_target_order(action: &FriendlyAction, summary: &StateSummary) -> Vec<String> {
+        action
+            .order
+            .iter()
+            .filter_map(|slot| {
+                slot.from
+                    .checked_sub(1)
+                    .and_then(|i| summary.jokers.get(i))
+                    .map(Self::joker_identity)
+            })
+            .collect()
+    }
+
+    fn should_suppress_reorder(
+        action: &FriendlyAction,
+        input: &PolicyInput,
+        state: &StateSummary,
+        guard: Option<&ReorderGuard>,
+    ) -> bool {
+        if action.action != "REORDER_JOKERS" {
+            return false;
+        }
+        if Self::is_noop_reorder(action) || !input.reorder_may_matter {
+            return true;
+        }
+        if let Some(guard) = guard {
+            let current = Self::joker_order_key(&state.jokers);
+            let target = Self::reorder_target_order(action, state);
+            if guard.board_key == Self::board_key(state)
+                && guard.after == current
+                && guard.before == target
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Run inference and build the plain-language recommendation shown in the
     /// UI. `state` is always decoded from the masked observation.
     pub fn recommend(
@@ -64,15 +138,16 @@ impl CandleEngine {
     ) -> Result<Recommendation> {
         validate_input(input)?;
         let t0 = std::time::Instant::now();
-        let mut out = self.predict(input)?;
         let state = decode_state(input);
+        let guard = self.reorder_guard.lock().ok().and_then(|g| g.clone());
+        let mut out = self.predict(input)?;
         let mut picks: Vec<i32> = out.picks_clean();
         let mut action = decode_action(out.action, &picks, &state)?;
-        if Self::is_noop_reorder(&action) {
-            // The model picked REORDER_JOKERS but the resulting order is the
-            // current one. Skip that no-op and ask for its next-best action,
-            // as if the reorder had been taken (the sim masks reorder until
-            // the next action). If no other action is legal, keep the result.
+        if Self::should_suppress_reorder(&action, input, &state, guard.as_ref()) {
+            // Suppress a no-op reorder, a reorder when joker order cannot
+            // matter, or an immediate swap-back after the user followed our
+            // last reorder. Ask for the next-best action once with that action
+            // masked; if no other action is legal, keep the result.
             let mut masked = input.clone();
             if let Some(bit) = masked.mask.get_mut(out.action) {
                 *bit = 0;
@@ -83,6 +158,20 @@ impl CandleEngine {
                 out = next;
                 picks = out.picks_clean();
                 action = decode_action(out.action, &picks, &state)?;
+            }
+        }
+        if action.action == "REORDER_JOKERS" {
+            let before = Self::joker_order_key(&state.jokers);
+            let after = Self::reorder_target_order(&action, &state);
+            if !after.is_empty()
+                && after != before
+                && let Ok(mut guard) = self.reorder_guard.lock()
+            {
+                *guard = Some(ReorderGuard {
+                    board_key: Self::board_key(&state),
+                    before,
+                    after,
+                });
             }
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -287,6 +376,7 @@ mod tests {
             mask,
             specs: [0, -1, 0].repeat(N_SEL_VERBS),
             hctx: vec![0; sim::balatro::HS_CTX],
+            reorder_may_matter: false,
         }
     }
 
@@ -386,6 +476,80 @@ mod tests {
                 .to_string()
                 .contains("non-finite")
         );
+    }
+
+    fn joker_card(label: &str) -> Card {
+        Card {
+            kind: "card".into(),
+            center: "j_test".into(),
+            label: label.into(),
+            face_down: false,
+            debuff: false,
+            edition: String::new(),
+            seal: String::new(),
+            eternal: false,
+            perishable: 0,
+            rental: false,
+            cost: 0.0,
+            sell: 0.0,
+            rank: None,
+            suit: None,
+            enhancement: None,
+            slot: None,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn suppresses_meaningless_noop_and_pingpong_reorders() {
+        let mut input = synthetic_input();
+        let mut state = decode_state(&input);
+        state.jokers = vec![joker_card("A"), joker_card("B")];
+        let swap = reorder(vec![(2, "B"), (1, "A")]);
+        let noop = reorder(vec![(1, "A"), (2, "B")]);
+
+        // reorder_may_matter=false suppresses even a real order change.
+        input.reorder_may_matter = false;
+        assert!(CandleEngine::should_suppress_reorder(
+            &swap, &input, &state, None
+        ));
+        input.reorder_may_matter = true;
+        assert!(!CandleEngine::should_suppress_reorder(
+            &swap, &input, &state, None
+        ));
+        // No-op reorder is always suppressed.
+        assert!(CandleEngine::should_suppress_reorder(
+            &noop, &input, &state, None
+        ));
+
+        // Ping-pong: after following A,B -> B,A, suppress an immediate swap
+        // back while the board is otherwise unchanged.
+        let mut after_state = state.clone();
+        after_state.jokers = vec![joker_card("B"), joker_card("A")];
+        assert_eq!(
+            CandleEngine::board_key(&state),
+            CandleEngine::board_key(&after_state)
+        );
+        let guard = ReorderGuard {
+            board_key: CandleEngine::board_key(&state),
+            before: CandleEngine::joker_order_key(&state.jokers),
+            after: CandleEngine::joker_order_key(&after_state.jokers),
+        };
+        let reverse = reorder(vec![(2, "A"), (1, "B")]);
+        assert!(CandleEngine::should_suppress_reorder(
+            &reverse,
+            &input,
+            &after_state,
+            Some(&guard)
+        ));
+        let mut changed = after_state.clone();
+        changed.dollars += 1;
+        assert!(!CandleEngine::should_suppress_reorder(
+            &reverse,
+            &input,
+            &changed,
+            Some(&guard)
+        ));
     }
 
     #[test]

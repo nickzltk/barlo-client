@@ -35,6 +35,7 @@ pub struct StateEnvelope {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum WatchEvent {
     /// No state file yet (game closed or mod not installed).
     Missing,

@@ -55,7 +55,7 @@ Work top to bottom; finish and test each task before starting the next.
 
 ## B. T1 real-game client follow-ups (from `docs/REAL_GAME_T1_VERIFICATION.md`)
 
-- [ ] **7. Reorder filtering + ping-pong guard**
+- [x] **7. Reorder filtering + ping-pong guard**
   - Expose `reorder_may_matter` in the observation path and mask
     `REORDER_JOKERS` when false (re-ask once, like no-op skip).
   - Add ping-pong guard / show best non-reorder action when the user just

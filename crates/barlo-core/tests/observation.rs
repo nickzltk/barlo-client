@@ -1,3 +1,4 @@
+use barlo_core::game::parse_state_bytes;
 use barlo_core::inference::{
     Card, OrderSlot, PolicyInput, action_names, decode_action, decode_state, eval_config,
     observation_from_game,
@@ -18,6 +19,7 @@ fn env_obs(env: &mut BalEnv) -> PolicyInput {
         mask,
         specs,
         hctx,
+        reorder_may_matter: env.reorder_may_matter(),
     }
 }
 
@@ -61,6 +63,25 @@ fn from_game_does_not_auto_advance_blind_select() {
     assert!(obs.obs.len() == 8282);
     let summary = decode_state(&obs);
     assert!(summary.ante >= 1);
+}
+
+#[test]
+fn observation_exposes_reorder_may_matter_for_real_t1_states() {
+    for (name, expected) in [
+        ("shop_2_jokers.json", false),
+        ("standard_pack.json", false),
+        ("hand_duo_mystic.json", true),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/data/t1")
+            .join(name);
+        let bytes = std::fs::read(&path).expect("read T1 fixture");
+        let (_, input) = parse_state_bytes(&bytes).expect("parse T1 fixture");
+        assert_eq!(
+            input.reorder_may_matter, expected,
+            "reorder_may_matter mismatch for {name}"
+        );
+    }
 }
 
 #[test]

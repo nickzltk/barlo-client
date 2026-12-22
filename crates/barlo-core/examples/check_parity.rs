@@ -56,6 +56,7 @@ fn main() {
                 .iter()
                 .map(|v| v.as_i64().unwrap() as i32)
                 .collect(),
+            reorder_may_matter: false,
         };
         let out = policy.predict(&input).expect("predict");
         let ref_action = row["ref_action"].as_u64().unwrap() as usize;

@@ -26,6 +26,10 @@ pub struct PolicyInput {
     pub mask: Vec<u8>,
     pub specs: Vec<i32>,
     pub hctx: Vec<i32>,
+    /// Simulator verdict: whether joker order can change what the next action
+    /// does (used by advisor-mode reorder filtering).
+    #[serde(default)]
+    pub reorder_may_matter: bool,
 }
 
 impl PolicyInput {
@@ -80,12 +84,14 @@ pub fn observation_from_game(game: Game) -> Result<PolicyInput> {
     let mut specs = vec![0i32; SPEC_LEN];
     let mut hctx = vec![0i32; HS_CTX];
     env.write_all_obs(&mut obs, &mut sel, &mut mask, &mut specs, &mut hctx);
+    let reorder_may_matter = env.reorder_may_matter();
     Ok(PolicyInput {
         obs,
         sel,
         mask,
         specs,
         hctx,
+        reorder_may_matter,
     })
 }
 

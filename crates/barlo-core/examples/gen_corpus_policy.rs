@@ -54,6 +54,7 @@ fn main() {
                 mask: mask.clone(),
                 specs: specs.clone(),
                 hctx: hctx.clone(),
+                reorder_may_matter: env.reorder_may_matter(),
             };
             // Ensure our observation helper agrees with the direct env buffer.
             if decision == 0 {

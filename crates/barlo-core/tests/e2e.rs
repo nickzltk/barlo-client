@@ -3,7 +3,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use barlo_core::game::{StateWatcher, WatchEvent};
+use barlo_core::game::{StateWatcher, WatchEvent, parse_state_bytes};
 use barlo_core::inference::{CandleEngine, eval_config};
 use sim::balatro::BalEnv;
 
@@ -89,4 +89,30 @@ fn state_file_to_friendly_recommendation() {
         rec.value,
         rec.inference_ms
     );
+}
+
+#[test]
+fn real_t1_states_do_not_recommend_meaningless_reorders() {
+    let Some(model_dir) = std::env::var_os("BARLO_TEST_MODEL_DIR") else {
+        eprintln!("BARLO_TEST_MODEL_DIR not set — skipping real T1 reorder-filter test");
+        return;
+    };
+    let engine = CandleEngine::load(std::path::Path::new(&model_dir)).expect("load model");
+    for name in ["shop_2_jokers.json", "standard_pack.json"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/data/t1")
+            .join(name);
+        let bytes = std::fs::read(&path).expect("read T1 fixture");
+        let (_, input) = parse_state_bytes(&bytes).expect("parse T1 fixture");
+        assert!(!input.reorder_may_matter, "{name}");
+        let rec = engine
+            .recommend(&input, "barlo-green", "Barlo Green")
+            .expect("recommend");
+        assert_ne!(
+            rec.action.action, "REORDER_JOKERS",
+            "{name}: meaningless reorder should be filtered, got {}",
+            rec.action.label
+        );
+        println!("{name}: filtered recommendation: {}", rec.action.label);
+    }
 }
