@@ -10,6 +10,7 @@ use super::download::{download_verified, verify_sha256_file};
 use super::registry::{
     HF_BASE_URL, MAX_MODEL_JSON_BYTES, ModelEntry, Registry, SUPPORTED_MODEL_FORMAT,
 };
+use crate::compat::ModelManifest;
 use crate::{Error, Result};
 
 const READY_MARKER: &str = ".barlo-ready.json";
@@ -236,33 +237,21 @@ impl ModelStore {
             }
         }
 
-        // Validate the manifest itself (format/config/safetensors binding).
+        // Validate the full manifest contract and safetensors binding.
         let cfg_bytes = std::fs::read(&config)?;
         let cfg: Value = serde_json::from_slice(&cfg_bytes).map_err(|e| {
             Error::Model(format!(
                 "model.json for {model_id} @ {revision} is invalid JSON: {e}"
             ))
         })?;
-        let cfg_format = cfg.get("format").and_then(Value::as_str);
-        if let Some(fmt) = cfg_format {
-            if fmt != SUPPORTED_MODEL_FORMAT {
-                return Err(Error::Model(format!(
-                    "model.json for {model_id} @ {revision} uses unsupported format {fmt:?}"
-                )));
-            }
-            if !marker.format.is_empty() && marker.format != fmt {
-                return Err(Error::Model(format!(
-                    "ready marker format does not match model.json for {model_id} @ {revision}"
-                )));
-            }
-        } else if !marker.format.is_empty() {
+        let manifest = ModelManifest::parse_bytes(&cfg_bytes).map_err(|e| {
+            Error::Model(format!(
+                "model.json for {model_id} @ {revision} failed contract validation: {e}"
+            ))
+        })?;
+        if !marker.format.is_empty() && marker.format != manifest.format {
             return Err(Error::Model(format!(
-                "model.json for {model_id} @ {revision} has no format field"
-            )));
-        }
-        if !cfg.get("config").is_some_and(Value::is_object) {
-            return Err(Error::Model(format!(
-                "model.json for {model_id} @ {revision} has no 'config' object"
+                "ready marker format does not match model.json for {model_id} @ {revision}"
             )));
         }
         if let Some(st) = cfg.get("safetensors") {
@@ -528,7 +517,7 @@ fn download_model_with_base(
         return Err(e);
     }
 
-    // Validate the manifest contents before accepting it.
+    // Validate the full manifest contract before accepting it.
     let manifest_result: Result<()> = (|| {
         let bytes = std::fs::read(&config_path)?;
         let parsed: Value = serde_json::from_slice(&bytes).map_err(|e| {
@@ -536,15 +525,15 @@ fn download_model_with_base(
                 "downloaded model.json from {config_url} is invalid JSON: {e}"
             ))
         })?;
-        let format = parsed.get("format").and_then(Value::as_str);
-        if format != Some(expected_format.as_str()) {
+        let manifest = ModelManifest::parse_bytes(&bytes).map_err(|e| {
+            Error::Model(format!(
+                "downloaded model.json from {config_url} failed contract validation: {e}"
+            ))
+        })?;
+        if manifest.format != expected_format {
             return Err(Error::Model(format!(
-                "downloaded model.json format {format:?} does not match registry format {expected_format:?}"
-            )));
-        }
-        if !parsed.get("config").is_some_and(Value::is_object) {
-            return Err(Error::Model(format!(
-                "downloaded model.json from {config_url} has no 'config' object"
+                "downloaded model.json format {:?} does not match registry format {expected_format:?}",
+                manifest.format
             )));
         }
         if let Some(mid) = parsed.get("model_id").and_then(Value::as_str)
@@ -644,7 +633,7 @@ mod tests {
 
     fn manifest_for(weights: &[u8], format: &str) -> Vec<u8> {
         format!(
-            r#"{{"format":"{format}","model_id":"barlo-green","config":{{"d_model":384}},"safetensors":{{"file":"model.safetensors","sha256":"{}","bytes":{}}}}}"#,
+            r#"{{"format":"{format}","arch":"policy","model_id":"barlo-green","config":{{"arch":"policy","d_model":384,"layers":8,"heads":12,"value_bins":0}},"tensors":{{"readout":{{"shape":[384],"dtype":"float32"}}}},"safetensors":{{"file":"model.safetensors","sha256":"{}","bytes":{}}}}}"#,
             sha256_bytes(weights),
             weights.len()
         )

@@ -20,7 +20,7 @@ Work top to bottom; finish and test each task before starting the next.
     `min_client_version`.
   - Unit tests for legacy, new v1, missing fields, unknown arch/runtime/schema/
     feature, stateful rejection, bad tensor specs.
-- [ ] **2. Wire manifest validation into model load + policy loading**
+- [x] **2. Wire manifest validation into model load + policy loading**
   - Use the manifest validator in `Policy::load` and `ModelStore`
     verify/download paths; validate config/arch and all tensors (names,
     shapes, dtypes) against the manifest before loading weights.

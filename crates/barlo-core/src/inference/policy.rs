@@ -16,6 +16,7 @@ use super::actions::{action_names, sel_verbs, verb_targets};
 use super::hand_select::{self, HandMasker, MAX_HAND};
 use super::ids::center_id;
 use super::observe::{PolicyInput, group};
+use crate::compat::ModelManifest;
 use crate::{Error, Result};
 
 const D: usize = 384;
@@ -71,11 +72,6 @@ pub struct ModelConfig {
 
 fn default_arch() -> String {
     "policy".into()
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct ModelJson {
-    config: ModelConfig,
 }
 
 #[derive(Clone, Debug)]
@@ -200,17 +196,33 @@ fn log_softmax_masked(logits: &[f32], allowed: &[bool]) -> Vec<f32> {
 impl Policy {
     /// Load `model.json` + `model.safetensors` from a directory.
     pub fn load(dir: &Path) -> Result<Self> {
-        let model_json = std::fs::read_to_string(dir.join("model.json"))?;
-        let mj: ModelJson = serde_json::from_str(&model_json)?;
+        let model_json = std::fs::read(dir.join("model.json"))?;
+        let manifest = ModelManifest::parse_bytes(&model_json)?;
+        let cfg: ModelConfig = serde_json::from_value(manifest.config.clone())
+            .map_err(|e| Error::Inference(format!("invalid model config in model.json: {e}")))?;
         let bytes = std::fs::read(dir.join("model.safetensors"))?;
-        Self::from_parts(mj.config, &bytes)
+        Self::from_manifest(&manifest, cfg, &bytes)
+    }
+
+    /// Load after validating a parsed manifest contract against the weights.
+    pub fn from_manifest(
+        manifest: &ModelManifest,
+        cfg: ModelConfig,
+        safetensors_bytes: &[u8],
+    ) -> Result<Self> {
+        manifest.validate_safetensors(safetensors_bytes)?;
+        Self::from_parts_inner(cfg, safetensors_bytes)
     }
 
     /// Load from an already parsed config and safetensors bytes.
     pub fn from_parts(cfg: ModelConfig, safetensors_bytes: &[u8]) -> Result<Self> {
+        Self::from_parts_inner(cfg, safetensors_bytes)
+    }
+
+    fn from_parts_inner(cfg: ModelConfig, safetensors_bytes: &[u8]) -> Result<Self> {
         if cfg.arch != "policy" {
             return Err(Error::Inference(format!(
-                "unsupported model arch: {}",
+                "unsupported model arch: {} — update Barlo Client",
                 cfg.arch
             )));
         }
@@ -218,6 +230,12 @@ impl Policy {
             return Err(Error::Inference(format!(
                 "unsupported value_bins={} (only scalar value heads are supported)",
                 cfg.value_bins
+            )));
+        }
+        if cfg.d_model != D || cfg.layers != 8 || cfg.heads != 12 {
+            return Err(Error::Inference(format!(
+                "unsupported policy v1 config (d_model={}, layers={}, heads={}); this client supports d_model={D}, layers=8, heads=12 — update Barlo Client",
+                cfg.d_model, cfg.layers, cfg.heads
             )));
         }
         let device = Device::Cpu;
@@ -1215,4 +1233,56 @@ fn _unused(_: &PolicyInput) {}
 #[allow(dead_code)]
 fn _upstream_constants() -> (usize, usize, i32) {
     (OBS_GROUPS.len(), N_SEL, HCTX_FORCED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_config() -> ModelConfig {
+        ModelConfig {
+            arch: "policy".into(),
+            d_model: 384,
+            layers: 8,
+            heads: 12,
+            deck_emb: true,
+            value_bins: 0,
+            value_range: Some(vec![-2.0, 78.0]),
+        }
+    }
+
+    #[test]
+    fn rejects_non_v1_config_variants_fail_closed() {
+        let mut cfg = base_config();
+        cfg.d_model = 256;
+        let err = Policy::from_parts(cfg, &[])
+            .err()
+            .expect("config must be rejected")
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut cfg = base_config();
+        cfg.layers = 4;
+        let err = Policy::from_parts(cfg, &[])
+            .err()
+            .expect("config must be rejected")
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut cfg = base_config();
+        cfg.heads = 6;
+        let err = Policy::from_parts(cfg, &[])
+            .err()
+            .expect("config must be rejected")
+            .to_string();
+        assert!(err.contains("update Barlo Client"), "{err}");
+
+        let mut cfg = base_config();
+        cfg.value_bins = 3;
+        let err = Policy::from_parts(cfg, &[])
+            .err()
+            .expect("config must be rejected")
+            .to_string();
+        assert!(err.contains("value_bins"), "{err}");
+    }
 }

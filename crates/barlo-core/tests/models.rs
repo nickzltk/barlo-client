@@ -25,7 +25,7 @@ const DATA: &[u8] = b"foo";
 
 fn model_json_for(weights: &[u8]) -> Vec<u8> {
     format!(
-        r#"{{"format":"barlo-safetensors-v1","model_id":"barlo-green","config":{{"d_model":384}},"safetensors":{{"file":"model.safetensors","sha256":"{}","bytes":{}}}}}"#,
+        r#"{{"format":"barlo-safetensors-v1","arch":"policy","model_id":"barlo-green","config":{{"arch":"policy","d_model":384,"layers":8,"heads":12,"value_bins":0}},"tensors":{{"readout":{{"shape":[384],"dtype":"float32"}}}},"safetensors":{{"file":"model.safetensors","sha256":"{}","bytes":{}}}}}"#,
         sha256_bytes(weights),
         weights.len()
     )

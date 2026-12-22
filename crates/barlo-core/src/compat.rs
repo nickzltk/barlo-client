@@ -308,6 +308,44 @@ fn parse_optional_min_client_version(
 }
 
 impl ModelManifest {
+    /// Validate that `model.safetensors` contains exactly the tensors declared
+    /// in the manifest, with matching names, shapes and float32 dtypes.
+    pub fn validate_safetensors(&self, bytes: &[u8]) -> Result<()> {
+        let st = safetensors::SafeTensors::deserialize(bytes)
+            .map_err(|e| Error::Model(format!("invalid model.safetensors: {e}")))?;
+        let actual: BTreeMap<String, (Vec<usize>, safetensors::Dtype)> = st
+            .tensors()
+            .into_iter()
+            .map(|(name, view)| (name, (view.shape().to_vec(), view.dtype())))
+            .collect();
+        for (name, spec) in &self.tensors {
+            let Some((shape, dtype)) = actual.get(name) else {
+                return Err(Error::Model(format!(
+                    "model.safetensors is missing tensor `{name}` declared in model.json"
+                )));
+            };
+            if *dtype != safetensors::Dtype::F32 {
+                return Err(Error::Model(format!(
+                    "model.safetensors tensor `{name}` has dtype {dtype:?}, expected float32"
+                )));
+            }
+            if shape != &spec.shape {
+                return Err(Error::Model(format!(
+                    "model.safetensors tensor `{name}` has shape {shape:?}, manifest declares {:?}",
+                    spec.shape
+                )));
+            }
+        }
+        for name in actual.keys() {
+            if !self.tensors.contains_key(name) {
+                return Err(Error::Model(format!(
+                    "model.safetensors has tensor `{name}` not declared in model.json"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn parse_bytes(bytes: &[u8]) -> Result<Self> {
         let value: Value = serde_json::from_slice(bytes)
             .map_err(|e| invalid(format!("model.json is not valid JSON: {e}")))?;
@@ -576,6 +614,45 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("stateless"), "{err}");
+    }
+
+    fn safetensors_with(tensor: &str, shape: Vec<usize>, dtype: safetensors::Dtype) -> Vec<u8> {
+        let n: usize = shape.iter().product();
+        let elem = dtype.bitsize() / 8;
+        let data = vec![0u8; n * elem];
+        let view = safetensors::tensor::TensorView::new(dtype, shape, &data).unwrap();
+        safetensors::serialize([(tensor.to_string(), view)], None).unwrap()
+    }
+
+    #[test]
+    fn validates_safetensors_tensors_against_manifest() {
+        let manifest = ModelManifest::parse_value(&legacy_manifest()).unwrap();
+        let bytes = safetensors_with("readout", vec![384], safetensors::Dtype::F32);
+        manifest.validate_safetensors(&bytes).unwrap();
+
+        // Wrong shape.
+        let bad_shape = safetensors_with("readout", vec![383], safetensors::Dtype::F32);
+        let err = manifest
+            .validate_safetensors(&bad_shape)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("shape"), "{err}");
+
+        // Missing declared tensor.
+        let other = safetensors_with("other", vec![384], safetensors::Dtype::F32);
+        let err = manifest
+            .validate_safetensors(&other)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("missing tensor") || err.contains("unexpected tensor"),
+            "{err}"
+        );
+
+        // Wrong dtype.
+        let f16 = safetensors_with("readout", vec![384], safetensors::Dtype::F16);
+        let err = manifest.validate_safetensors(&f16).unwrap_err().to_string();
+        assert!(err.contains("float32") || err.contains("dtype"), "{err}");
     }
 
     #[test]
