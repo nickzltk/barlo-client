@@ -62,7 +62,7 @@ Work top to bottom; finish and test each task before starting the next.
     followed a reorder and the board otherwise has not changed.
   - Tests with captured real-game states (shop/pack/blind-select,
     Duo+Mystic Summit order-sensitive board).
-- [ ] **8. T1 display fixes**
+- [x] **8. T1 display fixes**
   - Cerulean Bell: include forced card(s) in `picked`/order label and
     highlighting.
   - Death: label picks as `copy #source → #target`.

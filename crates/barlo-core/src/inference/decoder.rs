@@ -90,8 +90,13 @@ pub struct StateSummary {
     pub vouchers: Vec<Card>,
     pub boosters: Vec<Card>,
     pub pack: Vec<Card>,
+    pub pack_choices: i64,
     pub deck_size: i64,
     pub run_won: bool,
+    /// Display-only hint from the raw game dump (not present in model obs):
+    /// the tarot/planet card The Fool would create.
+    #[serde(default)]
+    pub last_tarot_planet: Option<String>,
     /// Slots in `hand` that are forced into the selection (boss blind).
     pub forced: Vec<usize>,
     /// Slots in the recommendation's pick area (`hand` or `jokers`) highlighted
@@ -99,7 +104,7 @@ pub struct StateSummary {
     pub highlighted: Vec<usize>,
 }
 
-fn pretty_key(key: &str) -> String {
+pub(crate) fn pretty_key(key: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
@@ -356,6 +361,29 @@ fn stake_name(stake: i64) -> &'static str {
     }
 }
 
+/// Add copy-target hints for Blueprint (copies the joker to its right) and
+/// Brainstorm (copies the leftmost joker).
+fn apply_copy_details(jokers: &mut [Card]) {
+    let first = jokers.first().map(|c| c.label.clone());
+    for i in 0..jokers.len() {
+        match jokers[i].center.as_str() {
+            "j_blueprint" => {
+                if let Some(right) = jokers.get(i + 1).map(|c| c.label.clone()) {
+                    jokers[i].detail = Some(format!("copies {right}"));
+                }
+            }
+            "j_brainstorm" => {
+                if let Some(left) = &first
+                    && i > 0
+                {
+                    jokers[i].detail = Some(format!("copies {left}"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Decode the observation into a friendly state summary shown in the UI.
 /// Everything comes from the masked observation, never the raw dump, so hidden
 /// cards stay hidden.
@@ -459,14 +487,20 @@ pub fn decode_state(input: &PolicyInput) -> StateSummary {
         hands_played: round_i(s(44)),
         hand_levels,
         hand: cards(obs, "hand"),
-        jokers: cards(obs, "jokers"),
+        jokers: {
+            let mut jokers = cards(obs, "jokers");
+            apply_copy_details(&mut jokers);
+            jokers
+        },
         consumables: cards(obs, "consumables"),
         shop: cards(obs, "shop"),
         vouchers: cards(obs, "vouchers"),
         boosters: cards(obs, "boosters"),
         pack: cards(obs, "pack"),
+        pack_choices: round_i(s(30)),
         deck_size: round_i(s(28)),
         run_won: s(45) > 0.5,
+        last_tarot_planet: None,
         forced,
         highlighted: Vec::new(),
     }
@@ -586,28 +620,55 @@ pub fn decode_action(
     } else {
         "none"
     };
-    let picked: Vec<String> = if pick_area == "hand" {
-        picks
+    let forced_slots: Vec<usize> = if pick_area == "hand" {
+        state
+            .forced
             .iter()
-            .filter(|&&i| i >= 0)
-            .filter_map(|&i| state.hand.get(i as usize).map(|c| c.label.clone()))
+            .copied()
+            .filter(|&i| i < state.hand.len())
             .collect()
+    } else {
+        Vec::new()
+    };
+    let picked: Vec<String> = if pick_area == "hand" {
+        let mut out: Vec<String> = forced_slots
+            .iter()
+            .map(|&i| state.hand[i].label.clone())
+            .collect();
+        for &i in picks {
+            if i >= 0
+                && !forced_slots.contains(&(i as usize))
+                && let Some(card) = state.hand.get(i as usize)
+            {
+                out.push(card.label.clone());
+            }
+        }
+        out
     } else if pick_area == "jokers" {
         reorder_joker_labels(picks, &state.jokers).0
     } else {
         Vec::new()
     };
     let order: Vec<OrderSlot> = if pick_area == "hand" {
-        picks
+        let mut out: Vec<OrderSlot> = forced_slots
             .iter()
-            .filter(|&&i| i >= 0)
-            .filter_map(|&i| {
-                state.hand.get(i as usize).map(|c| OrderSlot {
-                    from: i as usize + 1,
-                    label: c.label.clone(),
-                })
+            .map(|&i| OrderSlot {
+                from: i + 1,
+                label: state.hand[i].label.clone(),
             })
-            .collect()
+            .collect();
+        for &i in picks {
+            if i >= 0
+                && !forced_slots.contains(&(i as usize))
+                && let Some(card) = state.hand.get(i as usize)
+            {
+                out.push(OrderSlot {
+                    from: i as usize + 1,
+                    label: card.label.clone(),
+                });
+            }
+        }
+        out
     } else if pick_area == "jokers" {
         reorder_joker_labels(picks, &state.jokers).1
     } else {
@@ -669,8 +730,28 @@ pub fn decode_action(
             card_label_at(&state.consumables, trailing_index(&action_name))
         )
     } else if action_name.starts_with("USE_CONS_") {
-        let name = card_label_at(&state.consumables, trailing_index(&action_name));
-        if picked.is_empty() {
+        let cons_idx = trailing_index(&action_name);
+        let name = card_label_at(&state.consumables, cons_idx);
+        let is_death = state
+            .consumables
+            .get(cons_idx)
+            .is_some_and(|c| c.center == "c_death");
+        let death_picks: Vec<(usize, String)> = picks
+            .iter()
+            .filter(|&&i| i >= 0)
+            .filter_map(|&i| {
+                state
+                    .hand
+                    .get(i as usize)
+                    .map(|c| (i as usize + 1, c.label.clone()))
+            })
+            .collect();
+        if is_death && death_picks.len() >= 2 {
+            format!(
+                "Use Death: copy #{} {} → #{} {}",
+                death_picks[0].0, death_picks[0].1, death_picks[1].0, death_picks[1].1
+            )
+        } else if picked.is_empty() {
             format!("Use {name}")
         } else {
             format!("Use {name} on {card_list}")
@@ -689,10 +770,19 @@ pub fn decode_action(
     } else if action_name.starts_with("PICK_") {
         let i = trailing_index(&action_name);
         let name = card_label_at(&state.pack, i);
-        if picked.is_empty() {
-            format!("Pick #{}: {name}", i + 1)
+        let left = if state.pack_choices > 0 {
+            format!(
+                " ({} pick{} left)",
+                state.pack_choices,
+                if state.pack_choices == 1 { "" } else { "s" }
+            )
         } else {
-            format!("Pick #{}: {name} on {card_list}", i + 1)
+            String::new()
+        };
+        if picked.is_empty() {
+            format!("Pick #{}: {name}{left}", i + 1)
+        } else {
+            format!("Pick #{}: {name} on {card_list}{left}", i + 1)
         }
     } else if action_name.starts_with("OPEN_") {
         let i = trailing_index(&action_name);
@@ -762,6 +852,45 @@ mod tests {
         let bonus = decode_card(&row, Some(0)).expect("bonus card");
         assert_eq!(bonus.label, "9♥");
         assert_eq!(bonus.enhancement.as_deref(), Some("Bonus"));
+    }
+
+    #[test]
+    fn copy_details_for_blueprint_and_brainstorm() {
+        let card = |label: &str, center: &str| Card {
+            kind: "card".into(),
+            center: center.into(),
+            label: label.into(),
+            face_down: false,
+            debuff: false,
+            edition: String::new(),
+            seal: String::new(),
+            eternal: false,
+            perishable: 0,
+            rental: false,
+            cost: 0.0,
+            sell: 0.0,
+            rank: None,
+            suit: None,
+            enhancement: None,
+            slot: None,
+            detail: None,
+        };
+        let mut jokers = vec![
+            card("Brainstorm", "j_brainstorm"),
+            card("Blueprint", "j_blueprint"),
+            card("Business Card", "j_business"),
+        ];
+        apply_copy_details(&mut jokers);
+        assert_eq!(jokers[0].detail, None); // Brainstorm copies itself as leftmost? it copies leftmost (itself)
+        assert_eq!(jokers[1].detail.as_deref(), Some("copies Business Card"));
+        let mut jokers = vec![
+            card("Blueprint", "j_blueprint"),
+            card("Business Card", "j_business"),
+            card("Brainstorm", "j_brainstorm"),
+        ];
+        apply_copy_details(&mut jokers);
+        assert_eq!(jokers[0].detail.as_deref(), Some("copies Business Card"));
+        assert_eq!(jokers[2].detail.as_deref(), Some("copies Blueprint"));
     }
 
     #[test]

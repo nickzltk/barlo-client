@@ -430,7 +430,8 @@ fn watcher_loop(inner: Arc<Inner>) {
                         if let Err(e) = validate_input(&input) {
                             set_watch(inner.as_ref(), "error", Some(e.to_string()));
                         } else {
-                            let summary = decode_state(&input);
+                            let mut summary = decode_state(&input);
+                            summary.last_tarot_planet = envelope.last_tarot_planet();
                             let mut hasher = std::collections::hash_map::DefaultHasher::new();
                             for v in &input.obs {
                                 v.to_bits().hash(&mut hasher);

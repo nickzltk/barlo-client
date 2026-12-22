@@ -554,12 +554,20 @@ function actionPickArea(action) {
   return action.picks && action.picks.length ? "hand" : "none";
 }
 
+function actionHighlightIndices(action) {
+  if (!action) return [];
+  if (action.action === "REORDER_JOKERS") {
+    return (action.picks || []).filter((p) => p >= 0);
+  }
+  if (action.order && action.order.length) {
+    return action.order.map((s) => s.from - 1).filter((i) => i >= 0);
+  }
+  return (action.picks || []).filter((p) => p >= 0);
+}
+
 function stateSummaryHtml(summary, rec) {
   const pickArea = actionPickArea(rec && rec.action);
-  const highlighted =
-    pickArea !== "none" && rec && rec.action && rec.action.picks
-      ? new Set(rec.action.picks.filter((p) => p >= 0))
-      : new Set();
+  const highlighted = new Set(pickArea !== "none" ? actionHighlightIndices(rec && rec.action) : []);
   const areaHighlighted = (area) => (area === pickArea ? highlighted : new Set());
   const forced = new Set(summary.forced || []);
   const cleared = summary.blind_chips > 0 ? Math.min(100, Math.round((summary.chips / summary.blind_chips) * 100)) : 0;
@@ -584,6 +592,11 @@ function stateSummaryHtml(summary, rec) {
         <div class="stat"><div class="k">Jokers</div><div class="v">${summary.jokers.length} <span class="muted small">/ ${esc(summary.joker_slots)}</span></div></div>
         <div class="stat"><div class="k">Deck</div><div class="v small">${esc(summary.deck_size)} cards</div></div>
       </div>
+      ${summary.phase && summary.phase.endsWith("_pack") ? `<div class="row" style="margin-top:10px">
+        <span class="badge gold">${esc(summary.pack_choices)} pick${summary.pack_choices === 1 ? "" : "s"} left</span>
+        <span class="badge">You can also skip the rest of the pack</span>
+      </div>` : ""}
+      ${summary.consumables && summary.consumables.some((c) => c.center === "c_fool") ? `<div class="banner info" style="margin-top:10px">The Fool will create: <strong>${esc(summary.last_tarot_planet || "unknown")}</strong></div>` : ""}
       ${cardsArea("Your hand", "hand", summary.hand, summary, areaHighlighted("hand"), forced)}
       ${cardsArea("Jokers", "jokers", summary.jokers, summary, areaHighlighted("jokers"), forced)}
       ${cardsArea("Consumables", "consumables", summary.consumables, summary, areaHighlighted("consumables"), forced)}

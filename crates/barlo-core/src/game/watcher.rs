@@ -54,6 +54,26 @@ pub enum WatchEvent {
     Error(String),
 }
 
+impl StateEnvelope {
+    /// Display-only hint from the raw dump: the tarot/planet card The Fool
+    /// would create (not part of the model observation).
+    pub fn last_tarot_planet(&self) -> Option<String> {
+        let raw = self
+            .state
+            .get("last_tarot_planet")
+            .or_else(|| {
+                self.state
+                    .get("history")
+                    .and_then(|h| h.get("last_tarot_planet"))
+            })
+            .and_then(Value::as_str)?;
+        if raw.is_empty() || raw == "nil" {
+            return None;
+        }
+        Some(crate::inference::decoder::pretty_key(raw))
+    }
+}
+
 pub fn is_supported_version(version: Option<&str>) -> bool {
     match version {
         None => true,

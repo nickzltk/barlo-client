@@ -85,6 +85,20 @@ fn observation_exposes_reorder_may_matter_for_real_t1_states() {
 }
 
 #[test]
+fn t1_display_hints_decode_from_captured_fixtures() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/t1/standard_pack.json");
+    let bytes = std::fs::read(&path).expect("read pack fixture");
+    let (envelope, input) = parse_state_bytes(&bytes).expect("parse pack fixture");
+    assert_eq!(envelope.last_tarot_planet().as_deref(), Some("Judgement"));
+    let state = decode_state(&input);
+    assert_eq!(state.pack_choices, 1);
+    let pick = action_names().iter().position(|n| n == "PICK_0").unwrap();
+    let action = decode_action(pick, &[], &state).unwrap();
+    assert!(action.label.contains("1 pick left"), "{}", action.label);
+}
+
+#[test]
 fn decoder_renders_friendly_state_and_actions() {
     let mut env = BalEnv::try_new(eval_config()).expect("env");
     env.reset("BARLO1");
@@ -219,6 +233,47 @@ fn decoder_renders_friendly_state_and_actions() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("unknown action index"), "{err}");
+
+    // Forced cards (Cerulean Bell) are included in the pick/order list even
+    // though the simulator's picks exclude them.
+    let mut forced_state = state.clone();
+    forced_state.forced = vec![0];
+    forced_state.pack_choices = 1;
+    let play = decode_action(0, &[1], &forced_state).unwrap();
+    assert_eq!(play.picked[0], forced_state.hand[0].label);
+    assert_eq!(play.order[0].from, 1);
+    assert!(play.order.iter().any(|s| s.from == 2));
+    let pack_idx = action_names().iter().position(|n| n == "PICK_0").unwrap();
+    let mut pack_state = state.clone();
+    pack_state.pack = vec![joker("Pack Card")];
+    pack_state.pack_choices = 1;
+    let pack_action = decode_action(pack_idx, &[], &pack_state).unwrap();
+    assert!(
+        pack_action.label.contains("1 pick left"),
+        "{}",
+        pack_action.label
+    );
+
+    // Death: ordered picks are source → target.
+    let mut death_state = state.clone();
+    let mut death = joker("Death");
+    death.center = "c_death".into();
+    death_state.consumables = vec![death];
+    let use_death = action_names()
+        .iter()
+        .position(|n| n == "USE_CONS_0")
+        .unwrap();
+    let death_action = decode_action(use_death, &[1, 0], &death_state).unwrap();
+    assert!(
+        death_action.label.starts_with("Use Death: copy #2 "),
+        "{}",
+        death_action.label
+    );
+    assert!(
+        death_action.label.contains("→ #1 "),
+        "{}",
+        death_action.label
+    );
 
     // Decoding never exposes raw face-down cards from the dump: a synthetic
     // face-down hand row renders as "?".
