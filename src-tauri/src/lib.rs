@@ -17,7 +17,7 @@ use barlo_core::game::{
 };
 use barlo_core::inference::engine::validate_input;
 use barlo_core::inference::{
-    CandleEngine, PolicyInput, Recommendation, StateSummary, decode_state,
+    CandleEngine, PolicyInput, Recommendation, StateSummary, decision_fingerprint, decode_state,
 };
 use barlo_core::logging::FileLogger;
 use barlo_core::models::{
@@ -48,6 +48,7 @@ struct Latest {
     summary: StateSummary,
     stale: bool,
     fingerprint: String,
+    decision_fingerprint: String,
     error: Option<String>,
 }
 
@@ -164,6 +165,7 @@ struct StateView {
     version_warning: Option<String>,
     stale: bool,
     fingerprint: Option<String>,
+    decision_fingerprint: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -344,6 +346,7 @@ fn state_view(inner: &Inner) -> StateView {
                 version_warning,
                 stale: l.stale,
                 fingerprint: Some(l.fingerprint),
+                decision_fingerprint: Some(l.decision_fingerprint),
             }
         }
         None => StateView {
@@ -357,6 +360,7 @@ fn state_view(inner: &Inner) -> StateView {
             version_warning: None,
             stale: false,
             fingerprint: None,
+            decision_fingerprint: None,
         },
     }
 }
@@ -443,6 +447,7 @@ fn watcher_loop(inner: Arc<Inner>) {
                             input.specs.hash(&mut hasher);
                             input.hctx.hash(&mut hasher);
                             let fingerprint = format!("{:016x}", hasher.finish());
+                            let decision_fingerprint = decision_fingerprint(&input);
                             let latest = Latest {
                                 seq: envelope.seq,
                                 ts: envelope.ts,
@@ -452,6 +457,7 @@ fn watcher_loop(inner: Arc<Inner>) {
                                 summary,
                                 stale,
                                 fingerprint,
+                                decision_fingerprint,
                                 error: None,
                             };
                             *inner.latest.lock().expect("latest lock") = Some(latest);

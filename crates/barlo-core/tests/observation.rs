@@ -1,7 +1,7 @@
 use barlo_core::game::parse_state_bytes;
 use barlo_core::inference::{
-    Card, OrderSlot, PolicyInput, action_names, decode_action, decode_state, eval_config,
-    observation_from_game,
+    Card, OrderSlot, PolicyInput, action_names, decision_fingerprint, decode_action, decode_state,
+    eval_config, observation_from_dump, observation_from_game,
 };
 use sim::Game;
 use sim::balatro::BalEnv;
@@ -119,6 +119,55 @@ fn t1_display_hints_decode_from_captured_fixtures() {
             .iter()
             .any(|c| c.face_down && c.kind == "hidden" && c.label == "?"),
         "expected a face-down hidden hand card"
+    );
+}
+
+#[test]
+fn decision_fingerprint_ignores_hand_order() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/t1/face_down_wheel.json");
+    let bytes = std::fs::read(&path).expect("read fixture");
+    let envelope: serde_json::Value = serde_json::from_slice(&bytes).expect("parse dump");
+    let dump = envelope["state"].clone();
+    let original = observation_from_dump(&dump).expect("observe original");
+    let mut reordered = dump.clone();
+    reordered["hand"]
+        .as_array_mut()
+        .expect("hand array")
+        .reverse();
+    let moved = observation_from_dump(&reordered).expect("observe reordered");
+    assert_ne!(original.obs, moved.obs, "hand order should change raw obs");
+    assert_eq!(
+        decision_fingerprint(&original),
+        decision_fingerprint(&moved),
+        "hand order alone must not change the decision fingerprint"
+    );
+
+    // Swap two hand slots directly (including hctx and selection eligible
+    // bits) to cover subsets of eligible cards, not just the all-eligible case.
+    let hand = barlo_core::inference::group("hand").expect("hand group");
+    let mut swapped = original.clone();
+    for r in 0..hand.cols {
+        swapped
+            .obs
+            .swap(hand.offset + r, hand.offset + hand.cols + r);
+    }
+    swapped.hctx.swap(0, 1);
+    for v in 0..(swapped.specs.len() / 3) {
+        if v == 20 {
+            continue;
+        }
+        let mask = swapped.specs[v * 3 + 2] as u32;
+        let b0 = mask & 1;
+        let b1 = (mask >> 1) & 1;
+        if b0 != b1 {
+            swapped.specs[v * 3 + 2] ^= (1 << 0) | (1 << 1);
+        }
+    }
+    assert_eq!(
+        decision_fingerprint(&original),
+        decision_fingerprint(&swapped),
+        "swapping hand slots and their eligible bits must not change the decision fingerprint"
     );
 }
 

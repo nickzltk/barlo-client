@@ -16,7 +16,11 @@ const S = {
   state: null,
   recommendation: null,
   recKey: null,
+  recRawKey: null,
+  recFlash: false,
   askError: null,
+  modelMenuOpen: false,
+  deferRenderForAsk: false,
   tab: "play",
   logs: null,
   downloads: {},
@@ -83,6 +87,34 @@ function stateKey(st) {
   if (st.fingerprint) return st.fingerprint;
   if (st.seq === null || st.seq === undefined) return null;
   return `${st.seq}:${st.ts}`;
+}
+
+// Fingerprint for deciding whether inference is needed. Ignores the order of
+// cards in hand (rearranging them does not change the decision problem). The
+// backend supplies `decision_fingerprint`; the summary fallback keeps tests and
+// older state payloads working.
+function decisionKey(st) {
+  if (!st) return null;
+  if (st.decision_fingerprint) return st.decision_fingerprint;
+  if (!st.summary) return stateKey(st);
+  try {
+    const summary = Object.assign({}, st.summary);
+    const forced = new Set(summary.forced || []);
+    const hand = (summary.hand || []).map((c, i) =>
+      JSON.stringify([
+        c.kind, c.center, c.label, c.face_down ? 1 : 0, c.debuff ? 1 : 0,
+        c.edition, c.seal, c.enhancement, c.detail || "", c.rank || "", c.suit || "",
+        forced.has(i) ? 1 : 0,
+      ])
+    );
+    hand.sort();
+    summary.hand = hand;
+    summary.forced = [];
+    delete summary.highlighted;
+    return JSON.stringify(summary);
+  } catch (_) {
+    return stateKey(st);
+  }
 }
 
 function fmtTime(ts) {
@@ -156,32 +188,34 @@ async function loadDashboard() {
 async function loadState() {
   try {
     const state = await invoke("get_state");
-    const prevKey = S.state ? stateKey(S.state) : null;
-    const newKey = stateKey(state);
+    const prevDecision = S.state ? decisionKey(S.state) : null;
+    const newDecision = decisionKey(state);
     S.state = state;
-    if (newKey !== prevKey) {
+    if (newDecision !== prevDecision) {
       S.recommendation = null;
       S.recKey = null;
+      S.recRawKey = null;
+      S.recFlash = false;
       S.askError = null;
       S.lastAutoKey = null;
-    } else if (S.recommendation && S.recKey && S.recKey !== newKey) {
-      S.recommendation = null;
-      S.recKey = null;
     }
+    let startedAuto = false;
     if (
       S.autoAsk &&
       !S.busy.ask &&
-      newKey &&
-      newKey !== S.lastAutoKey &&
+      newDecision &&
+      newDecision !== S.lastAutoKey &&
       state &&
       state.status === "ready" &&
       !state.stale &&
       state.summary
     ) {
-      S.lastAutoKey = newKey;
+      S.lastAutoKey = newDecision;
+      S.deferRenderForAsk = true;
+      startedAuto = true;
       actions.ask();
     }
-    renderIfChanged();
+    if (!startedAuto && !(S.busy.ask && S.deferRenderForAsk)) renderIfChanged();
   } catch (e) {
     // Ignore polling errors; next poll retries.
   }
@@ -218,7 +252,22 @@ async function withBusy(key, fn) {
 const actions = {
   tab(el) {
     S.tab = el.dataset.tab;
+    S.modelMenuOpen = false;
     renderIfChanged(true);
+  },
+  toggleModelMenu() {
+    S.modelMenuOpen = !S.modelMenuOpen;
+    renderIfChanged(true);
+  },
+  async selectModelOption(el) {
+    const modelId = el.dataset.model;
+    const revision = el.dataset.revision;
+    S.modelMenuOpen = false;
+    await withBusy("select", async () => {
+      await invoke("select_model", { modelId, revision });
+      S.dashboard = await invoke("get_dashboard");
+      showToast("Model selected.", "good");
+    });
   },
   async browseFolder() {
     try {
@@ -378,32 +427,40 @@ const actions = {
   },
   async ask() {
     if (S.busy.ask) return;
-    const askedKey = stateKey(S.state);
+    const askedDecision = decisionKey(S.state);
+    const askedRaw = stateKey(S.state);
     S.busy.ask = true;
     S.askError = null;
-    renderIfChanged();
+    if (!S.deferRenderForAsk) renderIfChanged();
     try {
       const res = await invoke("ask_barlo");
-      if (stateKey(S.state) !== askedKey) {
+      if (decisionKey(S.state) !== askedDecision) {
         // State changed while inference was running; drop the stale result
         // and retry for the new state if auto-advise is on.
         S.recommendation = null;
         S.recKey = null;
+        S.recRawKey = null;
         if (S.autoAsk) S.autoAskRetry = true;
       } else if (res.ok && res.recommendation) {
         S.recommendation = res.recommendation;
-        S.recKey = askedKey;
+        S.recKey = askedDecision;
+        S.recRawKey = askedRaw;
+        S.recFlash = true;
       } else {
         S.recommendation = null;
+        S.recKey = null;
+        S.recRawKey = null;
         S.askError = { kind: res.error_kind || "error", message: res.error || "Something went wrong." };
       }
     } catch (e) {
       S.askError = { kind: "error", message: String(e && e.message ? e.message : e) };
     } finally {
       S.busy.ask = false;
+      S.deferRenderForAsk = false;
       const retry = S.autoAskRetry;
       S.autoAskRetry = false;
-      renderIfChanged();
+      const force = S.recFlash;
+      renderIfChanged(force);
       if (
         retry &&
         S.autoAsk &&
@@ -412,7 +469,7 @@ const actions = {
         !S.state.stale &&
         S.state.summary
       ) {
-        S.lastAutoKey = stateKey(S.state);
+        S.lastAutoKey = decisionKey(S.state);
         actions.ask();
       }
     }
@@ -424,7 +481,7 @@ const actions = {
     } catch (_) {
       // ignore storage failures
     }
-    const key = stateKey(S.state);
+    const key = decisionKey(S.state);
     if (
       S.autoAsk &&
       !S.busy.ask &&
@@ -531,6 +588,7 @@ function playingCardHtml(card, index, opts) {
   if (card.kind === "hidden") classes.push("hidden");
   if (card.kind === "playing" && isRedSuit(card.suit)) classes.push("red");
   if (opts.selected) classes.push("selected");
+  if (opts.tone) classes.push("tone-" + opts.tone);
   if (opts.forced) classes.push("forced");
   if (card.debuff) classes.push("dim");
   const tags = cardSubTags(card);
@@ -546,6 +604,7 @@ function entityCardHtml(card, index, opts) {
   const classes = ["entity-card"];
   if (opts.group) classes.push("group-" + opts.group);
   if (opts.selected) classes.push("selected");
+  if (opts.tone) classes.push("tone-" + opts.tone);
   const meta = [];
   if (card.edition) meta.push(card.edition);
   if (card.seal) meta.push(card.seal + " seal");
@@ -614,37 +673,45 @@ function selectedEntityIndex(action, group) {
   return -1;
 }
 
-function recActions(rec) {
+function recActionEntries(rec) {
   const list = [];
-  if (rec && rec.action) list.push(rec.action);
-  if (rec && rec.alternate_action && rec.alternate_action.action) list.push(rec.alternate_action.action);
+  if (rec && rec.action) list.push({ action: rec.action, tone: "primary" });
+  if (rec && rec.alternate_action && rec.alternate_action.action) {
+    list.push({ action: rec.alternate_action.action, tone: "alt" });
+  }
   return list;
 }
 
-function actionForArea(rec, area) {
-  return recActions(rec).find((a) => actionPickArea(a) === area) || null;
+function actionEntryForArea(rec, area) {
+  return recActionEntries(rec).find((e) => actionPickArea(e.action) === area) || null;
 }
 
-function reorderAction(rec) {
-  return recActions(rec).find((a) => a.action === "REORDER_JOKERS") || null;
+function reorderEntry(rec) {
+  return recActionEntries(rec).find((e) => e.action.action === "REORDER_JOKERS") || null;
 }
 
-function selectedEntityIndexFor(rec, group) {
-  for (const a of recActions(rec)) {
-    const idx = selectedEntityIndex(a, group);
-    if (idx >= 0) return idx;
+function selectedEntityFor(rec, group) {
+  for (const e of recActionEntries(rec)) {
+    const idx = selectedEntityIndex(e.action, group);
+    if (idx >= 0) return { index: idx, tone: e.tone };
   }
-  return -1;
+  return { index: -1, tone: null };
+}
+
+function actionToneFor(rec, names) {
+  const e = recActionEntries(rec).find((entry) => names.includes(entry.action.action));
+  return e ? e.tone : null;
 }
 
 function jokersRowHtml(summary, rec) {
   const jokers = summary.jokers || [];
   if (!jokers.length) return "";
-  const reorder = reorderAction(rec);
+  const reorder = reorderEntry(rec);
+  const reorderAction = reorder && reorder.action;
   let slots = [];
-  if (reorder && reorder.order && reorder.order.length) {
+  if (reorderAction && reorderAction.order && reorderAction.order.length) {
     const seen = new Set();
-    for (const slot of reorder.order) {
+    for (const slot of reorderAction.order) {
       const idx = slot.from - 1;
       if (jokers[idx] && !seen.has(idx)) {
         seen.add(idx);
@@ -657,14 +724,15 @@ function jokersRowHtml(summary, rec) {
   } else {
     slots = jokers.map((card, i) => ({ card, from: i + 1 }));
   }
-  const sellIdx = selectedEntityIndexFor(rec, "jokers");
+  const sell = selectedEntityFor(rec, "jokers");
   const html = slots
     .map((slot, i) => {
-      const moved = !!reorder && slot.from !== i + 1;
+      const moved = !!reorderAction && slot.from !== i + 1;
       return entityCardHtml(slot.card, slot.from - 1, {
         group: "jokers",
-        selected: reorder ? moved : sellIdx === slot.from - 1,
-        orderPos: reorder ? i + 1 : null,
+        selected: reorderAction ? moved : sell.index === slot.from - 1,
+        tone: reorderAction ? reorder.tone : sell.tone,
+        orderPos: reorderAction ? i + 1 : null,
       });
     })
     .join("");
@@ -673,13 +741,19 @@ function jokersRowHtml(summary, rec) {
 
 function entityRowHtml(title, group, list, rec, opts) {
   opts = opts || {};
-  if (!list || !list.length) return "";
-  const selected = selectedEntityIndexFor(rec, group);
+  if (!list || !list.length) {
+    if (opts.emptyText) {
+      return `<div class="table-row ${esc(group)}-row empty-row"><div class="table-row-title">${esc(title)}</div><div class="empty">${esc(opts.emptyText)}</div></div>`;
+    }
+    return "";
+  }
+  const sel = selectedEntityFor(rec, group);
   const cards = list
     .map((card, i) =>
       entityCardHtml(card, i, {
         group,
-        selected: selected === i,
+        selected: sel.index === i,
+        tone: sel.tone,
         showCost: group === "shop" || group === "boosters" || group === "vouchers",
       })
     )
@@ -691,11 +765,23 @@ function handRowHtml(summary, rec) {
   const hand = summary.hand || [];
   if (!hand.length) return "";
   const forced = new Set(summary.forced || []);
-  const handAction = actionForArea(rec, "hand");
+  const handEntry = actionEntryForArea(rec, "hand");
+  const handAction = handEntry && handEntry.action;
+  const tone = handEntry && handEntry.tone;
   let ordered = [];
   if (handAction) {
     if (handAction.order && handAction.order.length) {
-      ordered = handAction.order.map((slot) => ({ idx: slot.from - 1 }));
+      const used = new Set();
+      for (const slot of handAction.order) {
+        let idx = slot.from - 1;
+        if (!(idx >= 0 && idx < hand.length && hand[idx].label === slot.label && !used.has(idx))) {
+          idx = hand.findIndex((card, i) => !used.has(i) && card.label === slot.label);
+        }
+        if (idx >= 0 && idx < hand.length && !used.has(idx)) {
+          used.add(idx);
+          ordered.push({ idx });
+        }
+      }
     } else {
       ordered = actionHighlightIndices(handAction).map((idx) => ({ idx }));
     }
@@ -710,6 +796,7 @@ function handRowHtml(summary, rec) {
     .map((o, pos) =>
       playingCardHtml(hand[o.idx], o.idx, {
         selected: true,
+        tone,
         forced: forced.has(o.idx),
         orderPos: pos + 1,
         from: o.idx + 1,
@@ -747,26 +834,40 @@ function recBoxHtml(rec, dash) {
   }
   const primary = rec.action;
   const alt = rec.alternate_action;
+  const flash = !!S.recFlash;
+  const orderChanged = !!(S.recRawKey && stateKey(S.state) && S.recRawKey !== stateKey(S.state));
   const pct = (v) => {
     const conf = Math.min(100, Math.max(0, Number(v || 0) * 100));
     return conf >= 1 ? conf.toFixed(1) + "%" : conf.toFixed(2) + "%";
   };
+  const primaryHtml = `<div class="rec-card rec-primary">
+    <div class="rec-head">
+      <span class="rec-kicker">Barlo recommends</span>
+      ${flash ? `<span class="rec-new-pill">New</span>` : ""}
+    </div>
+    <div class="rec-main-label">${esc(primary.label)}</div>
+    ${actionOrderHtml(primary)}
+    <div class="rec-meta">
+      <span class="badge">Confidence ${esc(pct(rec.confidence))}</span>
+      <span class="badge">${Number(rec.inference_ms).toFixed(0)} ms</span>
+    </div>
+  </div>`;
   const altHtml = alt
-    ? `<div class="alt-recommendation">
-        <div class="rec-kicker">Best non-reorder option</div>
+    ? `<div class="rec-card rec-alt">
+        <div class="rec-head"><span class="rec-kicker alt-kicker">Best alternative</span></div>
         <div class="alt-label">${esc(alt.action.label)}</div>
         ${actionOrderHtml(alt.action)}
         <div class="rec-meta"><span class="badge">Confidence ${esc(pct(alt.confidence))}</span></div>
       </div>`
     : "";
-  return `<div class="recommendation-box ${alt ? "has-alt" : ""}">
-    <div class="rec-kicker">Barlo recommends</div>
-    <div class="rec-main-label">${esc(primary.label)}</div>
-    ${actionOrderHtml(primary)}
-    ${altHtml}
-    <div class="rec-meta">
-      <span class="badge">Confidence ${esc(pct(rec.confidence))}</span>
-      <span class="badge">${Number(rec.inference_ms).toFixed(0)} ms</span>
+  const hint = orderChanged
+    ? `<span class="rec-order-hint">Hand order changed — kept the last recommendation</span>`
+    : "";
+  return `<div class="recommendation-box ${alt ? "has-alt" : ""} ${flash ? "is-new" : ""}">
+    <div class="rec-cards">${primaryHtml}${altHtml}</div>
+    <div class="rec-footer">
+      ${hint}
+      <button type="button" class="rec-refresh" data-action="ask" title="Refresh recommendation (e.g. after reordering cards in hand)" aria-label="Refresh recommendation" ${S.busy.ask ? "disabled" : ""}>↻</button>
     </div>
     ${askErrorHtml(S.askError)}
   </div>`;
@@ -786,6 +887,34 @@ function playFooterHtml(summary) {
   </div>`;
 }
 
+function shopControlHtml(label, detail, tone) {
+  return `<div class="shop-control ${tone ? "tone-" + tone : ""}">
+    <div class="shop-control-label">${esc(label)}</div>
+    ${detail ? `<div class="shop-control-detail">${esc(detail)}</div>` : ""}
+  </div>`;
+}
+
+function shopBoardHtml(summary, rec) {
+  const rerollTone = actionToneFor(rec, ["REROLL"]);
+  const nextTone = actionToneFor(rec, ["END_SHOP"]);
+  const reroll = summary.reroll_cost !== undefined && summary.reroll_cost !== null ? `$${summary.reroll_cost}` : "";
+  return `<div class="shop-layout">
+    <div class="shop-top">
+      <div class="shop-controls">
+        ${shopControlHtml("Reroll", reroll, rerollTone)}
+        ${shopControlHtml("Next Round", "", nextTone)}
+      </div>
+      <div class="shop-shelf">
+        ${entityRowHtml("Shop", "shop", summary.shop, rec, { emptyText: "Nothing for sale" })}
+      </div>
+    </div>
+    <div class="shop-bottom">
+      <div class="shop-voucher">${entityRowHtml("Voucher", "vouchers", summary.vouchers, rec, { emptyText: "No voucher" })}</div>
+      <div class="shop-packs">${entityRowHtml("Booster packs", "boosters", summary.boosters, rec, { emptyText: "No packs" })}</div>
+    </div>
+  </div>`;
+}
+
 function playTableHtml(summary, rec) {
   const phase = summary.phase || "";
   const isShop = phase === "shop";
@@ -800,11 +929,7 @@ function playTableHtml(summary, rec) {
     ${recBoxHtml(rec, S.dashboard)}
   </div>`;
   if (isShop) {
-    html += `<div class="shop-board">
-      ${entityRowHtml("Shop", "shop", summary.shop, rec)}
-      ${entityRowHtml("Booster packs", "boosters", summary.boosters, rec)}
-      ${entityRowHtml("Vouchers", "vouchers", summary.vouchers, rec)}
-    </div>`;
+    html += shopBoardHtml(summary, rec);
   } else if (isPack) {
     html += entityRowHtml("Pack", "pack", summary.pack, rec);
     html += handRowHtml(summary, rec);
@@ -824,11 +949,11 @@ function playTopbarHtml(dash) {
       ${isMac ? `<button class="secondary launch-btn" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
     </div>
     <div class="play-topbar-right">
-      <button class="primary ask-btn" data-action="ask" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "Ask Barlo"}</button>
+      <button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${S.autoAsk ? "Auto is on — Barlo updates automatically. Click to refresh manually." : "Ask Barlo for a recommendation"}" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "Ask Barlo"}</button>
       <label class="auto-switch" title="Run inference automatically whenever the game state changes">
         <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span class="switch-track"><span class="switch-thumb"></span></span>
-        <span class="switch-label">Auto-advise</span>
+        <span class="switch-label">Auto</span>
       </label>
     </div>
   </div>`;
@@ -880,7 +1005,7 @@ function playView() {
     return html;
   }
 
-  const recCurrent = rec && S.recKey === stateKey(state);
+  const recCurrent = rec && S.recKey === decisionKey(state);
   html += playTableHtml(summary, recCurrent ? rec : null);
   return html;
 }
@@ -1059,42 +1184,51 @@ function modelSelectLabel(m) {
 
 function renderModelSelector(dash) {
   const options = [];
-  for (const m of dash.models) {
+  for (const m of dash.models || []) {
     for (const r of m.installed_revisions || []) {
       options.push({ modelId: m.id, revision: r.revision, sha256: r.sha256 || "", label: modelSelectLabel(m), display: m.display_name || m.id });
     }
   }
   if (!options.length) {
-    return `<div class="model-picker"><span class="model-picker-icon">♠</span><span class="model-picker-label">Model</span><span class="badge warn">No model installed</span><button class="secondary" data-action="goModels">Get a model</button></div>`;
+    return `<div class="model-picker-wrap"><div class="model-picker model-picker-empty"><span class="model-picker-icon">♠</span><span class="model-picker-label">Model</span><span class="badge warn">No model installed</span><button class="secondary" data-action="goModels">Get a model</button></div></div>`;
   }
   const currentId = dash.selected_model;
   const currentRev = dash.selected_revision;
   const labelCounts = {};
   for (const o of options) labelCounts[o.label] = (labelCounts[o.label] || 0) + 1;
-  return `<div class="model-picker">
-    <span class="model-picker-icon">♠</span>
-    <span class="model-picker-label">Model</span>
-    <select id="model-select" onchange="barlo.selectFromSelect(this)">
-      ${options
-        .map((o) => {
-          const selected = o.modelId === currentId && o.revision === currentRev;
-          const rev = labelCounts[o.label] > 1 ? ` (${esc(shortRev(o.revision))})` : "";
-          const title = `${o.display} · revision ${o.revision}${o.sha256 ? ` · sha256 ${o.sha256}` : ""}`;
-          return `<option value="${esc(o.modelId)}||${esc(o.revision)}" title="${esc(title)}" ${selected ? "selected" : ""}>${esc(o.label)}${rev}</option>`;
-        })
-        .join("")}
-    </select>
+  const labelOf = (o) => `${o.label}${labelCounts[o.label] > 1 ? ` (${shortRev(o.revision)})` : ""}`;
+  const current = options.find((o) => o.modelId === currentId && o.revision === currentRev) || options[0];
+  const open = !!S.modelMenuOpen;
+  const menu = open
+    ? `<div class="model-menu" role="menu">
+        ${options
+          .map((o) => {
+            const selected = o.modelId === currentId && o.revision === currentRev;
+            const title = `${o.display} · revision ${o.revision}${o.sha256 ? ` · sha256 ${o.sha256}` : ""}`;
+            const meta = [o.display !== o.label ? o.display : "", shortRev(o.revision) ? `rev ${shortRev(o.revision)}` : ""].filter(Boolean).join(" · ");
+            return `<button type="button" class="model-option ${selected ? "selected" : ""}" role="menuitem" data-action="selectModelOption" data-model="${esc(o.modelId)}" data-revision="${esc(o.revision)}" title="${esc(title)}">
+              <span class="model-option-check">${selected ? "✓" : ""}</span>
+              <span class="model-option-copy">
+                <span class="model-option-name">${esc(labelOf(o))}</span>
+                ${meta ? `<span class="model-option-meta">${esc(meta)}</span>` : ""}
+              </span>
+            </button>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+  return `<div class="model-picker-wrap">
+    <button type="button" class="model-picker" data-action="toggleModelMenu" aria-expanded="${open}" title="Choose model">
+      <span class="model-picker-icon">♠</span>
+      <span class="model-picker-copy">
+        <span class="model-picker-label">Model</span>
+        <span class="model-picker-value">${esc(labelOf(current))}</span>
+      </span>
+      <span class="model-picker-chevron">▾</span>
+    </button>
+    ${menu}
   </div>`;
 }
-
-actions.selectFromSelect = async function (el) {
-  const [modelId, revision] = String(el.value).split("||");
-  await withBusy("select", async () => {
-    await invoke("select_model", { modelId, revision });
-    S.dashboard = await invoke("get_dashboard");
-    showToast("Model selected.", "good");
-  });
-};
 
 const MODEL_INFO = {
   // Published Gold-stake win rates from nickzltk/barlo metrics (2026-12-22).
@@ -1367,6 +1501,7 @@ function stateRenderSig(st) {
   if (!st) return null;
   return {
     key: stateKey(st),
+    decision_key: decisionKey(st),
     status: st.status,
     stale: st.stale,
     error: st.error || null,
@@ -1377,20 +1512,36 @@ function stateRenderSig(st) {
   };
 }
 
+function updatePlayTransientUi() {
+  const btn = document.querySelector(".ask-btn");
+  if (btn) {
+    btn.disabled = !!S.busy.ask;
+    btn.textContent = S.busy.ask ? "Thinking…" : "Ask Barlo";
+  }
+  const refresh = document.querySelector(".rec-refresh");
+  if (refresh) refresh.disabled = !!S.busy.ask;
+  const idle = document.querySelector(".recommendation-box.idle .rec-idle-label");
+  if (idle && !S.recommendation) {
+    idle.textContent = S.busy.ask ? "Thinking…" : "Press Ask Barlo to see what the model would do.";
+  }
+}
+
 function renderIfChanged(force) {
   renderSidebar();
   renderUpdates();
   const downloadsSig = JSON.stringify(S.downloads);
+  const busyForView = S.tab === "play" ? null : S.busy;
   const sig = JSON.stringify([
     S.tab,
     S.dashboard,
     stateRenderSig(S.state),
     S.recommendation,
     S.recKey,
+    S.recRawKey,
     S.askError,
     S.logs,
     downloadsSig,
-    S.busy,
+    busyForView,
     S.installReport,
     S.installError,
     S.modConfig,
@@ -1398,8 +1549,12 @@ function renderIfChanged(force) {
     S.showPerDeck,
     S.modelInfo,
     S.sidebarCollapsed,
+    S.modelMenuOpen,
   ]);
-  if (!force && sig === S.lastSig) return;
+  if (!force && sig === S.lastSig) {
+    if (S.tab === "play") updatePlayTransientUi();
+    return;
+  }
   S.lastSig = sig;
   let html = "";
   if (S.tab === "play") html = playView();
@@ -1409,9 +1564,14 @@ function renderIfChanged(force) {
   const view = document.getElementById("view");
   view.innerHTML = html;
   bindInputs();
+  if (S.recFlash) S.recFlash = false;
 }
 
 function handleClick(event) {
+  if (S.modelMenuOpen && !event.target.closest(".model-picker-wrap")) {
+    S.modelMenuOpen = false;
+    renderIfChanged(true);
+  }
   const el = event.target.closest("[data-action]");
   if (!el) return;
   const action = el.dataset.action;
