@@ -252,7 +252,9 @@ same pinned commit. Port, in order:
    `model.safetensors` + `model.json` (architecture config + tensor names,
    one-to-one with the torch state_dict). The client loads safetensors with
    `candle`'s loaders. **Do not parse `model.pt`** in the client (torch
-   pickle is not a user-facing format).
+   pickle is not a user-facing format). Follow §6.1 for compatibility/schema
+   gating; do not hardcode architecture dimensions or accept unknown
+   formats/schemas.
 6. Golden tests (mandatory gate, see §7 CI):
    - barlo repo generates a corpus: random games across decks/stakes →
      for every decision store (obs, mask, specs, hctx, torch greedy action,
@@ -450,6 +452,66 @@ changes (restoring backups; never deleting pre-existing external Lovely per
 - If Balatro 1.1 changed state layout, upstream AnteZero is the lead project
   to track; pin a new upstream commit only after its tests pass and after
   re-running the golden corpus. Never hot-patch format logic.
+
+---
+
+## 6.1 Model/client compatibility protocol (non-negotiable; added 2026-12-22)
+
+Canonical cross-repo text: `barlo/CONTRACTS.md` §Model/client compatibility
+protocol. This section is binding for every change in this repo.
+
+**Red line:** a shipped client must never load or run a model whose format,
+architecture/runtime, observation schema, action space, environment/legality
+semantics or required features it does not fully understand. A faulty
+recommendation is worse than an explicit "update Barlo" message.
+
+- **Old client + new model:** must fail closed before download/load. Clients
+  already shipped only enforce the registry `format` check
+  (`barlo-safetensors-v1`) and `min_client_version` (plus manifest/hash
+  checks); new manifest fields are ignored by them. Therefore any incompatible
+  model MUST bump `format` and/or raise `min_client_version` above all old
+  clients. Never rely only on a new manifest field. The UI/registry flow must
+  not auto-select or replace a working cached model with an incompatible
+  revision; keep the compatible revision usable and prompt update.
+- **New client + old model:** either keep explicit versioned
+  observation/action/env encoders + decoders + simulator behavior for old
+  schemas (parity-tested) or explicitly refuse the old model. Never run an old
+  model through new semantics.
+- **Raw data vs model input:** the game dump can grow extra fields freely; the
+  client's model-specific observation encoder must build exactly the declared
+  observation schema/layout. Never pad, truncate, drop or guess features.
+  Unknown action index/mask length mismatch = hard error; never map to another
+  action.
+- **Manifest/validation:** load only after validating full `model.json`
+  contract (`format`, `arch` id/version, `runtime`, `obs_schema`,
+  `action_schema`, `env_schema`/sim commit, required/optional features, state
+  contract if stateful) **and** tensor names/shapes/dtypes vs config, then at
+  inference verify observation length/layout, action count/names/mask length
+  and decoder agreement. Currently `policy.rs` accepts only `arch == "policy"`,
+  `value_bins == 0`, hardcodes `D = 384` and validates only four tensor
+  shapes; fixed obs 8,282/44 and 152 actions/32 verbs — those must become
+  config-/schema-driven before supporting new variants.
+- **When to bump what:** observation layout/features (e.g. `last_tarot_planet`,
+  `deck_stats` 8,282→8,488, stone masking) = obs schema/C1; action ids/protocol
+  (e.g. hypothetical missing `SKIP_PACK`) = action schema/C2 (ids append-only,
+  never renumber); legality/phase/simulator changes (e.g. using
+  tarot/planets at cash-out before shop, skip mechanics) = env/sim contract
+  C5/C1/C2 — even if an existing action id just becomes legal in a new phase;
+  architecture/runtime/stateful models (e.g. Amber Acorn memory) = arch
+  contract C3 + manifest input/output/state contract.
+- **Smaller same-family models:** `policy` config variants (smaller
+  `d_model`/`layers`/`heads`) are supported only after client code derives all
+  dims from config, validates all tensor shapes, and passes torch-vs-candle
+  golden parity on a tiny model. Otherwise treat as an architecture change.
+- **Release order:** bump `barlo/CONTRACTS.md` + version stamps → implement
+  sim/obs/action changes in a new internal worktree/wheel and train/export →
+  **land client support first** with rejection/backward tests → only then may
+  the public repo publish models requiring it. Do not edit the vendored sim
+  contract ad hoc (keep `BalEnv::from_game` minimal).
+- **Testing:** CI must include rejection tests (old client refuses new model /
+  unsupported schema/feature), schema validation tests, and golden parity per
+  architecture + observation schema; eval/play results must record schema and
+  simulator commit so different schemas are never compared as if equivalent.
 
 ---
 

@@ -15,6 +15,33 @@ steps (see `PLAN.md` §5.6).
 See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and
 [`PLAN.md`](PLAN.md) for the full architecture and roadmap.
 
+## Model/client compatibility protocol (must-read before model/schema changes)
+
+The client must **never run a model it does not fully understand**. A clear
+"update required / unsupported model" message is always preferred over a
+mismatched recommendation.
+
+- **Old client + new model:** must be rejected before download/load. Shipped
+  clients only enforce `format` and `min_client_version`; any incompatible
+  model must bump one of those gates (new `model.json` fields are invisible to
+  old clients). Keep cached compatible revisions usable and prompt an update.
+- **New client + old model:** support old observation/action/environment
+  schemas through explicit versioned encoders/decoders/simulator paths with
+  parity tests, or refuse the old model explicitly — never reinterpret it under
+  new semantics.
+- **Never pad/truncate/drop inputs or guess actions.** Validate the manifest,
+  tensor shapes/dtypes, observation length, action mask/count/names and decoder
+  before inference; unknown action/changed legality = hard error.
+- **Contract changes** — new observation fields (e.g. `last_tarot_planet`),
+  new actions, changed legality/phase rules (e.g. cash-out tarot/planets),
+  stateful models or new architectures — require a `barlo/CONTRACTS.md` version
+  bump and client support released **before** any model depending on them is
+  published. Smaller same-family models (`d_model`/`layers`/`heads`) are config
+  variants only once the client is fully config-driven and shape-validated.
+- Full client rules: [`PLAN.md`](PLAN.md) §6.1 and [`AGENTS.md`](AGENTS.md);
+  canonical cross-repo protocol:
+  [`barlo/CONTRACTS.md`](https://github.com/nickzltk/barlo/blob/main/CONTRACTS.md).
+
 ## What works today
 
 - `vendor/antezero-sim`: upstream AnteZero simulator (pinned commit
