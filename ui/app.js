@@ -522,8 +522,8 @@ function recommendationHtml(rec, dashboard) {
     <div class="card recommendation">
       <div class="row spread">
         <h3 style="margin:0;color:#f1e2b4">What Barlo would do</h3>
-        <span class="badge gold">${esc(configValue(type))}</span>
       </div>
+       <div class="rec-label">${esc(rec.action.label)}</div>
       <div class="rec-meta">
         <span class="badge">Confidence ${esc(confLabel)}</span>
 
@@ -908,9 +908,6 @@ function setupView() {
       <span class="badge ${health && health.hash_match ? "good" : "warn"}">Hash ${health && health.hash_match ? "match" : "not verified"}</span>
       ${health && health.mod_hash ? `<span class="badge mono" title="${esc(health.mod_hash)}">${esc(health.mod_hash.slice(0, 12))}…</span>` : ""}
     </div>
-    <div class="sub small" style="margin-top:10px">${health && health.lovely_external
-      ? `Using your existing Lovely install${health.steamodded_present ? " (Steamodded detected)" : ""}. Barlo will leave it untouched.`
-      : `Lovely v${esc((S.info && S.info.lovely_version) || "0.10.0")} will be installed only if it is not already present.`}</div>
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
     ${S.installReport ? `<div class="banner info">Installed v${esc(S.installReport.mod_version)} ${S.installReport.lovely_reused ? "and kept your existing Lovely install" : `with Lovely v${esc(S.installReport.lovely_version)}`}.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
