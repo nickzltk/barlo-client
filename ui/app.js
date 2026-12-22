@@ -646,12 +646,18 @@ function renderSidebar() {
     ["setup", "🔧", "Setup"],
     ["settings", "⚙", "Settings"],
   ];
-  nav.innerHTML = tabs
+  const navHtml = tabs
     .map(
       ([id, ico, label]) =>
         `<button data-action="tab" data-tab="${id}" class="${S.tab === id ? "active" : ""}"><span class="ico">${ico}</span>${label}</button>`
     )
     .join("");
+  // Only touch the nav DOM when its HTML changes; replacing the buttons on
+  // every poll can swallow the first click.
+  if (nav.dataset.html !== navHtml) {
+    nav.innerHTML = navHtml;
+    nav.dataset.html = navHtml;
+  }
 
   const dash = S.dashboard;
   const chipModel = document.getElementById("chip-model");
@@ -686,13 +692,11 @@ function renderSidebar() {
 function renderUpdates() {
   const root = document.getElementById("update-root");
   const updates = (S.dashboard && S.dashboard.pending_updates) || [];
-  if (!updates.length) {
-    root.innerHTML = "";
-    return;
-  }
-  root.innerHTML = updates
-    .map(
-      (u) => `
+  const html = !updates.length
+    ? ""
+    : updates
+        .map(
+          (u) => `
       <div class="update-banner">
         <div>
           <div class="title">New model available: ${esc(u.display_name)}</div>
@@ -703,8 +707,12 @@ function renderUpdates() {
           <button class="ghost" data-action="dismissUpdate" data-model="${esc(u.model_id)}">Later</button>
         </div>
       </div>`
-    )
-    .join("");
+        )
+        .join("");
+  if (root.dataset.html !== html) {
+    root.innerHTML = html;
+    root.dataset.html = html;
+  }
 }
 
 function onboardingHtml() {
@@ -1042,6 +1050,20 @@ function settingsView() {
   return html;
 }
 
+function stateRenderSig(st) {
+  if (!st) return null;
+  return {
+    key: stateKey(st),
+    status: st.status,
+    stale: st.stale,
+    error: st.error || null,
+    version_warning: st.version_warning || null,
+    profile: st.profile || null,
+    game_version: st.game_version || null,
+    summary: st.summary || null,
+  };
+}
+
 function renderIfChanged(force) {
   renderSidebar();
   renderUpdates();
@@ -1049,7 +1071,7 @@ function renderIfChanged(force) {
   const sig = JSON.stringify([
     S.tab,
     S.dashboard,
-    S.state,
+    stateRenderSig(S.state),
     S.recommendation,
     S.recKey,
     S.askError,
