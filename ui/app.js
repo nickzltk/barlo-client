@@ -575,6 +575,21 @@ function stateSummaryHtml(summary, rec) {
   return html;
 }
 
+function actionOrderHtml(action) {
+  if (!action || !action.order || !action.order.length) return "";
+  const isJokers = action.action === "REORDER_JOKERS";
+  if (!isJokers && action.order.length < 2) return "";
+  const title = isJokers ? "Target joker order (slot 1 = leftmost)" : "Card order";
+  const slots = action.order
+    .map((slot, i) => {
+      const moved = slot.from !== i + 1;
+      const from = isJokers && moved ? `<span class="slot-from">from #${esc(slot.from)}</span>` : !isJokers ? `<span class="slot-from">hand #${esc(slot.from)}</span>` : "";
+      return `<div class="order-slot ${moved ? "moved" : ""}"><span class="slot-num">${i + 1}</span><span class="slot-label">${esc(slot.label)}</span>${from}</div>`;
+    })
+    .join("");
+  return `<div class="area-title" style="margin-top:2px">${esc(title)}</div><div class="order-row">${slots}</div>`;
+}
+
 function recommendationHtml(rec, dashboard) {
   const model = dashboard.models.find((m) => m.id === rec.model_id);
   const modelName = rec.model_display_name || rec.model_id;
@@ -589,6 +604,7 @@ function recommendationHtml(rec, dashboard) {
         <h3 style="margin:0;color:#f1e2b4">What Barlo would do</h3>
       </div>
        <div class="rec-label">${esc(rec.action.label)}</div>
+      ${actionOrderHtml(rec.action)}
       <div class="rec-meta">
         <span class="badge">Confidence ${esc(confLabel)}</span>
 

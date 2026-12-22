@@ -1,5 +1,5 @@
 use barlo_core::inference::{
-    Card, PolicyInput, action_names, decode_action, decode_state, eval_config,
+    Card, OrderSlot, PolicyInput, action_names, decode_action, decode_state, eval_config,
     observation_from_game,
 };
 use sim::Game;
@@ -119,6 +119,7 @@ fn decoder_renders_friendly_state_and_actions() {
         detail: None,
     };
     joker_state.jokers = vec![joker("Blueprint"), joker("Brainstorm"), joker("Popcorn")];
+    let joker_state_with_three = joker_state.clone();
     let reorder_idx = action_names()
         .iter()
         .position(|n| n == "REORDER_JOKERS")
@@ -130,9 +131,23 @@ fn decoder_renders_friendly_state_and_actions() {
         reorder.picked,
         vec!["#2 Brainstorm", "#1 Blueprint", "#3 Popcorn"]
     );
+    assert_eq!(reorder.label, "Reorder jokers");
     assert_eq!(
-        reorder.label,
-        "Reorder jokers to: #2 Brainstorm → #1 Blueprint → #3 Popcorn"
+        reorder.order,
+        vec![
+            OrderSlot {
+                from: 2,
+                label: "Brainstorm".into()
+            },
+            OrderSlot {
+                from: 1,
+                label: "Blueprint".into()
+            },
+            OrderSlot {
+                from: 3,
+                label: "Popcorn".into()
+            },
+        ]
     );
 
     // With more than five jokers only five move to the front; the rest keep
@@ -147,11 +162,29 @@ fn decoder_renders_friendly_state_and_actions() {
         joker("G"),
     ];
     let reorder = decode_action(reorder_idx, &[6, 4, 2, 1, 0], &joker_state);
-    assert_eq!(
-        reorder.label,
-        "Reorder jokers to: #7 G → #5 E → #3 C → #2 B → #1 A → #4 D → #6 F"
-    );
+    assert_eq!(reorder.label, "Reorder jokers");
     assert_eq!(reorder.picked, vec!["#7 G", "#5 E", "#3 C", "#2 B", "#1 A"]);
+    let order: Vec<(usize, &str)> = reorder
+        .order
+        .iter()
+        .map(|s| (s.from, s.label.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            (7, "G"),
+            (5, "E"),
+            (3, "C"),
+            (2, "B"),
+            (1, "A"),
+            (4, "D"),
+            (6, "F")
+        ]
+    );
+
+    // Already in the same order: say so instead of pretending to reorder.
+    let same = decode_action(reorder_idx, &[0, 1, 2], &joker_state_with_three);
+    assert_eq!(same.label, "Joker order is already set");
 
     // Decoding never exposes raw face-down cards from the dump: a synthetic
     // face-down hand row renders as "?".

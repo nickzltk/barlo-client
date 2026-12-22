@@ -99,6 +99,12 @@ input:focus, select:focus { border-color: rgba(79, 208, 138, 0.6); }
 .recommendation { border: 1px solid rgba(236, 208, 128, 0.35); background: linear-gradient(180deg, rgba(52, 48, 27, 0.55), rgba(20, 42, 34, 0.95)); }
 .rec-label { font-size: 24px; font-weight: 850; line-height: 1.25; margin: 6px 0 12px; color: #fff6d8; }
 .rec-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.order-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.order-slot { display: flex; flex-direction: column; align-items: center; min-width: 82px; padding: 7px 9px; border-radius: 10px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.22); }
+.order-slot.moved { border-color: var(--accent); }
+.order-slot .slot-num { font-size: 10px; color: var(--muted); font-weight: 700; }
+.order-slot .slot-label { font-size: 12px; font-weight: 800; text-align: center; }
+.order-slot .slot-from { font-size: 9px; color: var(--muted); margin-top: 2px; }
 .meter { height: 8px; border-radius: 99px; background: rgba(0, 0, 0, 0.35); overflow: hidden; margin-top: 5px; }
 .meter > div { height: 100%; background: linear-gradient(90deg, #3bb777, #ecd080); }
 .disclaimer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; line-height: 1.5; }

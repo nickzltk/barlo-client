@@ -9,7 +9,7 @@ pub mod observe;
 pub mod policy;
 
 pub use actions::{action_names, hand_names, sel_verbs};
-pub use decoder::{Card, FriendlyAction, StateSummary, decode_action, decode_state};
+pub use decoder::{Card, FriendlyAction, OrderSlot, StateSummary, decode_action, decode_state};
 pub use engine::{CandleEngine, InferenceEngine, Recommendation};
 pub use observe::{
     PolicyInput, eval_config, group, groups, is_forced, observation_from_dump,
