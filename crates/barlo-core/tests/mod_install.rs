@@ -72,11 +72,19 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
 
     // Uninstall removes exactly its files.
     write_mod_config(&save_dir, false, 400).unwrap();
+    std::fs::write(save_dir.join("barlo_state.json"), b"{}").unwrap();
+    std::fs::write(save_dir.join("barlo_state.lock"), b"1").unwrap();
+    std::fs::create_dir_all(paths.mods_dir.join("lovely/log")).unwrap();
+    std::fs::write(paths.mods_dir.join("lovely/log/lovely.log"), b"log").unwrap();
     let changed = uninstall_mod(&paths, &app_data).unwrap();
     assert!(!changed.is_empty());
     assert!(!game_dir.join("winmm.dll").exists());
     assert!(!mod_dir.exists());
     assert!(!save_dir.join("barlo_config.json").exists());
+    assert!(!save_dir.join("barlo_state.json").exists());
+    assert!(!save_dir.join("barlo_state.lock").exists());
+    assert!(!paths.mods_dir.join("lovely").exists());
+    assert!(!paths.mods_dir.exists());
     assert!(!app_data.join("barlo_mod_manifest.json").exists());
     assert!(!mod_health(&paths, &app_data).installed);
 }
@@ -118,12 +126,15 @@ fn reuses_existing_lovely_with_steamodded_and_leaves_it_on_uninstall() {
     assert!(health.issues.is_empty());
 
     // Uninstall removes the mod but never touches Lovely or Steamodded.
+    std::fs::create_dir_all(paths.mods_dir.join("lovely")).unwrap();
+    std::fs::write(paths.mods_dir.join("lovely/existing.log"), b"keep").unwrap();
     uninstall_mod(&paths, &app_data).unwrap();
     assert_eq!(
         std::fs::read(game_dir.join("winmm.dll")).unwrap(),
         b"OLD LOVELY v1"
     );
     assert!(paths.mods_dir.join("Steamodded").is_dir());
+    assert!(paths.mods_dir.join("lovely/existing.log").is_file());
     assert!(!paths.mods_dir.join("barlo-client").exists());
     assert!(!app_data.join("barlo_mod_manifest.json").exists());
 }

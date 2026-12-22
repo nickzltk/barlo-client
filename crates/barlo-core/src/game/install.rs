@@ -602,6 +602,37 @@ pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathB
             changed.push(cfg);
         }
     }
+    // Remove the state snapshot and lock written by the companion mod.
+    for name in ["barlo_state.json", "barlo_state.lock"] {
+        let state_file = paths.save_dir.join(name);
+        if state_file.is_file() {
+            let _ = std::fs::remove_file(&state_file);
+            changed.push(state_file);
+        }
+    }
+    // Lovely writes runtime logs/dumps under Mods/lovely while it loads our
+    // mod. Remove that directory only when Barlo installed Lovely itself (never
+    // when an existing external Lovely was reused).
+    let lovely_external = manifest
+        .lovely_files
+        .iter()
+        .any(|f| f.source == LovelyFileSource::Existing);
+    if !lovely_external {
+        let lovely_runtime = paths.mods_dir.join("lovely");
+        if lovely_runtime.is_dir() {
+            let _ = std::fs::remove_dir_all(&lovely_runtime);
+            changed.push(lovely_runtime);
+        }
+    }
+    // Remove the Mods directory if Barlo created it and nothing else is left.
+    if paths.mods_dir.is_dir()
+        && std::fs::read_dir(&paths.mods_dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false)
+    {
+        let _ = std::fs::remove_dir(&paths.mods_dir);
+        changed.push(paths.mods_dir.clone());
+    }
     let _ = std::fs::remove_file(manifest_path(app_data_dir));
     Ok(changed)
 }

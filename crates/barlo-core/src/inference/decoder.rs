@@ -46,6 +46,10 @@ pub struct Card {
     pub enhancement: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<usize>,
+    /// Human-readable dynamic value/counter (e.g. Popcorn's current Mult,
+    /// Invisible Joker's rounds remaining), when encoded in the observation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -148,6 +152,101 @@ fn round_i(x: f64) -> i64 {
     x.round() as i64
 }
 
+fn fmt_stat(v: f64) -> String {
+    if (v - v.round()).abs() < 0.005 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+/// Dynamic joker values encoded in observation columns `f[14]` (`ability.mult`),
+/// `f[15]` (`ability.x_mult`), `f[17]/f[18]` (card extras) and `f[22]/f[23]`
+/// (`joker_live`). Mirrors `vendor/antezero-sim/src/balatro/ids.rs`.
+fn joker_detail(
+    center: &str,
+    mult: f64,
+    x_mult: f64,
+    extra0: f64,
+    live0: f64,
+    live1: f64,
+) -> Option<String> {
+    let specific = match center {
+        "j_popcorn" => {
+            if mult.abs() > 0.005 {
+                if extra0.abs() > 0.005 {
+                    Some(format!(
+                        "+{} Mult (-{}/round)",
+                        fmt_stat(mult),
+                        fmt_stat(extra0)
+                    ))
+                } else {
+                    Some(format!("+{} Mult", fmt_stat(mult)))
+                }
+            } else {
+                None
+            }
+        }
+        "j_invisible" => {
+            if live0 >= 2.0 {
+                Some("ready to sell".to_string())
+            } else {
+                Some(format!("{} round(s) left", fmt_stat(live1.max(0.0))))
+            }
+        }
+        "j_castle" | "j_ice_cream" | "j_runner" | "j_square" | "j_wee" => {
+            Some(format!("+{} Chips", fmt_stat(live0)))
+        }
+        "j_rocket" => Some(format!("+${}/round", fmt_stat(live0))),
+        "j_selzer" => Some(format!("{} card(s) left", fmt_stat(live1))),
+        "j_drivers_license" => Some(format!("{}/16 cards", fmt_stat(live0))),
+        "j_loyalty_card" => Some(format!("{} round(s) left", fmt_stat(live1))),
+        "j_fortune_teller" => Some(format!("+{} Mult", fmt_stat(live0))),
+        "j_satellite" => Some(format!("+${}/round", fmt_stat(live0))),
+        "j_throwback" => Some(format!("×{} Mult", fmt_stat(live0))),
+        "j_abstract" => Some(format!("+{} Mult", fmt_stat(live0))),
+        "j_blue_joker" => Some(format!("+{} Chips", fmt_stat(live0))),
+        "j_erosion" => Some(format!("+{} Mult", fmt_stat(live0))),
+        "j_banner" | "j_bull" => Some(format!("+{} Chips", fmt_stat(live0))),
+        "j_bootstraps" => Some(format!("+{} Mult", fmt_stat(live0))),
+        "j_swashbuckler" | "j_green_joker" | "j_ride_the_bus" | "j_trousers" | "j_red_card"
+        | "j_flash" | "j_ceremonial" => Some(format!("+{} Mult", fmt_stat(live0))),
+        "j_steel_joker" => Some(format!("×{} Mult", fmt_stat(live0))),
+        "j_stencil" | "j_hologram" | "j_vampire" | "j_obelisk" | "j_lucky_cat"
+        | "j_constellation" | "j_madness" | "j_campfire" | "j_glass" | "j_hit_the_road"
+        | "j_ramen" => Some(format!("×{} Mult", fmt_stat(live0))),
+        "j_stone" => Some(format!("+{} Chips", fmt_stat(live0))),
+        "j_cloud9" => Some(format!("+${}/round", fmt_stat(live0))),
+        "j_delayed_grat" | "j_mystic_summit" => Some(format!("+${}", fmt_stat(live0))),
+        "j_turtle_bean" => {
+            if live0.abs() > 0.005 {
+                Some(format!("-{} hand size", fmt_stat(live0)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if specific.is_some() {
+        return specific;
+    }
+    let mut parts = Vec::new();
+    if mult.abs() > 0.005 {
+        parts.push(format!("+{} Mult", fmt_stat(mult)));
+    }
+    if (x_mult - 1.0).abs() > 0.005 {
+        parts.push(format!("×{} Mult", fmt_stat(x_mult)));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 fn decode_card(row: &[f32], slot: Option<usize>) -> Option<Card> {
     if f(row, 0) <= 0.5 {
         return None;
@@ -173,6 +272,7 @@ fn decode_card(row: &[f32], slot: Option<usize>) -> Option<Card> {
         suit: None,
         enhancement: None,
         slot,
+        detail: None,
     };
     if face_down {
         card.kind = "hidden".into();
@@ -195,10 +295,20 @@ fn decode_card(row: &[f32], slot: Option<usize>) -> Option<Card> {
     } else {
         card.kind = "card".into();
         if card.label.is_empty() && !center.is_empty() {
-            card.label = center;
+            card.label = center.clone();
         }
         if card.label.is_empty() {
             card.label = "card".into();
+        }
+        if center.starts_with("j_") {
+            card.detail = joker_detail(
+                &center,
+                f(row, 14),
+                f(row, 15),
+                f(row, 17),
+                f(row, 22),
+                f(row, 23),
+            );
         }
     }
     Some(card)
@@ -571,5 +681,47 @@ pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -
         label,
         action_type,
         pick_area: pick_area.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joker_detail_reads_dynamic_ability_and_live_values() {
+        // Popcorn: f[14] = ability.mult, f[17] = per-round decay.
+        assert_eq!(
+            joker_detail("j_popcorn", 8.0, 1.0, 4.0, 8.0, 0.0).as_deref(),
+            Some("+8 Mult (-4/round)")
+        );
+        // Invisible Joker: f[22] = invis_rounds, f[23] = rounds remaining.
+        assert_eq!(
+            joker_detail("j_invisible", 0.0, 1.0, 2.0, 1.0, 1.0).as_deref(),
+            Some("1 round(s) left")
+        );
+        assert_eq!(
+            joker_detail("j_invisible", 0.0, 1.0, 2.0, 2.0, 0.0).as_deref(),
+            Some("ready to sell")
+        );
+        // Generic mult/x-mult fallback; default x_mult = 1 is not shown.
+        assert_eq!(
+            joker_detail("j_some_joker", 12.0, 1.0, 0.0, 0.0, 0.0).as_deref(),
+            Some("+12 Mult")
+        );
+        assert_eq!(
+            joker_detail("j_some_joker", 0.0, 1.5, 0.0, 0.0, 0.0).as_deref(),
+            Some("×1.5 Mult")
+        );
+        assert_eq!(joker_detail("j_unknown", 0.0, 1.0, 0.0, 0.0, 0.0), None);
+        // Other encoded counters.
+        assert_eq!(
+            joker_detail("j_castle", 0.0, 1.0, 3.0, 42.0, 0.0).as_deref(),
+            Some("+42 Chips")
+        );
+        assert_eq!(
+            joker_detail("j_drivers_license", 0.0, 1.0, 3.0, 7.0, 9.0).as_deref(),
+            Some("7/16 cards")
+        );
     }
 }

@@ -116,6 +116,7 @@ fn decoder_renders_friendly_state_and_actions() {
         suit: None,
         enhancement: None,
         slot: None,
+        detail: None,
     };
     joker_state.jokers = vec![joker("Blueprint"), joker("Brainstorm"), joker("Popcorn")];
     let reorder_idx = action_names()

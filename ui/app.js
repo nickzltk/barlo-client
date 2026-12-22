@@ -409,6 +409,7 @@ function cardSubTags(card) {
   if (card.eternal) tags.push("eternal");
   if (card.rental) tags.push("rental");
   if (card.perishable > 0) tags.push("perishable " + card.perishable);
+  if (card.detail) tags.push(card.detail);
   return tags;
 }
 

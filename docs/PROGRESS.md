@@ -63,9 +63,9 @@ Not planned now (PLAN §10).
   `love.filesystem` (a copy is also kept in the mod folder); the app writes it
   there through the Setup/Settings controls.
 - T1 findings from the Linux/Proton real-game session (some may be model
-  issues rather than client issues). Client fix C1 (`REORDER_JOKERS` decoding/
-  highlighting/order label) is done (2026-12-22); C2 (HUD dynamic joker values)
-  and C3 (uninstall residue) remain open:
+  issues rather than client issues). Client fixes C1 (`REORDER_JOKERS`
+  decoding/highlighting/order label), C2 (HUD dynamic joker values) and C3
+  (uninstall residue) are done (2026-12-22):
   - `REORDER_JOKERS` is ambiguous and very frequent. The label never states the
     target order; with two jokers either order produces the same instruction.
     In later states it highlighted hand cards and/or all jokers with no clear
@@ -84,7 +84,11 @@ Not planned now (PLAN §10).
     moving Blueprint in the shop before opening a pack, reordering hand cards
     before playing (and for Death card targeting), and joker ordering.
   - HUD/decoder question: Popcorn joker's mult was not shown in the app's
-    state HUD; it may still be encoded in the model observation.
+    state HUD; it may still be encoded in the model observation. **Fixed in
+    the client (2026-12-22):** decoded dynamic joker details from obs columns
+    `f[14]`/`f[15]`/`f[17]`/`f[22]`/`f[23]` (Popcorn `+N Mult (-4/round)`,
+    Invisible Joker rounds left/ready to sell, chip/round counters, generic
+    `+Mult`/`×Mult`) and render them on joker cards.
   - Face-down cards (The Wheel boss, 13 dumps with a `facing: "back"` hand
     card) did not reveal hidden info in the UI; the model asked to discard an
     unknown card and then "reorder jokers" on the remaining unknown card.
@@ -97,7 +101,11 @@ Not planned now (PLAN §10).
     a Spectral pack, and using a tarot card on a specific hand card.
   - Uninstall left `barlo_state.json` in the save dir and Lovely's own
     runtime `Mods/lovely/` logs/dumps; `winmm.dll`, mod files, config and
-    manifest were removed and saves/profiles were untouched.
+    manifest were removed and saves/profiles were untouched. **Fixed in the
+    client (2026-12-22):** uninstall now removes `barlo_state.json`/`.lock`,
+    removes `Mods/lovely` when Barlo installed Lovely itself (never when
+    reusing an existing external Lovely), and removes the Mods dir if empty;
+    tests cover both owned and external-Lovely cases.
   - The tester sometimes intentionally did not follow a recommendation (e.g.
     used The Emperor instead), so later states may diverge from model intent.
 - While settled at a decision point the mod refreshes the wrapper timestamp
