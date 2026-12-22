@@ -584,7 +584,7 @@ Outstanding before "MVP done":
 
 Signed auto-update (minisign) + release runbook; SmartScreen/Gatekeeper
 handling documented; crash/error telemetry (opt-in); Steam Deck/Linux
-(Proton path) polish; performance pass (< 1 s, < 150 MB RAM); website or
+(Proton path) polish — automate the Wine `winmm` DLL override in the Proton prefix so no Steam launch option is needed; performance pass (< 1 s, < 150 MB RAM); website or
 README download page; Nexus Mods submission review.
 
 **Acceptance:** `make_release.sh v1.0.0` produces signed artifacts + updater

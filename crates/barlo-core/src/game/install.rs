@@ -202,7 +202,7 @@ pub fn detect_lovely(paths: &GamePaths) -> ExistingLovely {
     let mut valid_files = Vec::new();
     let mut missing_files = Vec::new();
     let mut conflicting_files = Vec::new();
-    for name in paths.platform.lovely_files() {
+    for name in paths.lovely_platform().lovely_files() {
         let path = paths.game_dir.join(name);
         if !path.is_file() {
             missing_files.push(path);
@@ -334,9 +334,10 @@ pub fn install_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<InstallRepo
     let pinned = if existing.complete() {
         None
     } else {
-        let asset = paths.platform.lovely_asset();
-        let archive = fetch_lovely_archive(paths.platform, app_data_dir)?;
-        let files = extract_lovely_archive(paths.platform, &archive, asset.archive)?;
+        let platform = paths.lovely_platform();
+        let asset = platform.lovely_asset();
+        let archive = fetch_lovely_archive(platform, app_data_dir)?;
+        let files = extract_lovely_archive(platform, &archive, asset.archive)?;
         existing.matches_pinned = matches_pinned_files(&existing, &files);
         Some(files)
     };
@@ -367,7 +368,7 @@ fn install_mod_inner(
             paths.game_dir.display()
         )));
     }
-    let platform = paths.platform;
+    let platform = paths.lovely_platform();
     let wanted = platform.lovely_files();
     // Validate that every missing Lovely file can be filled from the pinned
     // release before writing anything.
@@ -698,7 +699,7 @@ pub fn managed_files(paths: &GamePaths, app_data_dir: &Path) -> Vec<(PathBuf, bo
     for (rel, _) in MOD_FILES {
         out.push((paths.mods_dir.join(MOD_ID).join(rel), true));
     }
-    for name in paths.platform.lovely_files() {
+    for name in paths.lovely_platform().lovely_files() {
         let path = paths.game_dir.join(name);
         let managed = manifest.as_ref().is_some_and(|m| {
             m.lovely_files

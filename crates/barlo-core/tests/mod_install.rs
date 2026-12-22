@@ -6,7 +6,7 @@ use barlo_core::game::install::{
     load_manifest, mod_health, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::{
-    ArchiveKind, GamePaths, Platform, mods_dir_for, parse_library_folders,
+    ArchiveKind, GamePaths, Platform, mods_dir_for, mods_dir_for_game, parse_library_folders,
 };
 
 fn test_paths(game_dir: &std::path::Path, save_dir: &std::path::Path) -> GamePaths {
@@ -364,6 +364,54 @@ fn path_helpers_and_vdf_parser() {
         ),
         PathBuf::from("/home/u/.local/share/Balatro/Mods")
     );
+}
+
+#[test]
+fn proton_linux_install_uses_windows_lovely_and_save_dir_mods() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir
+        .path()
+        .join("pfx/drive_c/users/steamuser/AppData/Roaming/Balatro");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let mods_dir = mods_dir_for_game(&save_dir, Platform::Linux, true);
+    assert_eq!(mods_dir, save_dir.join("Mods"));
+    let paths = GamePaths {
+        game_dir: game_dir.clone(),
+        mods_dir,
+        save_dir: save_dir.clone(),
+        platform: Platform::Linux,
+        via_proton: true,
+    };
+    assert_eq!(paths.lovely_platform(), Platform::Windows);
+
+    let report = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"NEW LOVELY WINMM v2"
+    );
+    assert!(!game_dir.join("liblovely.so").exists());
+    assert!(!game_dir.join("run_lovely_linux.sh").exists());
+    assert!(save_dir.join("Mods/barlo-client/main.lua").is_file());
+    assert!(!save_dir.join("love/Mods").exists());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("WINEDLLOVERRIDES"))
+    );
+
+    let health = mod_health(&paths, &app_data);
+    assert!(health.installed, "health: {health:?}");
+    assert!(health.lovely_present);
+    assert!(health.issues.is_empty());
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert!(!game_dir.join("winmm.dll").exists());
+    assert!(!save_dir.join("Mods/barlo-client").exists());
+    assert!(!save_dir.join("barlo_config.json").exists());
 }
 
 #[test]

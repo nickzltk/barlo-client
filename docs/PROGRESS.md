@@ -1,10 +1,11 @@
 # Implementation progress
 
-_Last updated: 2026-12-15._
+_Last updated: 2026-12-22._
 
 This tracks what has been built against `PLAN.md` and what remains. Phase 0
-(feasibility) is complete locally; Phase 1 (MVP) is substantially implemented
-but the real-game companion-mod test still needs a machine with Balatro.
+(feasibility) is complete locally; Phase 1 (MVP) is substantially implemented.
+The real-game Linux/Proton validation leg passed on 2026-12-22; the Windows
+leg is still pending.
 
 ## Phase 0 — Feasibility spike
 
@@ -13,7 +14,7 @@ but the real-game companion-mod test still needs a machine with Balatro.
 | Sim embed spike | ✅ Done | `vendor/antezero-sim` (upstream commit `4475dad…`, MIT) with additive `BalEnv::from_game`. `tests/observation.rs` checks byte-identical obs/sel/mask/specs/hctx between live env buffers and `Game::from_dump` → `from_game` on multiple seeds/states, including blind-select not being auto-advanced. |
 | Policy port spike (candle) | ✅ Done | `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}`. Verified against upstream torch policy: **960/960 actions and 960/960 picks identical** across blind select, hand select, shop, all five pack types (barlo-green, 8 seeded games). Value logits max abs diff ~1e-5. 43-state golden fixture committed at `tests/data/golden_fixture.jsonl`; script to regenerate in `scripts/make_golden.py`. |
 | Weight export | ✅ Done (in barlo repo) | `scripts/export_inference.py` moved to the public `barlo` repo; writes `model.safetensors` + `model.json` from `model.pt` (torch state-dict names preserved, manifest with source/safetensors hashes, config, tensor manifest, model_id). Publishing/CI (`publish-model.yml`, `scripts/publish_model.py`) uploads both files, verifies the HF tree, updates + signs `models/registry.json` (PLAN §5.4.2/§8). |
-| Mod spike (real Balatro) | ⚠️ Not yet run in-game | Standalone Lovely-only mod implemented (`mod/barlo-client/`) and Lua-syntax/smoke tested; serializer ported field-for-field from upstream `state.lua`. Must be hand-tested in a real Balatro 1.0.1o + Lovely 0.10.0 install (capture dumps at each decision state and validate `from_dump`). |
+| Mod spike (real Balatro) | 🟡 Linux/Proton leg passed; Windows leg pending | Linux laptop (Balatro 1.0.1o via Steam Proton 11, Plasma deck, barlo-green): fixed Proton install to use Windows `winmm.dll` + `AppData/Roaming/Balatro/Mods`; mod loaded and 720 unique settled dumps across 2 runs parsed with 0 app errors, 282 recommendations 25.6–42.4 ms (avg 35.4 ms). Covered `BLIND_SELECT`, `SELECTING_HAND`, `SHOP`, all 5 pack types, and face-down cards (The Wheel); no hidden info shown; heartbeat stable; stale after >10 s; uninstall removed `winmm.dll`/mod/config/manifest (left `barlo_state.json` + Lovely runtime `Mods/lovely` — noted). Windows leg still required before ✅. |
 | Tauri spike | ✅ Done | Tauri 2 shell compiles (`cargo check -p barlo-client`) with background watcher, registry fetch, model download/import, Ask button, mod install/uninstall, settings and logs. |
 
 ## Phase 1 — MVP
@@ -30,14 +31,14 @@ but the real-game companion-mod test still needs a machine with Balatro.
 | Error states | ✅ Done | No game, mod not installed, waiting/no state, stale state, game version warning, no model, model load/inference failure; one-click fixes where applicable. |
 | Logs | ✅ Done | Rotating local log file, viewable in Settings. |
 | CI | ✅ Added | `.github/workflows/ci.yml` (fmt, clippy -D warnings, tests, Tauri check across 3 OS), `parity.yml` (downloads pinned model, exports safetensors, runs golden parity gate), `release.yml` (unsigned installers + checksums + attestations). |
-| Real-game/manual verification | ⏳ Remaining | Fresh Windows/macOS zero-terminal walkthrough; real Balatro + Lovely mod capture; clean-VM uninstall checklist. |
+| Real-game/manual verification | 🟡 In progress | Linux/Proton leg passed (see Phase 0 row). Remaining: Windows leg, fresh Windows/macOS zero-terminal walkthrough, clean-VM uninstall checklist. |
 | MacOS/Lovely launch | ⚠️ Caveat | Lovely on macOS requires launching via `run_lovely_macos.sh` (not through Steam). The setup screen notes this; a future helper could launch the game directly. |
 
 ## Phase 2 — Ship v1.0 (not started)
 
 - Tauri updater plugin wiring + signed updates (`scripts/gen_keys.sh`, release workflow signing secrets).
 - Windows EV/standard signing / Apple Developer ID notarization (decided: unsigned v1.0 with GUI-only first-launch instructions + SHA-256 + attestations).
-- SmartScreen/Gatekeeper help page, Steam Deck/Linux polish, performance/RAM pass, website/README download page, Nexus Mods submission review.
+- SmartScreen/Gatekeeper help page, Steam Deck/Linux polish (automate the Proton `winmm` DLL override so no Steam launch option is needed), performance/RAM pass, website/README download page, Nexus Mods submission review.
 - Optional opt-in telemetry (currently none; local-only by design).
 
 ## Phase 3 — Later
@@ -61,6 +62,38 @@ Not planned now (PLAN §10).
 - The companion mod reads `barlo_config.json` from Balatro's save directory via
   `love.filesystem` (a copy is also kept in the mod folder); the app writes it
   there through the Setup/Settings controls.
+- T1 findings from the Linux/Proton real-game session (not fixed yet; some may
+  be model issues rather than client issues):
+  - `REORDER_JOKERS` is ambiguous and very frequent. The label never states the
+    target order; with two jokers either order produces the same instruction.
+    In later states it highlighted hand cards and/or all jokers with no clear
+    action (possibly hand or joker reordering).
+  - The same generic `REORDER_JOKERS` prompt appeared when the model may have
+    wanted to skip or act in a pack: second pick of a mega Standard pack,
+    Celestial/Planet pack, an Arcana pack (where it later correctly picked
+    Magician on two specific cards in another pack), and a Spectral pack with
+    Ouija/Cryptid (it highlighted 4 hand cards even though Cryptid takes 1
+    card and Ouija takes none).
+  - Needed reordering use cases the client/decoder can't express clearly:
+    moving Blueprint in the shop before opening a pack, reordering hand cards
+    before playing (and for Death card targeting), and joker ordering.
+  - HUD/decoder question: Popcorn joker's mult was not shown in the app's
+    state HUD; it may still be encoded in the model observation.
+  - Face-down cards (The Wheel boss, 13 dumps with a `facing: "back"` hand
+    card) did not reveal hidden info in the UI; the model asked to discard an
+    unknown card and then "reorder jokers" on the remaining unknown card.
+    It never suggested sorting by suit/rank to identify the face-down card.
+  - Invisible Joker (copies a random Joker on sell) was picked up; the tester
+    was unsure whether its state is encoded and it was never recommended to
+    sell it (could be model choice or missing encoding).
+  - Working correctly in the same session: blind select, hand select, shop,
+    Standard pack first pick, Tarot/Arcana Magician on two specific cards,
+    a Spectral pack, and using a tarot card on a specific hand card.
+  - Uninstall left `barlo_state.json` in the save dir and Lovely's own
+    runtime `Mods/lovely/` logs/dumps; `winmm.dll`, mod files, config and
+    manifest were removed and saves/profiles were untouched.
+  - The tester sometimes intentionally did not follow a recommendation (e.g.
+    used The Emperor instead), so later states may diverge from model intent.
 - While settled at a decision point the mod refreshes the wrapper timestamp
   every 2 s with the same `seq` (a heartbeat). The watcher uses the observation
   fingerprint so a heartbeat does not clear the recommendation, while a closed

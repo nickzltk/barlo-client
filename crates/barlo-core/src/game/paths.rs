@@ -94,6 +94,20 @@ pub struct GamePaths {
     pub via_proton: bool,
 }
 
+impl GamePaths {
+    /// The platform whose Lovely injector and Mods layout Balatro actually
+    /// uses. A Linux Steam install running through Proton executes the Windows
+    /// `Balatro.exe`, so it needs the Windows `winmm.dll` injector and
+    /// `%APPDATA%/Balatro/Mods` — not the native Linux `liblovely.so` setup.
+    pub fn lovely_platform(&self) -> Platform {
+        if self.platform == Platform::Linux && self.via_proton {
+            Platform::Windows
+        } else {
+            self.platform
+        }
+    }
+}
+
 /// Default per-user save directory for Balatro (without the game install).
 pub fn default_save_dir(platform: Platform) -> PathBuf {
     match platform {
@@ -258,6 +272,16 @@ pub fn detect_game_dir(platform: Platform) -> Option<PathBuf> {
     None
 }
 
+/// Mods directory for a detected install, accounting for Proton running the
+/// Windows build inside a Linux Steam prefix.
+pub fn mods_dir_for_game(save_dir: &Path, platform: Platform, via_proton: bool) -> PathBuf {
+    if platform == Platform::Linux && via_proton {
+        save_dir.join("Mods")
+    } else {
+        mods_dir_for(save_dir, platform)
+    }
+}
+
 /// Locate Steam/Proton save directories for the given platform, if any.
 fn proton_save_dirs(platform: Platform) -> Vec<PathBuf> {
     if platform != Platform::Linux {
@@ -309,7 +333,7 @@ pub fn detect_paths(custom_game_dir: Option<&Path>) -> Option<GamePaths> {
     } else {
         (default_save_dir(platform), false)
     };
-    let mods_dir = mods_dir_for(&save_dir, platform);
+    let mods_dir = mods_dir_for_game(&save_dir, platform, via_proton);
     Some(GamePaths {
         game_dir,
         mods_dir,
