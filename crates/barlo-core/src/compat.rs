@@ -119,9 +119,9 @@ fn normalize_runtime(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_arch(obj: &serde_json::Map<String, Value>) -> Result<ArchContract> {
-    let Some(Value::Object(arch)) = obj.get("arch") else {
-        return Err(invalid("new-style manifest requires an `arch` object"));
+fn parse_arch_value(arch: &Value) -> Result<ArchContract> {
+    let Some(arch) = arch.as_object() else {
+        return Err(invalid("`arch` must be an object with `id` and `version`"));
     };
     let id = require_str(arch, "id")?.to_string();
     let raw_version = match arch.get("version") {
@@ -146,10 +146,14 @@ fn parse_arch(obj: &serde_json::Map<String, Value>) -> Result<ArchContract> {
     })
 }
 
-fn parse_state(obj: &serde_json::Map<String, Value>) -> Result<String> {
-    let Some(state) = obj.get("state") else {
-        return Err(invalid("missing required field `state`"));
+fn parse_arch(obj: &serde_json::Map<String, Value>) -> Result<ArchContract> {
+    let Some(arch) = obj.get("arch") else {
+        return Err(invalid("new-style manifest requires an `arch` object"));
     };
+    parse_arch_value(arch)
+}
+
+fn parse_state_value(state: &Value) -> Result<String> {
     let kind = match state {
         Value::String(s) => s.as_str(),
         Value::Object(m) => m
@@ -170,6 +174,13 @@ fn parse_state(obj: &serde_json::Map<String, Value>) -> Result<String> {
             "state contract {kind:?} is not supported (this client supports stateless models only)"
         )))
     }
+}
+
+fn parse_state(obj: &serde_json::Map<String, Value>) -> Result<String> {
+    let Some(state) = obj.get("state") else {
+        return Err(invalid("missing required field `state`"));
+    };
+    parse_state_value(state)
 }
 
 fn parse_features(
@@ -305,6 +316,92 @@ fn parse_optional_min_client_version(
         )));
     }
     Ok(Some(min.to_string()))
+}
+
+/// Validate compatibility metadata mirrored on a registry entry (when present).
+/// Missing new-style fields are the explicit legacy v1 baseline; if any are
+/// present the complete mirrored contract must be valid, otherwise the entry
+/// is unsupported and must not be downloaded/loaded.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_mirrored_contract(
+    arch: Option<&Value>,
+    runtime: Option<&str>,
+    obs_schema: Option<&str>,
+    action_schema: Option<&str>,
+    env_schema: Option<&str>,
+    sim_commit: Option<&str>,
+    state: Option<&Value>,
+    required_features: Option<&[String]>,
+    optional_features: Option<&[String]>,
+) -> Result<()> {
+    let any = arch.is_some()
+        || runtime.is_some()
+        || obs_schema.is_some()
+        || action_schema.is_some()
+        || env_schema.is_some()
+        || sim_commit.is_some()
+        || state.is_some()
+        || required_features.is_some()
+        || optional_features.is_some();
+    if !any {
+        return Ok(());
+    }
+    let arch = parse_arch_value(arch.ok_or_else(|| invalid("missing mirrored `arch`"))?)?;
+    let runtime = runtime.ok_or_else(|| invalid("missing mirrored `runtime`"))?;
+    if normalize_runtime(runtime).is_none() {
+        return Err(unsupported(format!(
+            "runtime {runtime:?} is not supported (supported: {SUPPORTED_RUNTIME})"
+        )));
+    }
+    let obs = obs_schema.ok_or_else(|| invalid("missing mirrored `obs_schema`"))?;
+    if normalize_obs_schema(obs).is_none() {
+        return Err(unsupported(format!(
+            "observation schema {obs:?} is not supported (supported: {SUPPORTED_OBS_SCHEMA})"
+        )));
+    }
+    let action = action_schema.ok_or_else(|| invalid("missing mirrored `action_schema`"))?;
+    if normalize_action_schema(action).is_none() {
+        return Err(unsupported(format!(
+            "action schema {action:?} is not supported (supported: {SUPPORTED_ACTION_SCHEMA})"
+        )));
+    }
+    let sim = sim_commit.ok_or_else(|| invalid("missing mirrored `sim_commit`"))?;
+    if sim != SUPPORTED_SIM_COMMIT {
+        return Err(unsupported(format!(
+            "simulator commit {sim:?} is not supported (supported: {SUPPORTED_SIM_COMMIT})"
+        )));
+    }
+    let env = env_schema.ok_or_else(|| invalid("missing mirrored `env_schema`"))?;
+    if normalize_env_schema(env).is_none() {
+        return Err(unsupported(format!(
+            "environment schema {env:?} is not supported (supported: {SUPPORTED_ENV_SCHEMA})"
+        )));
+    }
+    let state = state.ok_or_else(|| invalid("missing mirrored `state`"))?;
+    parse_state_value(state)?;
+    let required =
+        required_features.ok_or_else(|| invalid("missing mirrored `required_features`"))?;
+    for feature in required {
+        if feature.trim().is_empty() {
+            return Err(invalid(
+                "mirrored `required_features` contains an empty feature",
+            ));
+        }
+        if !SUPPORTED_REQUIRED_FEATURES.contains(&feature.as_str()) {
+            return Err(unsupported(format!(
+                "required feature {feature:?} is not supported by this client"
+            )));
+        }
+    }
+    let optional =
+        optional_features.ok_or_else(|| invalid("missing mirrored `optional_features`"))?;
+    if optional.iter().any(|f| f.trim().is_empty()) {
+        return Err(invalid(
+            "mirrored `optional_features` contains an empty feature",
+        ));
+    }
+    let _ = arch;
+    Ok(())
 }
 
 impl ModelManifest {

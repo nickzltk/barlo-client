@@ -13,6 +13,7 @@ use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::compat::validate_mirrored_contract;
 use crate::{CLIENT_VERSION, Error, Result};
 
 pub const DEFAULT_REGISTRY_URL: &str =
@@ -76,6 +77,25 @@ pub struct ModelEntry {
     pub format: Option<String>,
     #[serde(default)]
     pub min_client_version: Option<String>,
+    // Optional mirrored compatibility contract (new-style entries).
+    #[serde(default)]
+    pub arch: Option<Value>,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub obs_schema: Option<String>,
+    #[serde(default)]
+    pub action_schema: Option<String>,
+    #[serde(default)]
+    pub env_schema: Option<String>,
+    #[serde(default)]
+    pub sim_commit: Option<String>,
+    #[serde(default)]
+    pub state: Option<Value>,
+    #[serde(default)]
+    pub required_features: Option<Vec<String>>,
+    #[serde(default)]
+    pub optional_features: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -252,7 +272,7 @@ impl ModelEntry {
         }
         if self.format.as_deref() != Some(SUPPORTED_MODEL_FORMAT) {
             return Some(format!(
-                "This model uses unsupported format {:?}; this app supports {SUPPORTED_MODEL_FORMAT}.",
+                "This model uses unsupported format {:?}; this app supports {SUPPORTED_MODEL_FORMAT} — update Barlo Client.",
                 self.format.as_deref().unwrap_or_default()
             ));
         }
@@ -260,8 +280,21 @@ impl ModelEntry {
             && !version_at_least(CLIENT_VERSION, min)
         {
             return Some(format!(
-                "This model needs Barlo Client v{min} or newer (you have v{CLIENT_VERSION})."
+                "This model needs Barlo Client v{min} or newer (you have v{CLIENT_VERSION}) — update Barlo Client."
             ));
+        }
+        if let Err(e) = validate_mirrored_contract(
+            self.arch.as_ref(),
+            self.runtime.as_deref(),
+            self.obs_schema.as_deref(),
+            self.action_schema.as_deref(),
+            self.env_schema.as_deref(),
+            self.sim_commit.as_deref(),
+            self.state.as_ref(),
+            self.required_features.as_deref(),
+            self.optional_features.as_deref(),
+        ) {
+            return Some(e.to_string());
         }
         if !is_sha256_hex(self.safetensors_sha256.as_deref().unwrap_or_default())
             || self.safetensors_bytes() == Some(0)

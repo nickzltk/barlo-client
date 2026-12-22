@@ -93,6 +93,126 @@ fn live_registry_downloads_all_models_and_loads_candle() {
 }
 
 #[test]
+fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
+    // Legacy v1 entry (no mirrored contract fields) stays downloadable.
+    let legacy = parse_registry(&sample_registry(1, "rev1", true)).unwrap();
+    let entry = legacy.models.get("barlo-green").unwrap();
+    assert!(entry.is_downloadable(), "{:?}", entry.unavailable_reason());
+
+    // Old-client gates: format bump and min_client_version bump.
+    let new_format = sample_registry(1, "rev1", true).replace(
+        "\"format\":\"barlo-safetensors-v1\"",
+        "\"format\":\"barlo-safetensors-v2\"",
+    );
+    let reg = parse_registry(&new_format).unwrap();
+    let reason = reg
+        .models
+        .get("barlo-green")
+        .unwrap()
+        .unavailable_reason()
+        .unwrap();
+    assert!(reason.contains("update Barlo Client"), "{reason}");
+
+    let future_min = sample_registry(1, "rev1", true).replace(
+        "\"min_client_version\":\"0.1.0\"",
+        "\"min_client_version\":\"99.0.0\"",
+    );
+    let reg = parse_registry(&future_min).unwrap();
+    let reason = reg
+        .models
+        .get("barlo-green")
+        .unwrap()
+        .unavailable_reason()
+        .unwrap();
+    assert!(reason.contains("update Barlo Client"), "{reason}");
+
+    // Mirrored full v1 contract is accepted.
+    let mirrored = r#""arch":{"id":"policy","version":"v1"},"runtime":"candle","obs_schema":"v1","action_schema":"v1","env_schema":"v1","sim_commit":"4475dadcdebca50653143f1a6d8185f82c69ddc3","state":{"type":"stateless"},"required_features":[],"optional_features":[]"#;
+    let with_contract = sample_registry(1, "rev1", true).replace(
+        "\"min_client_version\":\"0.1.0\"",
+        &format!("\"min_client_version\":\"0.1.0\",{mirrored}"),
+    );
+    let reg = parse_registry(&with_contract).unwrap();
+    assert!(
+        reg.models.get("barlo-green").unwrap().is_downloadable(),
+        "{:?}",
+        reg.models.get("barlo-green").unwrap().unavailable_reason()
+    );
+
+    // Mirrored incompatible obs schema / required feature / stateful contract
+    // fail closed.
+    for (old, new) in [
+        ("\"obs_schema\":\"v1\"", "\"obs_schema\":\"v2\""),
+        (
+            "\"required_features\":[]",
+            "\"required_features\":[\"last_tarot_planet\"]",
+        ),
+        (
+            "\"state\":{\"type\":\"stateless\"}",
+            "\"state\":{\"type\":\"stateful\"}",
+        ),
+    ] {
+        let bad = with_contract.replace(old, new);
+        let reg = parse_registry(&bad).unwrap();
+        let reason = reg
+            .models
+            .get("barlo-green")
+            .unwrap()
+            .unavailable_reason()
+            .unwrap();
+        assert!(reason.contains("update Barlo Client"), "{reason}");
+    }
+
+    // Download refuses an incompatible entry before any network access.
+    let dir = tempfile::tempdir().unwrap();
+    let store = ModelStore::new(dir.path().join("appdata"));
+    let reg = parse_registry(&new_format).unwrap();
+    let err = download_model(&reg, "barlo-green", &store, |_, _| {}, &|| false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("update Barlo Client"), "{err}");
+}
+
+#[test]
+fn update_tracker_does_not_notify_incompatible_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let tracker = UpdateTracker::new(dir.path());
+    let reg1 = parse_registry(&sample_registry(1, "rev1", true)).unwrap();
+    assert!(tracker.check_and_record(&reg1).unwrap().is_empty());
+
+    let rev2 = sample_registry(1, "rev2", true);
+    let incompatible = parse_registry(&rev2.replace(
+        "\"format\":\"barlo-safetensors-v1\"",
+        "\"format\":\"barlo-safetensors-v2\"",
+    ))
+    .unwrap();
+    assert!(tracker.pending_updates(&incompatible).is_empty());
+    assert!(tracker.check_and_record(&incompatible).unwrap().is_empty());
+    // Keep the old seen revision so the update appears after a client update.
+    assert_eq!(tracker.last_seen("barlo-green").as_deref(), Some("rev1"));
+
+    let compatible = parse_registry(&rev2).unwrap();
+    assert_eq!(tracker.pending_updates(&compatible).len(), 1);
+    let updates = tracker.check_and_record(&compatible).unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].revision, "rev2");
+}
+
+#[test]
+fn installed_legacy_revision_stays_usable_when_registry_latest_is_incompatible() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = write_local_model(dir.path(), DATA);
+    let store = ModelStore::new(dir.path().join("appdata"));
+    install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
+    let mut reg = parse_registry(&sample_registry(1, "rev2", true)).unwrap();
+    reg.models.get_mut("barlo-green").unwrap().format = Some("barlo-safetensors-v2".into());
+    let verified = store
+        .verify_ready_revision("barlo-green", "rev1", Some(&reg))
+        .unwrap();
+    assert_eq!(verified.revision, "rev1");
+}
+
+#[test]
 fn registry_validation_and_availability() {
     let reg = parse_registry(&sample_registry(1, "rev1", false)).unwrap();
     let e = reg.models.get("barlo-green").unwrap();

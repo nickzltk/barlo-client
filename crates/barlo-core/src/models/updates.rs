@@ -62,6 +62,12 @@ impl UpdateTracker {
         let mut state = self.load();
         let mut updates = Vec::new();
         for (id, entry) in &registry.models {
+            // Never advertise an update the current client cannot run; keep
+            // the previous seen revision so the notification can appear after
+            // the user updates Barlo Client.
+            if entry.unavailable_reason().is_some() {
+                continue;
+            }
             match state.last_seen.get(id) {
                 Some(prev) if prev != &entry.revision => {
                     updates.push(ModelUpdate {
@@ -98,6 +104,7 @@ impl UpdateTracker {
         registry
             .models
             .iter()
+            .filter(|(_, entry)| entry.unavailable_reason().is_none())
             .filter_map(|(id, entry)| {
                 state.last_seen.get(id).and_then(|prev| {
                     if prev != &entry.revision {

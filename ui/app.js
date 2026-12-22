@@ -803,6 +803,11 @@ function playView() {
   const summary = state && state.summary;
   const rec = S.recommendation;
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
+  const selectedCard = dash.models.find((m) => m.id === dash.selected_model);
+  const selectedCompatWarning =
+    selectedCard && selectedCard.installed && selectedCard.unavailable_reason && /Barlo Client|unsupported/i.test(selectedCard.unavailable_reason)
+      ? selectedCard.unavailable_reason
+      : null;
   let html = `<div class="page-head">
       <div><h1>Play</h1></div>
       <div class="row">
@@ -811,6 +816,9 @@ function playView() {
       </div>
     </div>`;
 
+  if (selectedCompatWarning) {
+    html += `<div class="banner warn">${esc(selectedCompatWarning)} Your installed revision stays active and usable.</div>`;
+  }
   if (state && state.version_warning) {
     html += `<div class="banner warn"><strong>Version warning:</strong> ${esc(state.version_warning)}</div>`;
   }
@@ -1029,6 +1037,8 @@ function modelCardHtml(m) {
     downloadBtn = `<button class="danger" data-action="cancelDownload" data-model="${esc(m.id)}">Cancel download</button><span class="muted small">${pct}%${dl && dl.total ? ` · ${fmtBytes(dl.downloaded)} / ${fmtBytes(dl.total)}` : " · starting…"}</span>`;
   } else if (m.downloadable && (!hasInstalled || !exactInstalled)) {
     downloadBtn = `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">${hasInstalled ? "Update" : "Download"} (${esc(downloadSize)})</button>`;
+  } else if (!m.downloadable && m.unavailable_reason && /Barlo Client|unsupported/i.test(m.unavailable_reason)) {
+    downloadBtn = `<button class="secondary" disabled title="${esc(m.unavailable_reason)}">Update Barlo Client required</button>`;
   } else if (hasInstalled) {
     downloadBtn = `<button class="secondary" disabled>Downloaded</button>`;
   } else {
@@ -1046,6 +1056,7 @@ function modelCardHtml(m) {
       ${hasInstalled ? `<button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-name="${esc(modelDisplayName(m))}" data-revisions="${esc(revisions.map((r) => r.revision).join(","))}">Delete</button>` : ""}
     </div>
     ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${!m.downloadable && m.unavailable_reason ? `<div class="banner warn" style="margin-top:10px">${esc(m.unavailable_reason)}${hasInstalled ? " Your installed revision stays active and usable." : ""}</div>` : ""}
     ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
   </div>`;
 }

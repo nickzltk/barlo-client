@@ -684,7 +684,17 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
         pending_updates: inner
             .pending_updates
             .lock()
-            .map(|u| u.clone())
+            .map(|u| {
+                u.iter()
+                    .filter(|u| {
+                        registry
+                            .as_ref()
+                            .and_then(|r| r.models.get(&u.model_id))
+                            .is_some_and(|e| e.is_downloadable())
+                    })
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default(),
         registry_offline: inner.registry_offline.lock().map(|b| *b).unwrap_or(false),
         registry_error: inner.registry_error.lock().ok().and_then(|e| e.clone()),

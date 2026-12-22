@@ -34,7 +34,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Unknown action index or mismatched action/decoder schema = hard error,
     never fallback mapping or padding/truncation.
   - Tests for obs/action/mask/decoder mismatches and unknown action.
-- [ ] **4. Registry/model-manager compatibility gating + UI**
+- [x] **4. Registry/model-manager compatibility gating + UI**
   - Filter/reject incompatible models before download, selection and load;
     show a clear “unsupported model / update Barlo Client” state in Models/Play.
   - Never auto-replace/auto-activate a working cached compatible revision;

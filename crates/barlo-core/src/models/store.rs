@@ -667,6 +667,15 @@ mod tests {
                 model_json_bytes: Some(manifest.len() as u64),
                 format: Some(format.into()),
                 min_client_version: Some("0.1.0".into()),
+                arch: None,
+                runtime: None,
+                obs_schema: None,
+                action_schema: None,
+                env_schema: None,
+                sim_commit: None,
+                state: None,
+                required_features: None,
+                optional_features: None,
             },
         );
         Registry {
