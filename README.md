@@ -51,11 +51,8 @@ See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and
   [`nickzltk/barlo`](https://github.com/nickzltk/barlo) repo
   (`scripts/export_inference.py`, `scripts/publish_model.py`,
   `scripts/sign_registry.py`, `models/registry.json.minisig`). The live
-  `models/registry.json` still has v1 entries without the v1.1
-  `safetensors_*`/`model_json_*`/`format` fields, so registry models show
-  "no client-ready safetensors export yet" until a model is published with the
-  new workflow. For local development use **Models → Import local model
-  folder…** with the output of barlo's `scripts/export_inference.py`.
+  `models/registry.json` now carries the v1.1 `safetensors_*`/`model_json_*`/
+  `format` fields and all three models download and load directly from it.
 - Real-game validation of the companion mod (Lovely + Balatro 1.0.1o) still
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
   `PLAN.md`.

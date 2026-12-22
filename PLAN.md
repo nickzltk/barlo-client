@@ -15,9 +15,9 @@ authority on *what to do now*.
 - `scripts/export_inference.py` now exists in the **public `barlo` repo**
   (not only here). §8.1 is partially done; the remaining half is tracked in
   the public repo's `PLAN.md` T1.
-- The model downloader is blocked on registry v1.1 fields (`safetensors_*`).
-  The local-import workaround in the UI is temporary and must be removed when
-  the registry is updated.
+- The model registry now carries the v1.1 `safetensors_*`/`model_json_*`
+  fields (public `barlo` commit `054f7b7`); T2 removed the temporary
+  local-import workaround from the UI/backend.
 - The real-game mod validation MUST happen on a machine with Balatro + Steam.
   **Both available machines qualify:** the home desktop (Windows + Steam,
   `C:\Program Files (x86)\Steam\steamapps\common\Balatro`) and this laptop
@@ -499,13 +499,12 @@ changes (restoring backups; never deleting pre-existing external Lovely per
 2. ⏳ `scripts/dump_inference_corpus.py` — still missing in the public repo;
    the full 960-state corpus was generated locally but is not yet a pinned
    release asset. Fold into the v1.0 release work (CI parity gate).
-3. ⏳ `models/registry.json` v1.1 fields (`safetensors_file`,
+3. ✅ `models/registry.json` v1.1 fields (`safetensors_file`,
    `safetensors_sha256`, `safetensors_bytes`, `model_json_file`,
    `model_json_sha256`, `model_json_bytes`, `format`, `min_client_version`)
-   are still ABSENT from the live registry. **This blocks the model manager**
-   (the UI currently has a local-import workaround). The fix is tracked as
-   **T1 in the public repo's `PLAN.md`** and is the top-priority cross-repo
-   task. When it lands, remove the local-import workaround here.
+   landed in the public repo (commit `054f7b7`, re-signed). The client
+   downloads and verifies all three models from the live registry; the
+   local-import workaround was removed in T2.
 4. ✅ `model.pt` remains the torch artifact; the client only ever uses
    safetensors.
 5. ✅ Registry signing exists: `models/registry.json.minisig` +
@@ -571,10 +570,9 @@ scripts/
 All listed components exist and are unit-tested (see `docs/PROGRESS.md`).
 Outstanding before "MVP done":
 
-- Real-game mod validation (Phase 0 item 3) — task T1.
-- Model downloader end-to-end against the live registry — blocked on the
-  public repo's `PLAN.md` T1 (registry v1.1 fields). Local-import workaround
-  in the UI to be removed afterwards — task T2.
+- Real-game mod validation (Phase 0 item 3) — task T1 (Linux/Proton leg
+  passed; Windows leg pending).
+- Model downloader end-to-end against the live registry — ✅ done (T2).
 - Fresh-machine walkthrough (Windows 11 + macOS, zero terminal) and the
   clean-VM uninstall checklist — task T3.
 - macOS: Lovely requires launching via `run_lovely_macos.sh` (not Steam);
@@ -639,7 +637,7 @@ Acceptance per machine: a 15-minute real-game session produces a log of ≥ 20
    hidden-info leaks. Update PROGRESS.md row "Mod spike (real Balatro)" to ✅
    only when **both** the Windows and Linux legs pass.
 
-### T2 — Remove the local-import workaround (after public repo T1 merges)
+### T2 — Remove the local-import workaround (after public repo T1 merges) — ✅ DONE (2026-12-22)
 
 1. Delete the UI's local safetensors-import path (search `ui/` and
    `crates/barlo-core/src/models/` for "import"/"workaround").

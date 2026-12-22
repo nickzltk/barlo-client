@@ -1234,62 +1234,6 @@ fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
 }
 
 #[tauri::command]
-fn import_local_model(state: State<'_, AppState>, path: String) -> Result<InstalledModel, String> {
-    let inner = &state.inner;
-    let src = PathBuf::from(&path);
-    let cfg_path = src.join("model.json");
-    let weights_path = src.join("model.safetensors");
-    if !cfg_path.is_file() || !weights_path.is_file() {
-        return Err("Choose a folder containing model.json and model.safetensors.".into());
-    }
-    let cfg_text = std::fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
-    let cfg: serde_json::Value = serde_json::from_str(&cfg_text).map_err(|e| e.to_string())?;
-    let display = cfg
-        .get("model_id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .or_else(|| src.file_name().and_then(|s| s.to_str()).map(str::to_string))
-        .unwrap_or_else(|| "Local model".into());
-    let folder = src
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("model")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    let sha = barlo_core::game::backup::sha256_file(&weights_path).map_err(|e| e.to_string())?;
-    let model_id = format!("local-{folder}");
-    let revision = format!("local-{}", &sha[..12.min(sha.len())]);
-    let installed = inner
-        .store
-        .install_local_dir(&model_id, &revision, &src, &display)
-        .map_err(|e| e.to_string())?;
-    {
-        let mut settings = inner
-            .settings
-            .lock()
-            .map_err(|_| "settings lock".to_string())?;
-        settings.selected_model = Some(installed.model_id.clone());
-        settings.selected_revision = Some(installed.revision.clone());
-    }
-    let _ = inner.save_settings();
-    inner.log.log(
-        "info",
-        &format!(
-            "local model imported: {} @ {} from {}",
-            installed.model_id, installed.revision, path
-        ),
-    );
-    Ok(installed)
-}
-
-#[tauri::command]
 fn set_mod_config(state: State<'_, AppState>, enabled: bool, poll_ms: u32) -> Result<(), String> {
     let paths = require_paths(&state.inner)?;
     write_mod_config(&paths.save_dir, enabled, poll_ms).map_err(|e| e.to_string())?;
@@ -1356,7 +1300,6 @@ pub fn run() {
             delete_model,
             select_model,
             ask_barlo,
-            import_local_model,
             set_mod_config,
             get_logs,
             quit_app

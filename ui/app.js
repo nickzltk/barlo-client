@@ -251,22 +251,6 @@ const actions = {
       showToast("Companion mod removed and backups restored.", "good");
     });
   },
-  async importLocalModel() {
-    try {
-      const selected = await invoke("plugin:dialog|open", {
-        options: { directory: true, multiple: false, title: "Select a folder with model.json and model.safetensors" },
-      });
-      const path = Array.isArray(selected) ? selected[0] : selected;
-      if (!path) return;
-      await withBusy("import", async () => {
-        const installed = await invoke("import_local_model", { path });
-        S.dashboard = await invoke("get_dashboard");
-        showToast(`Imported ${installed.model_id} (${shortRev(installed.revision)}).`, "good");
-      });
-    } catch (e) {
-      showToast("Import failed: " + String(e && e.message ? e.message : e), "bad");
-    }
-  },
   async refreshRegistry() {
     await withBusy("registry", async () => {
       await invoke("refresh_registry");
@@ -796,7 +780,6 @@ function modelsView() {
   let html = `<div class="page-head">
     <div><h1>Models</h1><p class="sub">The model list is signature-verified and every download is checked against its SHA-256 for both weights and model.json, then stored by revision. Updating an active model switches to the verified revision and removes the superseded one; every installed revision stays listed below.</p></div>
     <div class="row">
-      <button class="secondary" data-action="importLocalModel" ${S.busy.import ? "disabled" : ""}>Import local model folder…</button>
       <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>${S.busy.registry ? "Refreshing…" : "Refresh list"}</button>
     </div>
   </div>`;

@@ -12,9 +12,11 @@ use blake2::{Blake2b512, Digest};
 use ed25519_dalek::{Signer, SigningKey};
 
 use barlo_core::game::backup::sha256_bytes;
+use barlo_core::inference::CandleEngine;
 use barlo_core::models::{
-    ModelStore, REGISTRY_PUBLIC_KEY, UpdateTracker, activate_installed_revision, download_model,
-    download_verified, fallback_selection_after_delete, fetch_registry_with_key, parse_registry,
+    DEFAULT_REGISTRY_URL, ModelStore, REGISTRY_PUBLIC_KEY, UpdateTracker,
+    activate_installed_revision, download_model, download_verified,
+    fallback_selection_after_delete, fetch_registry, fetch_registry_with_key, parse_registry,
     registry_cache_paths, registry_signature_cache_path, verify_registry_signature,
 };
 
@@ -61,6 +63,33 @@ fn sample_registry(version: u32, revision: &str, with_safetensors: bool) -> Stri
           }}
         }}"#
     )
+}
+
+#[test]
+#[ignore = "network: downloads all published models from the live registry"]
+fn live_registry_downloads_all_models_and_loads_candle() {
+    let dir = tempfile::tempdir().unwrap();
+    let fetch = fetch_registry(DEFAULT_REGISTRY_URL, dir.path(), Duration::from_secs(15)).unwrap();
+    assert!(!fetch.offline, "live registry should not be offline");
+    assert!(fetch.registry.models.len() >= 3);
+    let store = ModelStore::new(dir.path().join("appdata"));
+    for (id, entry) in &fetch.registry.models {
+        assert!(
+            entry.is_downloadable(),
+            "{id} is not downloadable: {:?}",
+            entry.unavailable_reason()
+        );
+        let installed = download_model(&fetch.registry, id, &store, |_, _| {}, &|| false).unwrap();
+        assert_eq!(installed.revision, entry.revision);
+        store
+            .verify_ready_revision(id, &installed.revision, Some(&fetch.registry))
+            .unwrap();
+        CandleEngine::load(&installed.path).unwrap();
+        println!(
+            "verified {id} @ {} ({} bytes, sha256 {})",
+            installed.revision, installed.bytes, installed.sha256
+        );
+    }
 }
 
 #[test]
