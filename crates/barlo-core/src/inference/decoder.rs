@@ -279,6 +279,16 @@ fn decode_card(row: &[f32], slot: Option<usize>) -> Option<Card> {
         card.label = "?".into();
         return Some(card);
     }
+    if center == "m_stone" {
+        // Stone cards have no rank or suit the player can see; only show "Stone".
+        card.kind = "playing".into();
+        card.center = "Stone".into();
+        card.label = "Stone".into();
+        card.rank = None;
+        card.suit = None;
+        card.enhancement = None;
+        return Some(card);
+    }
     if (2..=14).contains(&rank_i) && (1..=4).contains(&suit_i) {
         let rank = RANK_LABEL[rank_i as usize].to_string();
         let suit = SUIT_LABEL[suit_i as usize].to_string();
@@ -687,6 +697,28 @@ pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::ids::center_id;
+
+    #[test]
+    fn stone_card_renders_only_as_stone() {
+        let mut row = [0.0f32; 39];
+        row[0] = 1.0;
+        row[1] = (center_id("m_stone").unwrap() + 1) as f32;
+        row[2] = 9.0; // rank 9
+        row[3] = 2.0; // hearts
+        let card = decode_card(&row, Some(0)).expect("stone card");
+        assert_eq!(card.label, "Stone");
+        assert_eq!(card.center, "Stone");
+        assert!(card.rank.is_none());
+        assert!(card.suit.is_none());
+        assert!(card.enhancement.is_none());
+
+        // An ordinary enhanced playing card still shows rank/suit and enhancement.
+        row[1] = (center_id("m_bonus").unwrap() + 1) as f32;
+        let bonus = decode_card(&row, Some(0)).expect("bonus card");
+        assert_eq!(bonus.label, "9♥");
+        assert_eq!(bonus.enhancement.as_deref(), Some("Bonus"));
+    }
 
     #[test]
     fn joker_detail_reads_dynamic_ability_and_live_values() {
