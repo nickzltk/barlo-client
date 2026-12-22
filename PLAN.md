@@ -513,6 +513,16 @@ recommendation is worse than an explicit "update Barlo" message.
   architecture + observation schema; eval/play results must record schema and
   simulator commit so different schemas are never compared as if equivalent.
 
+**Supported contract matrix (this client):** format `barlo-safetensors-v1`;
+arch `policy` v1 (`d_model=384`, `layers=8`, `heads=12`, `value_bins=0`);
+runtime `candle`; obs schema `v1` (8,282 + 44 floats); action schema `v1`
+(152 ids + 32 selection verbs); env schema `v1` / sim commit
+`4475dadcdebca50653143f1a6d8185f82c69ddc3`; state `stateless`; required
+features none. Manifests without the new contract fields are accepted only as
+the explicit legacy v1 baseline. Golden parity fixtures live at
+`tests/data/parity/<arch-id>-<arch-version>/obs-<obs-schema>/golden_fixture.jsonl`
+(current: `policy-v1/obs-v1`).
+
 ---
 
 ## 7. Security & safety model (must-read)

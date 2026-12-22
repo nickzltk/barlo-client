@@ -42,7 +42,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Compatibility metadata mirrored from registry/manifest when present;
     tests for old-client/new-model gate (`format`/`min_client_version`),
     legacy v1, unsupported registry/model entry.
-- [ ] **5. Compatibility test matrix + parity fixtures**
+- [x] **5. Compatibility test matrix + parity fixtures**
   - Add rejection/backward tests for both directions and a golden parity
     fixture path per architecture + observation schema; keep existing 43-state
     fixture green.

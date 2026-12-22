@@ -54,7 +54,7 @@ mismatched recommendation.
   - full `candle` port of the Barlo policy transformer + 5-step card picker +
     HandMasker; verified **100% matching greedy actions and picks** against the
     upstream torch policy on 960 decisions across all game phases (43-state
-    smoke fixture in `tests/data/golden_fixture.jsonl`)
+    smoke fixture in `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl`)
   - signed model registry (Ed25519/Minisign verified against an embedded public
     key before parsing, including cached offline/304 copies), strict registry
     schema validation, resumable exact-size + SHA-256 verified downloads of both

@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use barlo_core::compat::ModelManifest;
 use barlo_core::inference::{Policy, PolicyInput};
 use base64::Engine;
 
@@ -24,6 +25,24 @@ fn f32_vec(b64: &str) -> Vec<f32> {
         .collect()
 }
 
+fn fixture_path_for_contract(arch_id: &str, arch_version: &str, obs_schema: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/parity")
+        .join(format!("{arch_id}-{arch_version}"))
+        .join(format!("obs-{obs_schema}"))
+        .join("golden_fixture.jsonl")
+}
+
+#[test]
+fn parity_fixture_path_is_per_architecture_and_observation_schema() {
+    let v1 = fixture_path_for_contract("policy", "v1", "v1");
+    assert!(v1.ends_with("tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl"));
+    let v2 = fixture_path_for_contract("policy", "v1", "v2");
+    assert!(v2.ends_with("tests/data/parity/policy-v1/obs-v2/golden_fixture.jsonl"));
+    assert_ne!(v1, v2);
+    assert!(v1.is_file(), "v1 fixture must exist");
+}
+
 #[test]
 fn golden_actions_and_picks_match_torch() {
     let Some(model_dir) = std::env::var_os("BARLO_TEST_MODEL_DIR") else {
@@ -31,9 +50,24 @@ fn golden_actions_and_picks_match_torch() {
         return;
     };
     let model_dir = PathBuf::from(model_dir);
+    let manifest = ModelManifest::parse_bytes(
+        &std::fs::read(model_dir.join("model.json")).expect("read model.json"),
+    )
+    .expect("validate model manifest");
     let policy = Policy::load(&model_dir).expect("load exported policy");
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data/golden_fixture.jsonl");
+    let fixture = fixture_path_for_contract(
+        &manifest.arch.id,
+        &manifest.arch.version,
+        &manifest.obs_schema,
+    );
+    assert!(
+        fixture.is_file(),
+        "no golden parity fixture for arch {} {} / obs {} at {}",
+        manifest.arch.id,
+        manifest.arch.version,
+        manifest.obs_schema,
+        fixture.display()
+    );
     let text = std::fs::read_to_string(&fixture).expect("read golden fixture");
 
     let mut total = 0usize;

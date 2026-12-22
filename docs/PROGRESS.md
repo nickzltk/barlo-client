@@ -12,7 +12,7 @@ leg is still pending.
 | Item | Status | Notes |
 |---|---|---|
 | Sim embed spike | ✅ Done | `vendor/antezero-sim` (upstream commit `4475dad…`, MIT) with additive `BalEnv::from_game`. `tests/observation.rs` checks byte-identical obs/sel/mask/specs/hctx between live env buffers and `Game::from_dump` → `from_game` on multiple seeds/states, including blind-select not being auto-advanced. |
-| Policy port spike (candle) | ✅ Done | `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}`. Verified against upstream torch policy: **960/960 actions and 960/960 picks identical** across blind select, hand select, shop, all five pack types (barlo-green, 8 seeded games). Value logits max abs diff ~1e-5. 43-state golden fixture committed at `tests/data/golden_fixture.jsonl`; script to regenerate in `scripts/make_golden.py`. |
+| Policy port spike (candle) | ✅ Done | `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}`. Verified against upstream torch policy: **960/960 actions and 960/960 picks identical** across blind select, hand select, shop, all five pack types (barlo-green, 8 seeded games). Value logits max abs diff ~1e-5. 43-state golden fixture committed at `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl`; script to regenerate in `scripts/make_golden.py`. |
 | Weight export | ✅ Done (in barlo repo) | `scripts/export_inference.py` moved to the public `barlo` repo; writes `model.safetensors` + `model.json` from `model.pt` (torch state-dict names preserved, manifest with source/safetensors hashes, config, tensor manifest, model_id). Publishing/CI (`publish-model.yml`, `scripts/publish_model.py`) uploads both files, verifies the HF tree, updates + signs `models/registry.json` (PLAN §5.4.2/§8). |
 | Mod spike (real Balatro) | 🟡 Linux/Proton leg passed; Windows leg pending | Linux laptop (Balatro 1.0.1o via Steam Proton 11, Plasma deck, barlo-green): fixed Proton install to use Windows `winmm.dll` + `AppData/Roaming/Balatro/Mods`; mod loaded and 720 unique settled dumps across 2 runs parsed with 0 app errors, 282 recommendations 25.6–42.4 ms (avg 35.4 ms). Covered `BLIND_SELECT`, `SELECTING_HAND`, `SHOP`, all 5 pack types, and face-down cards (The Wheel); no hidden info shown; heartbeat stable; stale after >10 s; uninstall removed `winmm.dll`/mod/config/manifest (left `barlo_state.json` + Lovely runtime `Mods/lovely` — noted). Windows leg still required before ✅. |
 | Tauri spike | ✅ Done | Tauri 2 shell compiles (`cargo check -p barlo-client`) with background watcher, registry fetch, model download/import, Ask button, mod install/uninstall, settings and logs. |
@@ -33,6 +33,38 @@ leg is still pending.
 | CI | ✅ Added | `.github/workflows/ci.yml` (fmt, clippy -D warnings, tests, Tauri check across 3 OS), `parity.yml` (downloads pinned model, exports safetensors, runs golden parity gate), `release.yml` (unsigned installers + checksums + attestations). |
 | Real-game/manual verification | 🟡 In progress | Linux/Proton leg passed (see Phase 0 row). T3 checklist written (`scripts/clean_vm_checklist.md`); remaining: execute Windows/macOS legs. |
 | MacOS/Lovely launch | ✅ Implemented (Mac test pending) | Lovely on macOS requires launching via `run_lovely_macos.sh`; T4 option (a) adds a **Launch Balatro (Lovely)** button (Play/Setup) backed by the `launch_game_lovely` Tauri command. Real macOS verification is in `scripts/clean_vm_checklist.md`. |
+
+## Model/client compatibility matrix (2026-12-22)
+
+The client fails closed before downloading/loading/running a model whose
+contract it does not understand (`barlo/CONTRACTS.md` protocol; `PLAN.md`
+§6.1). Current supported matrix:
+
+| Contract | Supported by this client | Enforcement |
+|---|---|---|
+| Artifact format (C6) | `barlo-safetensors-v1` | registry `format` gate + `ModelManifest` validation |
+| Architecture (C3) | `policy` `v1` (`d_model=384`, `layers=8`, `heads=12`, scalar `value_bins=0`) | manifest arch/config validation + `Policy::load` |
+| Runtime | `candle` (Rust CPU) | manifest `runtime` validation |
+| Observation (C1) | `v1` — 8,282 floats + 44 selection floats | manifest `obs_schema` + inference `validate_input` |
+| Actions (C2) | `v1` — 152 action ids + 32 selection verbs | manifest `action_schema` + `validate_action_schema` + decoder |
+| Environment (C5) | `v1` — sim commit `4475dadcdebca50653143f1a6d8185f82c69ddc3` | manifest `env_schema`/`sim_commit` + pinned vendored sim |
+| State | stateless | manifest `state`; stateful models rejected |
+| Required features | none | manifest `required_features`; unknown required features rejected |
+| Legacy manifests | v1 baseline (no new contract fields) | accepted only after full legacy format/arch/config/tensor validation |
+
+- Old client + new model: protected by the already-shipped `format` and
+  `min_client_version` registry gates; incompatible models must bump one of
+  them. Incompatible revisions are not advertised as updates and never
+  auto-replace a working cached compatible revision.
+- New client + old model: legacy v1 manifests are accepted as the explicit v1
+  baseline; future incompatible contracts must either get versioned
+  encoder/decoder support or be refused.
+- Golden parity fixtures live per architecture + observation schema at
+  `tests/data/parity/<arch-id>-<arch-version>/obs-<obs-schema>/golden_fixture.jsonl`
+  (current: `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl`).
+- Compatibility tests: `crates/barlo-core/tests/compat_matrix.rs`,
+  `crates/barlo-core/src/compat.rs`, `crates/barlo-core/tests/models.rs`,
+  `crates/barlo-core/src/inference/engine.rs` and `tests/parity.rs`.
 
 ## Phase 2 — Ship v1.0 (not started)
 
@@ -56,7 +88,7 @@ Not planned now (PLAN §10).
   the next publish run adds `safetensors_*`, `model_json_*`, `format`, and
   `min_client_version`; the client rejects unsigned registries, so the signed
   `registry.json.minisig` must be pushed with the registry.
-- Golden fixture in `tests/data/golden_fixture.jsonl` is a 43-state smoke
+- Golden fixture in `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl` is a 43-state smoke
   corpus (~1.9 MB). The full 960-state corpus was generated and verified
   locally; publish it as a pinned release asset for CI when the release exists.
 - The companion mod reads `barlo_config.json` from Balatro's save directory via
