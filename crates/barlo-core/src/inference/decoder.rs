@@ -89,7 +89,8 @@ pub struct StateSummary {
     pub run_won: bool,
     /// Slots in `hand` that are forced into the selection (boss blind).
     pub forced: Vec<usize>,
-    /// Hand slots highlighted by the recommendation (filled by the engine/UI).
+    /// Slots in the recommendation's pick area (`hand` or `jokers`) highlighted
+    /// by the engine/UI.
     pub highlighted: Vec<usize>,
 }
 
@@ -384,20 +385,74 @@ pub struct FriendlyAction {
     pub picked: Vec<String>,
     pub label: String,
     pub action_type: String,
+    /// Which state area `picks` index into: `"hand"`, `"jokers"` or `"none"`.
+    #[serde(default)]
+    pub pick_area: String,
 }
 
-/// Render a friendly label for an action and its hand-card picks.
+/// Apply `ACT_REORDER_JOKERS` semantics: the picked joker positions move to
+/// the front in pick order; the remaining jokers keep their relative order
+/// behind them. Returns the picked labels (in pick order) and the full
+/// resulting joker order as `#position label` strings (1-based positions in
+/// the current order, so duplicate jokers stay distinguishable).
+fn reorder_joker_labels(picks: &[i32], jokers: &[Card]) -> (Vec<String>, Vec<String>) {
+    let n = jokers.len();
+    let mut seen = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut picked = Vec::new();
+    for &p in picks {
+        let Ok(i) = usize::try_from(p) else {
+            continue;
+        };
+        if i < n && !seen[i] {
+            seen[i] = true;
+            order.push(i);
+            picked.push(format!("#{} {}", i + 1, jokers[i].label));
+        }
+    }
+    for (i, used) in seen.iter().enumerate() {
+        if !used {
+            order.push(i);
+        }
+    }
+    let full = order
+        .into_iter()
+        .map(|i| format!("#{} {}", i + 1, jokers[i].label))
+        .collect();
+    (picked, full)
+}
+
+/// Render a friendly label for an action and its picks.
 pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -> FriendlyAction {
     let names = action_names();
     let action_name = names
         .get(action_index)
         .cloned()
         .unwrap_or_else(|| format!("ACTION_{action_index}"));
-    let picked: Vec<String> = picks
-        .iter()
-        .filter(|&&i| i >= 0)
-        .filter_map(|&i| state.hand.get(i as usize).map(|c| c.label.clone()))
-        .collect();
+    let pick_area = if action_name == "REORDER_JOKERS" {
+        "jokers"
+    } else if action_name == "PLAY"
+        || action_name == "DISCARD"
+        || action_name.starts_with("PLAY_")
+        || action_name.starts_with("USE_CONS_")
+        || action_name.starts_with("PICK_")
+        || action_name.starts_with("BUY_USE_")
+    {
+        "hand"
+    } else {
+        "none"
+    };
+    let picked: Vec<String> = if pick_area == "hand" {
+        picks
+            .iter()
+            .filter(|&&i| i >= 0)
+            .filter_map(|&i| state.hand.get(i as usize).map(|c| c.label.clone()))
+            .collect()
+    } else if pick_area == "jokers" {
+        reorder_joker_labels(picks, &state.jokers).0
+    } else {
+        Vec::new()
+    };
 
     let action_type = if action_name == "PLAY" || action_name.starts_with("PLAY_") {
         "play"
@@ -498,10 +553,11 @@ pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -
             "REROLL" => "Reroll shop".into(),
             "SKIP_PACK" => "Skip pack".into(),
             "REORDER_JOKERS" => {
-                if picked.is_empty() {
+                let (_, full) = reorder_joker_labels(picks, &state.jokers);
+                if full.is_empty() {
                     "Reorder jokers".into()
                 } else {
-                    format!("Reorder jokers: {card_list}")
+                    format!("Reorder jokers to: {}", full.join(" → "))
                 }
             }
             _ => action_name.clone(),
@@ -514,5 +570,6 @@ pub fn decode_action(action_index: usize, picks: &[i32], state: &StateSummary) -
         picked,
         label,
         action_type,
+        pick_area: pick_area.to_string(),
     }
 }

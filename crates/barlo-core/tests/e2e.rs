@@ -63,9 +63,18 @@ fn state_file_to_friendly_recommendation() {
     assert!(rec.confidence > 0.0 && rec.confidence <= 1.0);
     assert!(rec.value.is_finite());
     assert!(!rec.state.highlighted.is_empty());
-    // Every highlighted card index points at a visible hand card.
+    // Every highlighted index points into the action's pick area.
+    let pick_len = if rec.action.pick_area == "jokers" {
+        rec.state.jokers.len()
+    } else {
+        rec.state.hand.len()
+    };
     for &i in &rec.state.highlighted {
-        assert!(i < rec.state.hand.len(), "highlight index {i} out of range");
+        assert!(
+            i < pick_len,
+            "highlight index {i} out of range for pick_area {}",
+            rec.action.pick_area
+        );
     }
     // The recommendation never leaks face-down cards.
     for card in &rec.state.hand {

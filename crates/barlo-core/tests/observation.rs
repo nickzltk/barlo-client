@@ -1,5 +1,6 @@
 use barlo_core::inference::{
-    PolicyInput, decode_action, decode_state, eval_config, observation_from_game,
+    Card, PolicyInput, action_names, decode_action, decode_state, eval_config,
+    observation_from_game,
 };
 use sim::Game;
 use sim::balatro::BalEnv;
@@ -81,15 +82,75 @@ fn decoder_renders_friendly_state_and_actions() {
     let leave = decode_action(6, &[], &state);
     assert_eq!(leave.label, "Leave shop");
     assert_eq!(leave.action, "END_SHOP");
+    assert_eq!(leave.pick_area, "none");
 
     let select = decode_action(2, &[], &state);
     assert!(select.label.starts_with("Select blind:"));
+    assert_eq!(select.pick_area, "none");
 
     let play = decode_action(141, &[0, 1], &state);
     assert_eq!(play.action, "PLAY_FLUSH_FIVE");
     assert!(play.label.starts_with("Play Flush Five"));
+    assert_eq!(play.pick_area, "hand");
     let discard = decode_action(1, &[0], &state);
     assert!(discard.label.starts_with("Discard: "));
+    assert_eq!(discard.pick_area, "hand");
+
+    // REORDER_JOKERS picks are joker positions moved to the front in pick
+    // order, not hand-card positions.
+    let mut joker_state = state.clone();
+    let joker = |label: &str| Card {
+        kind: "card".into(),
+        center: "j_test".into(),
+        label: label.into(),
+        face_down: false,
+        debuff: false,
+        edition: String::new(),
+        seal: String::new(),
+        eternal: false,
+        perishable: 0,
+        rental: false,
+        cost: 0.0,
+        sell: 0.0,
+        rank: None,
+        suit: None,
+        enhancement: None,
+        slot: None,
+    };
+    joker_state.jokers = vec![joker("Blueprint"), joker("Brainstorm"), joker("Popcorn")];
+    let reorder_idx = action_names()
+        .iter()
+        .position(|n| n == "REORDER_JOKERS")
+        .unwrap();
+    let reorder = decode_action(reorder_idx, &[1, 0, 2], &joker_state);
+    assert_eq!(reorder.action, "REORDER_JOKERS");
+    assert_eq!(reorder.pick_area, "jokers");
+    assert_eq!(
+        reorder.picked,
+        vec!["#2 Brainstorm", "#1 Blueprint", "#3 Popcorn"]
+    );
+    assert_eq!(
+        reorder.label,
+        "Reorder jokers to: #2 Brainstorm → #1 Blueprint → #3 Popcorn"
+    );
+
+    // With more than five jokers only five move to the front; the rest keep
+    // their relative order behind them.
+    joker_state.jokers = vec![
+        joker("A"),
+        joker("B"),
+        joker("C"),
+        joker("D"),
+        joker("E"),
+        joker("F"),
+        joker("G"),
+    ];
+    let reorder = decode_action(reorder_idx, &[6, 4, 2, 1, 0], &joker_state);
+    assert_eq!(
+        reorder.label,
+        "Reorder jokers to: #7 G → #5 E → #3 C → #2 B → #1 A → #4 D → #6 F"
+    );
+    assert_eq!(reorder.picked, vec!["#7 G", "#5 E", "#3 C", "#2 B", "#1 A"]);
 
     // Decoding never exposes raw face-down cards from the dump: a synthetic
     // face-down hand row renders as "?".

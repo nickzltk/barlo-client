@@ -450,8 +450,20 @@ function cardsArea(title, groupName, list, summary, highlighted, forced, opts) {
   return html;
 }
 
+function actionPickArea(action) {
+  if (!action) return "none";
+  if (action.pick_area) return action.pick_area;
+  if (action.action === "REORDER_JOKERS") return "jokers";
+  return action.picks && action.picks.length ? "hand" : "none";
+}
+
 function stateSummaryHtml(summary, rec) {
-  const highlighted = new Set(rec && rec.action && rec.action.picks ? rec.action.picks.filter((p) => p >= 0) : []);
+  const pickArea = actionPickArea(rec && rec.action);
+  const highlighted =
+    pickArea !== "none" && rec && rec.action && rec.action.picks
+      ? new Set(rec.action.picks.filter((p) => p >= 0))
+      : new Set();
+  const areaHighlighted = (area) => (area === pickArea ? highlighted : new Set());
   const forced = new Set(summary.forced || []);
   const cleared = summary.blind_chips > 0 ? Math.min(100, Math.round((summary.chips / summary.blind_chips) * 100)) : 0;
   let html = `
@@ -475,13 +487,13 @@ function stateSummaryHtml(summary, rec) {
         <div class="stat"><div class="k">Jokers</div><div class="v">${summary.jokers.length} <span class="muted small">/ ${esc(summary.joker_slots)}</span></div></div>
         <div class="stat"><div class="k">Deck</div><div class="v small">${esc(summary.deck_size)} cards</div></div>
       </div>
-      ${cardsArea("Your hand", "hand", summary.hand, summary, highlighted, forced)}
-      ${cardsArea("Jokers", "jokers", summary.jokers, summary, highlighted, forced)}
-      ${cardsArea("Consumables", "consumables", summary.consumables, summary, highlighted, forced)}
-      ${cardsArea("Shop", "shop", summary.shop, summary, highlighted, forced)}
-      ${cardsArea("Booster packs", "boosters", summary.boosters, summary, highlighted, forced)}
-      ${cardsArea("Vouchers", "vouchers", summary.vouchers, summary, highlighted, forced)}
-      ${cardsArea("Pack cards", "pack", summary.pack, summary, highlighted, forced)}
+      ${cardsArea("Your hand", "hand", summary.hand, summary, areaHighlighted("hand"), forced)}
+      ${cardsArea("Jokers", "jokers", summary.jokers, summary, areaHighlighted("jokers"), forced)}
+      ${cardsArea("Consumables", "consumables", summary.consumables, summary, areaHighlighted("consumables"), forced)}
+      ${cardsArea("Shop", "shop", summary.shop, summary, areaHighlighted("shop"), forced)}
+      ${cardsArea("Booster packs", "boosters", summary.boosters, summary, areaHighlighted("boosters"), forced)}
+      ${cardsArea("Vouchers", "vouchers", summary.vouchers, summary, areaHighlighted("vouchers"), forced)}
+      ${cardsArea("Pack cards", "pack", summary.pack, summary, areaHighlighted("pack"), forced)}
       ${summary.hand_levels && Object.keys(summary.hand_levels).length ? `
         <div class="area"><div class="area-title">Hand levels</div>
         <div class="row small muted">${Object.entries(summary.hand_levels).slice(0, 6).map(([name, lv]) => `<span class="badge">${esc(name)} lv ${esc(lv.level)} (${Math.round(lv.chips)}×${lv.mult})</span>`).join(" ")}</div></div>` : ""}

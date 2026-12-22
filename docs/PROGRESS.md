@@ -62,12 +62,18 @@ Not planned now (PLAN §10).
 - The companion mod reads `barlo_config.json` from Balatro's save directory via
   `love.filesystem` (a copy is also kept in the mod folder); the app writes it
   there through the Setup/Settings controls.
-- T1 findings from the Linux/Proton real-game session (not fixed yet; some may
-  be model issues rather than client issues):
+- T1 findings from the Linux/Proton real-game session (some may be model
+  issues rather than client issues). Client fix C1 (`REORDER_JOKERS` decoding/
+  highlighting/order label) is done (2026-12-22); C2 (HUD dynamic joker values)
+  and C3 (uninstall residue) remain open:
   - `REORDER_JOKERS` is ambiguous and very frequent. The label never states the
     target order; with two jokers either order produces the same instruction.
     In later states it highlighted hand cards and/or all jokers with no clear
-    action (possibly hand or joker reordering).
+    action (possibly hand or joker reordering). **Fixed in the client
+    (2026-12-22):** picks now map to joker positions, the label shows the full
+    resulting order (`#pos label → …`), and only the jokers area is
+    highlighted (`tests/observation.rs` covers 3- and 7-joker cases). The
+    model-side over-selection is tracked in `barlo-internal` M1.
   - The same generic `REORDER_JOKERS` prompt appeared when the model may have
     wanted to skip or act in a pack: second pick of a mega Standard pack,
     Celestial/Planet pack, an Arcana pack (where it later correctly picked
