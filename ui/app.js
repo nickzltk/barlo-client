@@ -36,6 +36,13 @@ const S = {
   autoAskRetry: false,
   showPerDeck: false,
   modelInfo: null,
+  sidebarCollapsed: (() => {
+    try {
+      return localStorage.getItem("barlo-sidebar-collapsed") === "1";
+    } catch (_) {
+      return false;
+    }
+  })(),
   lastSig: "",
   toastTimer: null,
 };
@@ -432,6 +439,15 @@ const actions = {
     }
     renderIfChanged(true);
   },
+  toggleSidebar() {
+    S.sidebarCollapsed = !S.sidebarCollapsed;
+    try {
+      localStorage.setItem("barlo-sidebar-collapsed", S.sidebarCollapsed ? "1" : "0");
+    } catch (_) {
+      // ignore storage failures
+    }
+    renderIfChanged(true);
+  },
   goModels() {
     S.tab = "models";
     renderIfChanged(true);
@@ -510,41 +526,41 @@ function cardSubTags(card) {
 }
 
 function playingCardHtml(card, index, opts) {
+  opts = opts || {};
   const classes = ["playing-card"];
   if (card.kind === "hidden") classes.push("hidden");
   if (card.kind === "playing" && isRedSuit(card.suit)) classes.push("red");
-  if (opts && opts.highlighted && opts.highlighted.has(index)) classes.push("highlight");
-  if (opts && opts.forced && opts.forced.has(index)) classes.push("forced");
+  if (opts.selected) classes.push("selected");
+  if (opts.forced) classes.push("forced");
   if (card.debuff) classes.push("dim");
   const tags = cardSubTags(card);
   const sub = tags.length ? `<span class="sub-tag">${esc(tags[0])}</span>` : "";
   const label = card.kind === "hidden" ? "?" : card.label || card.center || "?";
-  return `<div class="${classes.join(" ")}" title="${esc(card.center)}${tags.length ? " · " + esc(tags.join(", ")) : ""}">${esc(label)}${sub}</div>`;
+  const badge = opts.orderPos ? `<span class="order-badge">${esc(opts.orderPos)}</span>` : "";
+  const from = opts.from && opts.from !== index + 1 ? ` · hand #${opts.from}` : "";
+  return `<div class="${classes.join(" ")}" title="${esc(card.center)}${tags.length ? " · " + esc(tags.join(", ")) : ""}${from}">${badge}${esc(label)}${sub}</div>`;
 }
 
 function entityCardHtml(card, index, opts) {
+  opts = opts || {};
   const classes = ["entity-card"];
-  if (opts && opts.highlighted && opts.highlighted.has(index)) classes.push("highlight");
-  const tags = cardSubTags(card);
-  const sub = [card.edition, card.seal ? card.seal + " seal" : "", card.enhancement, tags.filter((t) => !["foil", "holo", "polychrome", "negative"].includes(t)).join(" ")].filter(Boolean).join(" · ");
-  const cost = card.cost !== undefined && card.cost !== null && opts && opts.showCost ? ` · $${card.cost}` : "";
-  return `<div class="${classes.join(" ")}" title="${esc(tags.join(", "))}">${esc(card.label || card.center || "card")}<span class="sub-tag">${esc(sub + cost)}</span></div>`;
-}
-
-function cardsArea(title, groupName, list, summary, highlighted, forced, opts) {
-  if (!list || list.length === 0) return "";
-  let html = `<div class="area"><div class="area-title">${esc(title)} <span class="badge">${list.length}</span></div><div class="cards">`;
-  list.forEach((card, i) => {
-    if (groupName === "hand") {
-      html += playingCardHtml(card, i, { highlighted, forced });
-    } else if (groupName === "pack" || groupName === "shop") {
-      html += entityCardHtml(card, i, { highlighted, showCost: true });
-    } else {
-      html += entityCardHtml(card, i, { highlighted });
-    }
-  });
-  html += "</div></div>";
-  return html;
+  if (opts.group) classes.push("group-" + opts.group);
+  if (opts.selected) classes.push("selected");
+  const meta = [];
+  if (card.edition) meta.push(card.edition);
+  if (card.seal) meta.push(card.seal + " seal");
+  if (card.enhancement) meta.push(card.enhancement);
+  if (card.debuff) meta.push("debuffed");
+  if (card.eternal) meta.push("eternal");
+  if (card.rental) meta.push("rental");
+  if (card.perishable > 0) meta.push("perishable " + card.perishable);
+  const detail = card.detail ? `<span class="entity-detail">${esc(card.detail)}</span>` : "";
+  const metaText = meta.join(" · ");
+  const showCost = opts.showCost && card.cost !== undefined && card.cost !== null;
+  const cost = showCost ? `<span class="cost-badge">$${esc(card.cost)}</span>` : "";
+  const badge = opts.orderPos ? `<span class="order-badge">${esc(opts.orderPos)}</span>` : "";
+  const tip = [card.center, card.detail, metaText].filter(Boolean).join(" · ");
+  return `<div class="${classes.join(" ")}" title="${esc(tip)}">${badge}<div class="entity-title">${esc(card.label || card.center || "card")}${cost}</div>${detail}${metaText ? `<span class="sub-tag">${esc(metaText)}</span>` : ""}</div>`;
 }
 
 function actionPickArea(action) {
@@ -556,59 +572,9 @@ function actionPickArea(action) {
 
 function actionHighlightIndices(action) {
   if (!action) return [];
-  if (action.action === "REORDER_JOKERS") {
-    return (action.picks || []).filter((p) => p >= 0);
-  }
-  if (action.order && action.order.length) {
-    return action.order.map((s) => s.from - 1).filter((i) => i >= 0);
-  }
+  if (action.action === "REORDER_JOKERS") return (action.picks || []).filter((p) => p >= 0);
+  if (action.order && action.order.length) return action.order.map((s) => s.from - 1).filter((i) => i >= 0);
   return (action.picks || []).filter((p) => p >= 0);
-}
-
-function stateSummaryHtml(summary, rec) {
-  const pickArea = actionPickArea(rec && rec.action);
-  const highlighted = new Set(pickArea !== "none" ? actionHighlightIndices(rec && rec.action) : []);
-  const areaHighlighted = (area) => (area === pickArea ? highlighted : new Set());
-  const forced = new Set(summary.forced || []);
-  const cleared = summary.blind_chips > 0 ? Math.min(100, Math.round((summary.chips / summary.blind_chips) * 100)) : 0;
-  let html = `
-    <div class="card">
-      <div class="row spread" style="margin-bottom:12px">
-        <div>
-          <h2 style="margin:0">${esc(phaseName(summary.phase))}</h2>
-          <div class="muted small">Ante ${esc(summary.ante)} · Round ${esc(summary.round)} · ${esc(summary.blind || "Blind")}${summary.is_boss ? " (Boss)" : ""}</div>
-        </div>
-        <div class="row">
-          ${summary.blind_disabled ? '<span class="badge good">Blind disabled</span>' : ""}
-          <span class="badge">${esc(summary.deck_key.replace("b_", "").replaceAll("_", " "))}</span>
-          <span class="badge gold">${esc(summary.stake_name || "Stake " + summary.stake)}</span>
-        </div>
-      </div>
-      <div class="stat-grid">
-        <div class="stat"><div class="k">Blind score</div><div class="v">${Math.round(summary.chips)} <span class="muted small">/ ${Math.round(summary.blind_chips)}</span></div><div class="meter"><div style="width:${cleared}%"></div></div></div>
-        <div class="stat"><div class="k">Hands left</div><div class="v">${esc(summary.hands_left)}</div></div>
-        <div class="stat"><div class="k">Discards left</div><div class="v">${esc(summary.discards_left)}</div></div>
-        <div class="stat"><div class="k">Money</div><div class="v">$${esc(summary.dollars)}</div></div>
-        <div class="stat"><div class="k">Jokers</div><div class="v">${summary.jokers.length} <span class="muted small">/ ${esc(summary.joker_slots)}</span></div></div>
-        <div class="stat"><div class="k">Deck</div><div class="v small">${esc(summary.deck_size)} cards</div></div>
-      </div>
-      ${summary.phase && summary.phase.endsWith("_pack") ? `<div class="row" style="margin-top:10px">
-        <span class="badge gold">${esc(summary.pack_choices)} pick${summary.pack_choices === 1 ? "" : "s"} left</span>
-        <span class="badge">You can also skip the rest of the pack</span>
-      </div>` : ""}
-      ${summary.consumables && summary.consumables.some((c) => c.center === "c_fool") ? `<div class="banner info" style="margin-top:10px">The Fool will create: <strong>${esc(summary.last_tarot_planet || "unknown")}</strong></div>` : ""}
-      ${cardsArea("Your hand", "hand", summary.hand, summary, areaHighlighted("hand"), forced)}
-      ${cardsArea("Jokers", "jokers", summary.jokers, summary, areaHighlighted("jokers"), forced)}
-      ${cardsArea("Consumables", "consumables", summary.consumables, summary, areaHighlighted("consumables"), forced)}
-      ${cardsArea("Shop", "shop", summary.shop, summary, areaHighlighted("shop"), forced)}
-      ${cardsArea("Booster packs", "boosters", summary.boosters, summary, areaHighlighted("boosters"), forced)}
-      ${cardsArea("Vouchers", "vouchers", summary.vouchers, summary, areaHighlighted("vouchers"), forced)}
-      ${cardsArea("Pack cards", "pack", summary.pack, summary, areaHighlighted("pack"), forced)}
-      ${summary.hand_levels && Object.keys(summary.hand_levels).length ? `
-        <div class="area"><div class="area-title">Hand levels</div>
-        <div class="row small muted">${Object.entries(summary.hand_levels).slice(0, 6).map(([name, lv]) => `<span class="badge">${esc(name)} lv ${esc(lv.level)} (${Math.round(lv.chips)}×${lv.mult})</span>`).join(" ")}</div></div>` : ""}
-    </div>`;
-  return html;
 }
 
 function actionOrderHtml(action) {
@@ -623,33 +589,300 @@ function actionOrderHtml(action) {
       return `<div class="order-slot ${moved ? "moved" : ""}"><span class="slot-num">${i + 1}</span><span class="slot-label">${esc(slot.label)}</span>${from}</div>`;
     })
     .join("");
-  return `<div class="area-title" style="margin-top:2px">${esc(title)}</div><div class="order-row">${slots}</div>`;
+  return `<div class="order-title">${esc(title)}</div><div class="order-row">${slots}</div>`;
 }
 
-function recommendationHtml(rec, dashboard) {
-  const model = dashboard.models.find((m) => m.id === rec.model_id);
-  const modelName = rec.model_display_name || rec.model_id;
-  const headline = model && model.headline ? model.headline : "";
-  const conf = Math.min(100, Math.max(0, rec.confidence * 100));
-  const confLabel = conf >= 1 ? conf.toFixed(1) + "%" : conf.toFixed(2) + "%";
-  const typeLabels = { play: "Play a hand", discard: "Discard", shop: "Shop action", other: "Action" };
-  const type = typeLabels[rec.action.action_type] || "Action";
-  return `
-    <div class="card recommendation">
-      <div class="row spread">
-        <h3 style="margin:0;color:#f1e2b4">What Barlo would do</h3>
-      </div>
-       <div class="rec-label">${esc(rec.action.label)}</div>
-      ${actionOrderHtml(rec.action)}
-      <div class="rec-meta">
-        <span class="badge">Confidence ${esc(confLabel)}</span>
+function actionTargetIndex(action, prefixes) {
+  if (!action) return -1;
+  for (const prefix of prefixes) {
+    if (action.action.startsWith(prefix)) {
+      const rest = action.action.slice(prefix.length);
+      if (/^\d+$/.test(rest)) return Number(rest);
+    }
+  }
+  return -1;
+}
 
-        <span class="badge">${Number(rec.inference_ms).toFixed(0)} ms on this PC</span>
-      </div>
-      <div class="meter" title="Model confidence in this action"><div style="width:${conf}%"></div></div>
-    </div>`
-		//<span class="badge">Critic value ${rec.value >= 0 ? "+" : ""}${Number(rec.value).toFixed(1)}</span>
-		;
+function selectedEntityIndex(action, group) {
+  if (!action) return -1;
+  if (group === "jokers") return actionTargetIndex(action, ["SELL_JOKER_"]);
+  if (group === "consumables") return actionTargetIndex(action, ["USE_CONS_", "SELL_CONS_"]);
+  if (group === "shop") return actionTargetIndex(action, ["BUY_USE_", "BUY_"]);
+  if (group === "boosters") return actionTargetIndex(action, ["OPEN_"]);
+  if (group === "vouchers") return actionTargetIndex(action, ["REDEEM_"]);
+  if (group === "pack") return actionTargetIndex(action, ["PICK_"]);
+  return -1;
+}
+
+function recActions(rec) {
+  const list = [];
+  if (rec && rec.action) list.push(rec.action);
+  if (rec && rec.alternate_action && rec.alternate_action.action) list.push(rec.alternate_action.action);
+  return list;
+}
+
+function actionForArea(rec, area) {
+  return recActions(rec).find((a) => actionPickArea(a) === area) || null;
+}
+
+function reorderAction(rec) {
+  return recActions(rec).find((a) => a.action === "REORDER_JOKERS") || null;
+}
+
+function selectedEntityIndexFor(rec, group) {
+  for (const a of recActions(rec)) {
+    const idx = selectedEntityIndex(a, group);
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
+
+function jokersRowHtml(summary, rec) {
+  const jokers = summary.jokers || [];
+  if (!jokers.length) return "";
+  const reorder = reorderAction(rec);
+  let slots = [];
+  if (reorder && reorder.order && reorder.order.length) {
+    const seen = new Set();
+    for (const slot of reorder.order) {
+      const idx = slot.from - 1;
+      if (jokers[idx] && !seen.has(idx)) {
+        seen.add(idx);
+        slots.push({ card: jokers[idx], from: slot.from });
+      }
+    }
+    jokers.forEach((card, i) => {
+      if (!seen.has(i)) slots.push({ card, from: i + 1 });
+    });
+  } else {
+    slots = jokers.map((card, i) => ({ card, from: i + 1 }));
+  }
+  const sellIdx = selectedEntityIndexFor(rec, "jokers");
+  const html = slots
+    .map((slot, i) => {
+      const moved = !!reorder && slot.from !== i + 1;
+      return entityCardHtml(slot.card, slot.from - 1, {
+        group: "jokers",
+        selected: reorder ? moved : sellIdx === slot.from - 1,
+        orderPos: reorder ? i + 1 : null,
+      });
+    })
+    .join("");
+  return `<div class="table-row jokers-row"><div class="table-row-title">Jokers <span class="badge">${jokers.length} / ${esc(summary.joker_slots)}</span></div><div class="cards">${html}</div></div>`;
+}
+
+function entityRowHtml(title, group, list, rec, opts) {
+  opts = opts || {};
+  if (!list || !list.length) return "";
+  const selected = selectedEntityIndexFor(rec, group);
+  const cards = list
+    .map((card, i) =>
+      entityCardHtml(card, i, {
+        group,
+        selected: selected === i,
+        showCost: group === "shop" || group === "boosters" || group === "vouchers",
+      })
+    )
+    .join("");
+  return `<div class="table-row ${esc(group)}-row"><div class="table-row-title">${esc(title)} <span class="badge">${list.length}</span></div><div class="cards">${cards}</div></div>`;
+}
+
+function handRowHtml(summary, rec) {
+  const hand = summary.hand || [];
+  if (!hand.length) return "";
+  const forced = new Set(summary.forced || []);
+  const handAction = actionForArea(rec, "hand");
+  let ordered = [];
+  if (handAction) {
+    if (handAction.order && handAction.order.length) {
+      ordered = handAction.order.map((slot) => ({ idx: slot.from - 1 }));
+    } else {
+      ordered = actionHighlightIndices(handAction).map((idx) => ({ idx }));
+    }
+  }
+  const seen = new Set();
+  ordered = ordered.filter((o) => {
+    if (o.idx < 0 || o.idx >= hand.length || seen.has(o.idx)) return false;
+    seen.add(o.idx);
+    return true;
+  });
+  const selectedHtml = ordered
+    .map((o, pos) =>
+      playingCardHtml(hand[o.idx], o.idx, {
+        selected: true,
+        forced: forced.has(o.idx),
+        orderPos: pos + 1,
+        from: o.idx + 1,
+      })
+    )
+    .join("");
+  const remainingHtml = hand
+    .map((card, i) => ({ card, i }))
+    .filter(({ i }) => !seen.has(i))
+    .map(({ card, i }) => playingCardHtml(card, i, { forced: forced.has(i) }))
+    .join("");
+  return `<div class="table-row hand-row"><div class="table-row-title">Your hand <span class="badge">${hand.length}</span></div><div class="hand-cards">${selectedHtml ? `<div class="selected-cards">${selectedHtml}</div>` : ""}${remainingHtml ? `<div class="remaining-cards ${selectedHtml ? "dimmed" : ""}">${remainingHtml}</div>` : ""}</div></div>`;
+}
+
+function tableHintsHtml(summary) {
+  const hints = [];
+  if (summary.phase && summary.phase.endsWith("_pack")) {
+    hints.push(`<span class="table-hint gold">${esc(summary.pack_choices)} pick${summary.pack_choices === 1 ? "" : "s"} left</span>`);
+    hints.push(`<span class="table-hint">You can also skip the rest of the pack</span>`);
+  }
+  if (summary.forced && summary.forced.length) {
+    hints.push(`<span class="table-hint gold">Highlighted hand cards are forced by the boss blind</span>`);
+  }
+  if (summary.consumables && summary.consumables.some((c) => c.center === "c_fool")) {
+    hints.push(`<span class="table-hint">The Fool will create: <strong>${esc(summary.last_tarot_planet || "unknown")}</strong></span>`);
+  }
+  if (!hints.length) return "";
+  return `<div class="table-hints">${hints.join("")}</div>`;
+}
+
+function recBoxHtml(rec, dash) {
+  if (!rec) {
+    const msg = S.busy.ask ? "Thinking…" : "Press Ask Barlo to see what the model would do.";
+    return `<div class="recommendation-box idle"><div class="rec-kicker">Barlo</div><div class="rec-main-label rec-idle-label">${esc(msg)}</div>${askErrorHtml(S.askError)}</div>`;
+  }
+  const primary = rec.action;
+  const alt = rec.alternate_action;
+  const pct = (v) => {
+    const conf = Math.min(100, Math.max(0, Number(v || 0) * 100));
+    return conf >= 1 ? conf.toFixed(1) + "%" : conf.toFixed(2) + "%";
+  };
+  const altHtml = alt
+    ? `<div class="alt-recommendation">
+        <div class="rec-kicker">Best non-reorder option</div>
+        <div class="alt-label">${esc(alt.action.label)}</div>
+        ${actionOrderHtml(alt.action)}
+        <div class="rec-meta"><span class="badge">Confidence ${esc(pct(alt.confidence))}</span></div>
+      </div>`
+    : "";
+  return `<div class="recommendation-box ${alt ? "has-alt" : ""}">
+    <div class="rec-kicker">Barlo recommends</div>
+    <div class="rec-main-label">${esc(primary.label)}</div>
+    ${actionOrderHtml(primary)}
+    ${altHtml}
+    <div class="rec-meta">
+      <span class="badge">Confidence ${esc(pct(rec.confidence))}</span>
+      <span class="badge">${Number(rec.inference_ms).toFixed(0)} ms</span>
+    </div>
+    ${askErrorHtml(S.askError)}
+  </div>`;
+}
+
+function playFooterHtml(summary) {
+  const cleared = summary.blind_chips > 0 ? Math.min(100, Math.round((summary.chips / summary.blind_chips) * 100)) : 0;
+  return `<div class="play-footer">
+    <div class="footer-chip"><span class="k">Money</span><span class="v">$${esc(summary.dollars)}</span></div>
+    <div class="footer-chip"><span class="k">Hands left</span><span class="v">${esc(summary.hands_left)}</span></div>
+    <div class="footer-chip"><span class="k">Discards</span><span class="v">${esc(summary.discards_left)}</span></div>
+    <div class="footer-chip"><span class="k">Score</span><span class="v">${Math.round(summary.chips)} / ${Math.round(summary.blind_chips)}</span></div>
+    <div class="footer-chip"><span class="k">Blind</span><span class="v">${esc(summary.blind || "—")}</span></div>
+    <div class="footer-chip"><span class="k">Stake</span><span class="v">${esc(summary.stake_name || summary.stake)}</span></div>
+    <div class="footer-chip"><span class="k">Deck</span><span class="v">${esc(String(summary.deck_key || "").replace("b_", "").replaceAll("_", " "))}</span></div>
+    <div class="footer-meter" title="Blind score progress"><div style="width:${cleared}%"></div></div>
+  </div>`;
+}
+
+function playTableHtml(summary, rec) {
+  const phase = summary.phase || "";
+  const isShop = phase === "shop";
+  const isPack = phase.endsWith("_pack");
+  let html = `<div class="game-table phase-${esc(phase)}">`;
+  html += `<div class="table-top">
+    ${jokersRowHtml(summary, rec)}
+    ${entityRowHtml("Consumables", "consumables", summary.consumables, rec)}
+  </div>`;
+  html += `<div class="table-gap">
+    ${tableHintsHtml(summary)}
+    ${recBoxHtml(rec, S.dashboard)}
+  </div>`;
+  if (isShop) {
+    html += `<div class="shop-board">
+      ${entityRowHtml("Shop", "shop", summary.shop, rec)}
+      ${entityRowHtml("Booster packs", "boosters", summary.boosters, rec)}
+      ${entityRowHtml("Vouchers", "vouchers", summary.vouchers, rec)}
+    </div>`;
+  } else if (isPack) {
+    html += entityRowHtml("Pack", "pack", summary.pack, rec);
+    html += handRowHtml(summary, rec);
+  } else {
+    html += handRowHtml(summary, rec);
+  }
+  html += playFooterHtml(summary);
+  html += `</div>`;
+  return html;
+}
+
+function playTopbarHtml(dash) {
+  const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
+  return `<div class="play-topbar">
+    <div class="play-topbar-left">
+      ${renderModelSelector(dash)}
+      ${isMac ? `<button class="secondary launch-btn" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
+    </div>
+    <div class="play-topbar-right">
+      <button class="primary ask-btn" data-action="ask" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "Ask Barlo"}</button>
+      <label class="auto-switch" title="Run inference automatically whenever the game state changes">
+        <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+        <span class="switch-label">Auto-advise</span>
+      </label>
+    </div>
+  </div>`;
+}
+
+function playView() {
+  const dash = S.dashboard;
+  if (!dash) return `<div class="card">Loading…</div>`;
+  if (!dash.paths) return onboardingHtml();
+  const health = dash.mod_health;
+  if (!health || !health.installed) return installModCardHtml(dash);
+
+  const state = S.state;
+  const summary = state && state.summary;
+  const rec = S.recommendation;
+  const selectedCard = dash.models.find((m) => m.id === dash.selected_model);
+  const selectedCompatWarning =
+    selectedCard && selectedCard.installed && selectedCard.unavailable_reason && /Barlo Client|unsupported/i.test(selectedCard.unavailable_reason)
+      ? selectedCard.unavailable_reason
+      : null;
+  let html = playTopbarHtml(dash);
+  if (selectedCompatWarning) {
+    html += `<div class="banner warn">${esc(selectedCompatWarning)} Your installed revision stays active and usable.</div>`;
+  }
+  if (state && state.version_warning) {
+    html += `<div class="banner warn"><strong>Version warning:</strong> ${esc(state.version_warning)}</div>`;
+  }
+  if (state && state.stale) {
+    html += `<div class="banner warn">The game state hasn't updated in a while. Make sure Balatro is running and you're at a decision point (choosing cards, the shop, blind select, or opening a pack).</div>`;
+  }
+  if (dash.watch_error && state && (state.status === "error" || state.status === "missing")) {
+    html += `<div class="banner bad">${esc(dash.watch_error)}</div>`;
+  }
+
+  if (!summary) {
+    const status = state ? state.status : "waiting";
+    let title = "Waiting for Balatro…";
+    let body = "Start a run and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
+    if (status === "error") {
+      title = "Waiting for a valid game state…";
+      body = state.error ? "The state file is being rewritten or was unreadable: " + state.error : "The state file is unreadable, retrying.";
+    } else if (status === "missing") {
+      body = "State file not found. Start a run.";
+    } else if (status === "no_game") {
+      title = "Balatro not found";
+      body = "Set your Balatro folder in Setup.";
+    }
+    html += `<div class="game-table waiting-table"><div class="recommendation-box idle"><div class="rec-kicker">${esc(title)}</div><div class="rec-main-label rec-idle-label">${esc(body)}</div></div></div>`;
+    return html;
+  }
+
+  const recCurrent = rec && S.recKey === stateKey(state);
+  html += playTableHtml(summary, recCurrent ? rec : null);
+  return html;
 }
 
 function configValue(v) {
@@ -675,6 +908,16 @@ function askErrorHtml(err) {
 // ---------------------------------------------------------------------------
 
 function renderSidebar() {
+  const app = document.getElementById("app");
+  if (app) app.classList.toggle("sidebar-collapsed", !!S.sidebarCollapsed);
+  const toggle = document.getElementById("sidebar-toggle");
+  if (toggle) {
+    const ico = toggle.querySelector(".toggle-ico");
+    const label = toggle.querySelector(".toggle-label");
+    if (ico) ico.textContent = S.sidebarCollapsed ? "»" : "«";
+    if (label) label.textContent = S.sidebarCollapsed ? "" : "Minimize";
+    toggle.title = S.sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar";
+  }
   const nav = document.getElementById("nav");
   const tabs = [
     ["play", "♠", "Play"],
@@ -685,7 +928,7 @@ function renderSidebar() {
   const navHtml = tabs
     .map(
       ([id, ico, label]) =>
-        `<button data-action="tab" data-tab="${id}" class="${S.tab === id ? "active" : ""}"><span class="ico">${ico}</span>${label}</button>`
+        `<button data-action="tab" data-tab="${id}" class="${S.tab === id ? "active" : ""}" title="${label}"><span class="ico">${ico}</span><span class="nav-label">${label}</span></button>`
     )
     .join("");
   // Only touch the nav DOM when its HTML changes; replacing the buttons on
@@ -805,93 +1048,6 @@ function installModCardHtml(dash) {
     </div>`;
 }
 
-function playView() {
-  const dash = S.dashboard;
-  if (!dash) return `<div class="card">Loading…</div>`;
-  if (!dash.paths) return onboardingHtml();
-  const health = dash.mod_health;
-  if (!health || !health.installed) return installModCardHtml(dash);
-
-  const state = S.state;
-  const summary = state && state.summary;
-  const rec = S.recommendation;
-  const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
-  const selectedCard = dash.models.find((m) => m.id === dash.selected_model);
-  const selectedCompatWarning =
-    selectedCard && selectedCard.installed && selectedCard.unavailable_reason && /Barlo Client|unsupported/i.test(selectedCard.unavailable_reason)
-      ? selectedCard.unavailable_reason
-      : null;
-  let html = `<div class="page-head">
-      <div><h1>Play</h1></div>
-      <div class="row">
-        ${isMac ? `<button class="primary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
-        ${renderModelSelector(dash)}
-      </div>
-    </div>`;
-
-  if (selectedCompatWarning) {
-    html += `<div class="banner warn">${esc(selectedCompatWarning)} Your installed revision stays active and usable.</div>`;
-  }
-  if (state && state.version_warning) {
-    html += `<div class="banner warn"><strong>Version warning:</strong> ${esc(state.version_warning)}</div>`;
-  }
-  if (state && state.stale) {
-    html += `<div class="banner warn">The game state hasn't updated in a while. Make sure Balatro is running and you're at a decision point (choosing cards, shop, blind select, or a pack).</div>`;
-  }
-  if (dash.watch_error && state && (state.status === "error" || state.status === "missing")) {
-    html += `<div class="banner bad">${esc(dash.watch_error)}</div>`;
-  }
-
-  if (!summary) {
-    const status = state ? state.status : "waiting";
-    let title = "Waiting for Balatro…";
-    let body = "Start a run and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
-    if (status === "error") {
-      title = "Waiting for a valid game state…";
-      body = state.error
-        ? "The state file is being rewritten or was unreadable: " + state.error
-        : "The state file is unreadable, retrying.";
-    } else if (status === "missing") {
-      body = "State file not found. Start a run.";
-    } else if (status === "no_game") {
-      title = "Balatro not found";
-      body = "Set your Balatro folder in Setup.";
-    }
-    html += `<div class="panel-grid">
-      <div class="card">
-        <h2>${esc(title)}</h2>
-        <p class="sub small">${esc(body)}</p>
-        <div class="row">${state && state.profile ? `<span class="badge">Profile ${esc(state.profile)}</span>` : ""}</div>
-      </div>
-      <div class="card">
-        <h2>What would Barlo do?</h2>
-        <p class="sub small">Once a decision point is detected, the big button appears here. Barlo reads the game state and runs the selected model locally.</p>
-      </div>
-    </div>`;
-    return html;
-  }
-
-  const recCurrent = rec && S.recKey === stateKey(state);
-  html += `<div class="panel-grid">
-    <div>
-      ${stateSummaryHtml(summary, recCurrent ? rec : null)}
-    </div>
-    <div>
-      <div class="card">
-        <h2 style="margin-bottom:4px">Stuck? Ask Barlo.</h2>
-        <button class="primary big" data-action="ask" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "What would Barlo do?"}</button>
-        <label class="row small muted" style="margin-top:8px;cursor:pointer;gap:6px">
-          <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
-          Auto-advise on every new game state
-        </label>
-        ${askErrorHtml(S.askError)}
-      </div>
-      ${recCurrent ? recommendationHtml(rec, dash) : ""}
-    </div>
-  </div>`;
-  return html;
-}
-
 function modelSelectLabel(m) {
   if (m.id === "barlo-general") return "Barlo (general)";
   const name = modelDisplayName(m);
@@ -909,25 +1065,26 @@ function renderModelSelector(dash) {
     }
   }
   if (!options.length) {
-    return `<span class="badge warn">No model installed</span><button class="secondary" data-action="goModels">Get a model</button>`;
+    return `<div class="model-picker"><span class="model-picker-icon">♠</span><span class="model-picker-label">Model</span><span class="badge warn">No model installed</span><button class="secondary" data-action="goModels">Get a model</button></div>`;
   }
   const currentId = dash.selected_model;
   const currentRev = dash.selected_revision;
   const labelCounts = {};
   for (const o of options) labelCounts[o.label] = (labelCounts[o.label] || 0) + 1;
-  return `<label class="small muted">Model
+  return `<div class="model-picker">
+    <span class="model-picker-icon">♠</span>
+    <span class="model-picker-label">Model</span>
     <select id="model-select" onchange="barlo.selectFromSelect(this)">
       ${options
         .map((o) => {
           const selected = o.modelId === currentId && o.revision === currentRev;
-          // Only disambiguate with the revision when the same model has several installed revisions.
           const rev = labelCounts[o.label] > 1 ? ` (${esc(shortRev(o.revision))})` : "";
           const title = `${o.display} · revision ${o.revision}${o.sha256 ? ` · sha256 ${o.sha256}` : ""}`;
           return `<option value="${esc(o.modelId)}||${esc(o.revision)}" title="${esc(title)}" ${selected ? "selected" : ""}>${esc(o.label)}${rev}</option>`;
         })
         .join("")}
     </select>
-  </label>`;
+  </div>`;
 }
 
 actions.selectFromSelect = async function (el) {
@@ -1240,6 +1397,7 @@ function renderIfChanged(force) {
     S.autoAsk,
     S.showPerDeck,
     S.modelInfo,
+    S.sidebarCollapsed,
   ]);
   if (!force && sig === S.lastSig) return;
   S.lastSig = sig;

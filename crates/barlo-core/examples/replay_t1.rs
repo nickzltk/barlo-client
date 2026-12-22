@@ -69,7 +69,6 @@ fn main() {
                 continue;
             }
         };
-        engine.reset_advisor_state();
         let rec = match engine.recommend(&input, "replay", "Replay") {
             Ok(v) => v,
             Err(e) => {
@@ -83,35 +82,38 @@ fn main() {
             if phase.ends_with("_pack") {
                 pack_reorders += 1;
             }
-            let filtered = rec.action.action != "REORDER_JOKERS";
-            if filtered {
-                filtered_reorder += 1;
-                *filtered_actions
-                    .entry(rec.action.action.clone())
-                    .or_default() += 1;
-                if phase.ends_with("_pack") {
-                    pack_filtered += 1;
-                }
-                let noop = raw_action
-                    .order
-                    .iter()
-                    .enumerate()
-                    .all(|(i, s)| s.from == i + 1);
-                if noop || !input.reorder_may_matter {
-                    // expected filtering
-                } else {
+            let noop = raw_action
+                .order
+                .iter()
+                .enumerate()
+                .all(|(i, s)| s.from == i + 1);
+            if noop {
+                if rec.action.action == "REORDER_JOKERS" {
                     errors.push(format!(
-                        "{}: meaningful reorder was filtered unexpectedly",
+                        "{}: no-op reorder was not replaced",
                         path.display()
                     ));
+                } else {
+                    filtered_reorder += 1;
+                    *filtered_actions
+                        .entry(rec.action.action.clone())
+                        .or_default() += 1;
+                    if phase.ends_with("_pack") {
+                        pack_filtered += 1;
+                    }
                 }
             } else {
                 kept_reorder += 1;
-                if !input.reorder_may_matter {
-                    errors.push(format!(
-                        "{}: reorder kept although reorder_may_matter=false",
+                match &rec.alternate_action {
+                    Some(alt) if alt.action.action != "REORDER_JOKERS" => {
+                        *filtered_actions
+                            .entry(format!("alt:{}", alt.action.action))
+                            .or_default() += 1;
+                    }
+                    _ => errors.push(format!(
+                        "{}: meaningful reorder missing non-reorder alternate",
                         path.display()
-                    ));
+                    )),
                 }
             }
         } else if rec.action.action != raw_action.action {

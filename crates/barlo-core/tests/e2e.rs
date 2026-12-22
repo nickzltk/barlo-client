@@ -92,9 +92,9 @@ fn state_file_to_friendly_recommendation() {
 }
 
 #[test]
-fn real_t1_states_do_not_recommend_meaningless_reorders() {
+fn real_t1_reorders_offer_non_reorder_alternative_or_are_replaced() {
     let Some(model_dir) = std::env::var_os("BARLO_TEST_MODEL_DIR") else {
-        eprintln!("BARLO_TEST_MODEL_DIR not set — skipping real T1 reorder-filter test");
+        eprintln!("BARLO_TEST_MODEL_DIR not set — skipping real T1 reorder test");
         return;
     };
     let engine = CandleEngine::load(std::path::Path::new(&model_dir)).expect("load model");
@@ -104,15 +104,22 @@ fn real_t1_states_do_not_recommend_meaningless_reorders() {
             .join(name);
         let bytes = std::fs::read(&path).expect("read T1 fixture");
         let (_, input) = parse_state_bytes(&bytes).expect("parse T1 fixture");
-        assert!(!input.reorder_may_matter, "{name}");
         let rec = engine
             .recommend(&input, "barlo-green", "Barlo Green")
             .expect("recommend");
-        assert_ne!(
-            rec.action.action, "REORDER_JOKERS",
-            "{name}: meaningless reorder should be filtered, got {}",
-            rec.action.label
-        );
-        println!("{name}: filtered recommendation: {}", rec.action.label);
+        if rec.action.action == "REORDER_JOKERS" {
+            let alt = rec
+                .alternate_action
+                .as_ref()
+                .expect("reorder should include a non-reorder alternate");
+            assert_ne!(alt.action.action, "REORDER_JOKERS");
+            println!("{name}: reorder + alternate: {}", alt.action.label);
+        } else {
+            assert!(
+                rec.alternate_action.is_none(),
+                "non-reorder primary should not have an alternate"
+            );
+            println!("{name}: replaced no-op reorder with {}", rec.action.label);
+        }
     }
 }

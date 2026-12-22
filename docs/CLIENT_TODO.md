@@ -80,6 +80,11 @@ Work top to bottom; finish and test each task before starting the next.
 
 ## Notes
 
+- Reorder advisor behavior (updated 2026-12-22): `CandleEngine::recommend`
+  returns the model's best action; meaningful `REORDER_JOKERS` recommendations
+  are returned together with the best non-reorder `alternate_action` (mask
+  `REORDER_JOKERS` once), while identity/no-op reorders are never shown — the
+  best non-reorder action is promoted to primary.
 - Do not edit `vendor/antezero-sim` contract behavior ad hoc; any obs/action/
   env change is a coordinated cross-repo contract bump.
 - Do not change `barlo` or `barlo-internal` from this checklist; their work is

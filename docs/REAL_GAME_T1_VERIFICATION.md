@@ -33,7 +33,7 @@ builder, the client decoder/engine and the captured trace:
 
 | Item | What is happening | Owner | Status / next step |
 |---|---|---|---|
-| **`REORDER_JOKERS` over-selection** | **165 of 282 recommendations** were `REORDER_JOKERS` across 75 states. **21/165** were literal no-ops (identity order); **106/165** were in shop, packs or blind select where joker order cannot affect the next action on those boards. The policy treats the free, always-legal reorder action as a safe default; in advisor mode the state is rebuilt from each dump so it can repeat, and swap-back ("ping-pong") is not prevented yet. | Client (display/inference filtering) + internal (training eval) | No-op skip is done (`1ebe754`). **Still to do in client:** suppress `REORDER_JOKERS` when `reorder_may_matter` is false and add a ping-pong guard / show the best non-reorder action. |
+| **`REORDER_JOKERS` over-selection** | **165 of 282 recommendations** were `REORDER_JOKERS` across 75 states. **21/165** were literal no-ops (identity order); **106/165** were in shop, packs or blind select where joker order cannot affect the next action on those boards. The policy treats the free, always-legal reorder action as a safe default. | Client (display/inference) + internal (training eval) | Client (2026-12-22): identity/no-op reorders are never shown — the best non-reorder action is promoted to primary. Meaningful reorders are always returned with the best non-reorder action as `alternate_action` (computed by masking `REORDER_JOKERS` once), so the UI can show both. `PolicyInput.reorder_may_matter` remains exposed for replay/diagnostics. Internal: training/eval experiments continue in `barlo-internal`. |
 | **Skip booster packs** | `SKIP_PACK` (id 40) is legal in every pack state and is labelled "Skip pack", but it was **never recommended** in the 282 recs (pack states got `PICK_*`, `SELL_CONS_*` or `REORDER_JOKERS`). | Client UX + internal behaviour check | No sim/obs gap. Client: make “Skip pack” clear and surface remaining picks in pick-2 packs. Internal: offline replay with reorder masked to check whether the policy uses skip. |
 | **Card selection / ordering** | Ordered picks work: trace shows targeted `PICK_2 [1,2]` (Magician on two cards), `PICK_1 [1]`, `USE_CONS_0 [5,3]` and ordered plays (`PLAY_TWO_PAIR [7,2,1,4,3]`). For Death, pick 1 = source/copy-from, pick 2 = target (replaced); not exercised in the trace. Hand plays use pick order as scoring order. There is no hand-sort/reorder action. | Client labels + internal tests | Client: label Death picks as source→target (not just "on X Y"). Internal: add sim regression tests for Death order. |
 | **Pick-2-of-5 packs (second pick/use/skip)** | Sim supports it: `pack.choices` is in obs (`s[30]`), picking a pack card decrements choices, and `PICK_i` / `SKIP_PACK` stay legal with one choice left. Trace reached `choices 1` after a first Standard pack pick (`seq 138→139`), but the old client showed `REORDER_JOKERS` there, so second pick/skip was never observed live. | Client UX + verification | Client: show “N picks remaining” and keep Skip visible. Internal: no feature gap; retest after reorder filtering. |
@@ -59,18 +59,28 @@ new model.
   (`1ebe754`, `CandleEngine::is_noop_reorder` in
   `crates/barlo-core/src/inference/engine.rs`).
 - Auto-advise toggle for new game states (`b2c7a13`).
-- Reorder filtering + ping-pong guard (`0d9cf15`): `PolicyInput.reorder_may_matter`
-  comes from the sim; `CandleEngine::recommend` masks `REORDER_JOKERS` when the
-  order is a no-op, cannot matter, or would immediately swap back after the
-  user followed our last reorder while the board is unchanged.
+- Reorder advisor behavior (`0d9cf15`, updated 2026-12-22):
+  `PolicyInput.reorder_may_matter` comes from the sim. `CandleEngine::recommend`
+  always returns the model's best action; if it is a meaningful
+  `REORDER_JOKERS`, it masks `REORDER_JOKERS` once to compute
+  `alternate_action` (the best non-reorder action) and returns both. Identity
+  (no-op) reorders are never shown: the best non-reorder action is promoted to
+  primary. The earlier suppress-when-`reorder_may_matter`-is-false/ping-pong
+  behavior was replaced by this dual-recommendation UX.
 - Display fixes (`36e2d0e`): Cerulean Bell forced cards included in picks/order/
   highlighting; Death labelled `copy #source → #target`; pack remaining picks
   from `s[30]` + Skip-pack hint; The Fool HUD hint from the raw dump's
   `last_tarot_planet`; Blueprint/Brainstorm copy-target hints.
 - T1 fixtures + offline replay (`tests/data/t1/`, `examples/replay_t1.rs`):
-  720 dumps replayed with `barlo-green`; raw `REORDER_JOKERS` 284 → filtered
-  178 (106 real reorders kept; all 10 pack reorders filtered to picks/actions);
+  720 dumps replayed with `barlo-green`; raw `REORDER_JOKERS` 284 → 77 identity
+  reorders replaced by the best non-reorder action, 207 meaningful reorders
+  kept with a non-reorder `alternate_action` (including all 10 pack reorders);
   non-reorder recommendations unchanged (0); errors 0.
+- Play tab + advisor UI (2026-12-22): model dropdown top-left, Ask Barlo +
+  auto-advise switch top-right, table-style board with jokers at top and hand
+  at bottom, ordered/enlarged pick highlights, shop shelves, compact footer
+  (no planet/hand stats), and a minimizable sidebar that keeps the logo.
+  Reorder recommendations show the best non-reorder alternative alongside.
 
 ### Offline replay result (client, 2026-12-22)
 
@@ -80,28 +90,31 @@ Command:
 - 720 captured dumps replayed with `barlo-green` (obs v1 / sim `4475dadc…`).
 - Raw `REORDER_JOKERS`: 284 (`selecting_hand` 234, `shop` 31, `blind_select` 9,
   packs 10).
-- Filtered to next-best action: 178; kept real order-changing reorders: 106.
-- Pack reorders: 10 raw → 10 filtered (e.g. picks/opens/use consumable);
-  non-reorder recommendations changed: 0; errors: 0.
-- Filtered-to actions included `PLAY_PAIR` 55, `DISCARD` 39, `PLAY_TWO_PAIR` 26,
-  `OPEN_0` 9, `SELECT_BLIND` 9, `PLAY_FULL_HOUSE` 8, `END_SHOP` 7, `REROLL` 6,
-  `PICK_0` 4, `BUY_*` 5, `PICK_1/2/3` 5, `OPEN_1` 3, `USE_CONS_0` 1,
-  `SELL_JOKER_2` 1.
+- 77 identity/no-op reorders replaced by the best non-reorder action
+  (`PLAY_PAIR` 49, `PLAY_TWO_PAIR` 14, `DISCARD` 8, `REROLL` 2,
+  `SELECT_BLIND` 2, `END_SHOP` 1, `OPEN_0` 1).
+- 207 meaningful reorders kept, each with a non-reorder `alternate_action`
+  (`PLAY_PAIR` 102, `DISCARD` 31, `PLAY_TWO_PAIR` 22, `PLAY_FULL_HOUSE` 8,
+  `OPEN_0` 8, `SELECT_BLIND` 7, `END_SHOP` 6, `BUY_*` 5, `REROLL` 4,
+  `PICK_*` 9, `OPEN_1` 3, `SELL_JOKER_2` 1, `USE_CONS_0` 1).
+- Pack reorders: 10 raw → 0 replaced, all 10 shown with non-reorder
+  alternatives (picks/opens/use consumable); non-reorder recommendations
+  changed: 0; errors: 0.
 - Fixtures: `tests/data/t1/` (real captured dumps) + synthetic decoder tests
   for forced cards, Death, stone, face-down and Blueprint/Brainstorm hints.
 
 ### Client follow-up items (status 2026-12-22: implemented; real-game rerun pending)
 
-1. **Reorder filtering (P1)**
-   - Expose the sim's `reorder_may_matter` result in the observation path
+1. **Reorder recommendations (P1) — implemented**
+   - `PolicyInput.reorder_may_matter` is exposed from the sim
      (`observe.rs` builds `BalEnv::from_game`; the env has
-     `reorder_may_matter()`), and in `CandleEngine::recommend` suppress
-     `REORDER_JOKERS` when the target order is not currently meaningful
-     (mask the action and re-ask once, like the no-op fix).
-   - Add a ping-pong guard: do not recommend immediately reversing a joker
-     order the user just followed when the board otherwise has not changed, or
-     show the best non-reorder action as a secondary option.
-   - Add tests using the captured real-game states (2-joker shop, pack states,
+     `reorder_may_matter()`).
+   - `CandleEngine::recommend` returns the model's best action. If it is a
+     meaningful `REORDER_JOKERS`, it masks `REORDER_JOKERS` once and returns
+     the best non-reorder action as `alternate_action`, so the UI shows both.
+   - Identity/no-op reorders are never shown: the best non-reorder action is
+     promoted to primary instead.
+   - Tests use captured real-game states (2-joker shop, pack states,
      `Duo + Mystic Summit` board where order really matters vs boards where it
      does not).
 
@@ -121,9 +134,9 @@ Command:
 
 3. **Verification (P2)**
    - Replay the 720 captured dumps offline with a real model and assert the
-     new behavior (no no-op/unneeded reorders; second pick / skip and targeted
-     picks surface; non-reorder recommendations unchanged except where being
-     masked).
+     new behavior (no identity reorders; meaningful reorders carry a
+     non-reorder alternate; second pick / skip and targeted picks surface;
+     non-reorder recommendations unchanged).
    - Add a small T1 regression fixture to `tests/` (synthetic or trimmed dumps
      for pack choices=2, forced card, Death, face-down, stone).
    - Rerun the real-game T1 session with the current client + model and
