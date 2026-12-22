@@ -43,7 +43,7 @@ contract it does not understand (`barlo/CONTRACTS.md` protocol; `PLAN.md`
 | Contract | Supported by this client | Enforcement |
 |---|---|---|
 | Artifact format (C6) | `barlo-safetensors-v1` | registry `format` gate + `ModelManifest` validation |
-| Architecture (C3) | `policy` `v1` (`d_model=384`, `layers=8`, `heads=12`, scalar `value_bins=0`) | manifest arch/config validation + `Policy::load` |
+| Architecture (C3) | `policy` `v1` — config-driven `d_model`/`layers`/`heads` (baseline `d_model=384`, `layers=8`, `heads=12`; scalar `value_bins=0`, `deck_emb=true`) | manifest arch/config validation + full tensor-shape validation in `Policy::load`; tiny synthetic torch-vs-candle parity test |
 | Runtime | `candle` (Rust CPU) | manifest `runtime` validation |
 | Observation (C1) | `v1` — 8,282 floats + 44 selection floats | manifest `obs_schema` + inference `validate_input` |
 | Actions (C2) | `v1` — 152 action ids + 32 selection verbs | manifest `action_schema` + `validate_action_schema` + decoder |
@@ -65,6 +65,11 @@ contract it does not understand (`barlo/CONTRACTS.md` protocol; `PLAN.md`
 - Compatibility tests: `crates/barlo-core/tests/compat_matrix.rs`,
   `crates/barlo-core/src/compat.rs`, `crates/barlo-core/tests/models.rs`,
   `crates/barlo-core/src/inference/engine.rs` and `tests/parity.rs`.
+- Same-family config variants (`policy` v1 with different `d_model`/`layers`/
+  `heads`) are supported by deriving all dimensions and every expected tensor
+  shape from validated config; new architecture families still fail closed
+  until dispatched/implemented. A tiny synthetic (`d=16`, 1 layer, 2 heads)
+  torch-vs-candle parity test guards this path.
 
 ## Phase 2 — Ship v1.0 (not started)
 

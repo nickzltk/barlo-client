@@ -19,7 +19,6 @@ use super::observe::{PolicyInput, group};
 use crate::compat::ModelManifest;
 use crate::{Error, Result};
 
-const D: usize = 384;
 const N_CENTER: i64 = 300;
 const N_BLIND: i64 = 31;
 const N_TAG: i64 = 25;
@@ -102,6 +101,7 @@ struct LayerMeta {
 }
 
 struct Embs {
+    d_model: usize,
     readout: Vec<f32>,
     sel_stop: Vec<f32>,
     deck_emb: Vec<f32>,
@@ -123,12 +123,14 @@ struct Embs {
 impl Embs {
     fn row<'a>(&'a self, table: &'a [f32], idx: i64, rows: usize) -> &'a [f32] {
         let i = idx.clamp(0, rows as i64 - 1) as usize;
-        &table[i * D..(i + 1) * D]
+        let d = self.d_model;
+        &table[i * d..(i + 1) * d]
     }
 }
 
 pub struct Policy {
     cfg: ModelConfig,
+    d_model: usize,
     device: Device,
     weights: HashMap<String, Tensor>,
     embs: Embs,
@@ -193,6 +195,92 @@ fn log_softmax_masked(logits: &[f32], allowed: &[bool]) -> Vec<f32> {
     masked.iter().map(|&v| v - max - ln).collect()
 }
 
+fn expected_tensor_shapes(
+    cfg: &ModelConfig,
+    n_glob_in: usize,
+    n_deck_hist: usize,
+    n_glob: usize,
+    n_ctx: usize,
+) -> Result<HashMap<String, Vec<usize>>> {
+    let d = cfg.d_model;
+    let mut out: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut put = |name: String, shape: Vec<usize>| {
+        out.insert(name, shape);
+    };
+    for (name, shape) in [
+        ("readout", vec![d]),
+        ("sel_stop", vec![d]),
+        ("deck_emb.weight", vec![20, d]),
+        ("stake_emb.weight", vec![10, d]),
+        ("center.weight", vec![(N_CENTER as usize) + 1, d]),
+        ("rank.weight", vec![16, d]),
+        ("suit.weight", vec![6, d]),
+        ("edition.weight", vec![6, d]),
+        ("seal.weight", vec![6, d]),
+        ("num.weight", vec![d, 33]),
+        ("num.bias", vec![d]),
+        ("group.weight", vec![11, d]),
+        ("slot.weight", vec![24, d]),
+        ("glob.0.weight", vec![2 * d, n_glob_in]),
+        ("glob.0.bias", vec![2 * d]),
+        ("glob.2.weight", vec![d, 2 * d]),
+        ("glob.2.bias", vec![d]),
+        ("blind.weight", vec![32, d]),
+        ("boss.weight", vec![32, d]),
+        ("tag.weight", vec![26, d]),
+        ("deck.0.weight", vec![2 * d, n_deck_hist]),
+        ("deck.0.bias", vec![2 * d]),
+        ("deck.2.weight", vec![d, 2 * d]),
+        ("deck.2.bias", vec![d]),
+        ("norm.weight", vec![d]),
+        ("norm.bias", vec![d]),
+        ("verb_head.weight", vec![11, d]),
+        ("verb_head.bias", vec![11]),
+        ("glob_head.weight", vec![n_glob, d]),
+        ("glob_head.bias", vec![n_glob]),
+        ("v.0.weight", vec![d, d]),
+        ("v.0.bias", vec![d]),
+        ("v.2.weight", vec![1, d]),
+        ("v.2.bias", vec![1]),
+        ("sel_verb.weight", vec![32, d]),
+        ("sel_q.0.weight", vec![d, 2 * d]),
+        ("sel_q.0.bias", vec![d]),
+        ("sel_q.2.weight", vec![d, d]),
+        ("sel_q.2.bias", vec![d]),
+        ("sel_k.weight", vec![d, d]),
+        ("sel_k.bias", vec![d]),
+        ("sel_cond.weight", vec![d, d]),
+        ("sel_cond.bias", vec![d]),
+        ("count_emb.weight", vec![17, d]),
+        ("hand_emb.weight", vec![13, d]),
+        ("jmove_gate.weight", vec![1, d]),
+        ("jmove_gate.bias", vec![1]),
+        ("glob_ctx.weight", vec![2 * d, n_ctx]),
+    ] {
+        put(name.to_string(), shape);
+    }
+    for i in 0..cfg.layers {
+        let p = format!("enc.layers.{i}");
+        for (suffix, shape) in [
+            ("self_attn.in_proj_weight", vec![3 * d, d]),
+            ("self_attn.in_proj_bias", vec![3 * d]),
+            ("self_attn.out_proj.weight", vec![d, d]),
+            ("self_attn.out_proj.bias", vec![d]),
+            ("linear1.weight", vec![4 * d, d]),
+            ("linear1.bias", vec![4 * d]),
+            ("linear2.weight", vec![d, 4 * d]),
+            ("linear2.bias", vec![d]),
+            ("norm1.weight", vec![d]),
+            ("norm1.bias", vec![d]),
+            ("norm2.weight", vec![d]),
+            ("norm2.bias", vec![d]),
+        ] {
+            put(format!("{p}.{suffix}"), shape);
+        }
+    }
+    Ok(out)
+}
+
 impl Policy {
     /// Load `model.json` + `model.safetensors` from a directory.
     pub fn load(dir: &Path) -> Result<Self> {
@@ -211,7 +299,12 @@ impl Policy {
         safetensors_bytes: &[u8],
     ) -> Result<Self> {
         manifest.validate_safetensors(safetensors_bytes)?;
-        Self::from_parts_inner(cfg, safetensors_bytes)
+        match (manifest.arch.id.as_str(), manifest.arch.version.as_str()) {
+            ("policy", "v1") => Self::from_parts_inner(cfg, safetensors_bytes),
+            (id, version) => Err(Error::Inference(format!(
+                "unsupported model arch {id} {version} — update Barlo Client"
+            ))),
+        }
     }
 
     /// Load from an already parsed config and safetensors bytes.
@@ -232,11 +325,22 @@ impl Policy {
                 cfg.value_bins
             )));
         }
-        if cfg.d_model != D || cfg.layers != 8 || cfg.heads != 12 {
+        if cfg.d_model == 0 || cfg.layers == 0 || cfg.heads == 0 {
             return Err(Error::Inference(format!(
-                "unsupported policy v1 config (d_model={}, layers={}, heads={}); this client supports d_model={D}, layers=8, heads=12 — update Barlo Client",
+                "invalid policy config: d_model={}, layers={}, heads={}",
                 cfg.d_model, cfg.layers, cfg.heads
             )));
+        }
+        if !cfg.d_model.is_multiple_of(cfg.heads) {
+            return Err(Error::Inference(format!(
+                "invalid policy config: d_model={} is not divisible by heads={}",
+                cfg.d_model, cfg.heads
+            )));
+        }
+        if !cfg.deck_emb {
+            return Err(Error::Inference(
+                "unsupported policy config: deck_emb=false — update Barlo Client".into(),
+            ));
         }
         let device = Device::Cpu;
         let st = safetensors::SafeTensors::deserialize(safetensors_bytes)
@@ -267,7 +371,9 @@ impl Policy {
                 .ok_or_else(|| Error::Inference(format!("missing tensor {name}")))?;
             t.flatten_all().map_err(inf)?.to_vec1::<f32>().map_err(inf)
         };
+        let d_model = cfg.d_model;
         let embs = Embs {
+            d_model,
             readout: take_emb("readout")?,
             sel_stop: take_emb("sel_stop")?,
             deck_emb: take_emb("deck_emb.weight")?,
@@ -406,11 +512,7 @@ impl Policy {
         let stone_center = id_of("m_stone")?;
         let c_base = id_of("c_base")?;
 
-        let d_model = cfg.d_model;
         let n_heads = cfg.heads;
-        if !d_model.is_multiple_of(n_heads) {
-            return Err(Error::Inference("d_model not divisible by heads".into()));
-        }
         let d_head = d_model / n_heads;
         let mut layers = Vec::new();
         for i in 0..cfg.layers {
@@ -429,28 +531,32 @@ impl Policy {
         let n_glob_in = grp("scalars")?.2 + hl_rows * hl_cols + counts_cols + n_sel;
         let n_deck_hist = 16 * 6 + (N_CENTER as usize + 1) + 6 + 6 + 2;
 
-        // Validate the key tensor shapes we rely on.
-        let checks: [(&str, Vec<usize>); 4] = [
-            ("glob.0.weight", vec![2 * d_model, n_glob_in]),
-            ("deck.0.weight", vec![2 * d_model, n_deck_hist]),
-            ("verb_head.weight", vec![VERBS.len(), d_model]),
-            ("glob_head.weight", vec![n_glob, d_model]),
-        ];
-        for (name, expected) in checks {
+        // Validate every tensor shape derived from the validated config.
+        let expected = expected_tensor_shapes(&cfg, n_glob_in, n_deck_hist, n_glob, n_ctx)?;
+        for (name, shape) in &expected {
             let dims = weights
                 .get(name)
                 .ok_or_else(|| Error::Inference(format!("missing tensor {name}")))?
                 .dims()
                 .to_vec();
-            if dims != expected {
+            if &dims != shape {
                 return Err(Error::Inference(format!(
-                    "tensor {name} has shape {dims:?}, expected {expected:?}"
+                    "tensor {name} has shape {dims:?}, expected {shape:?} for policy config (d_model={}, layers={}, heads={})",
+                    cfg.d_model, cfg.layers, cfg.heads
+                )));
+            }
+        }
+        for name in weights.keys() {
+            if !expected.contains_key(name) {
+                return Err(Error::Inference(format!(
+                    "unexpected tensor {name} in model.safetensors for policy config"
                 )));
             }
         }
 
         Ok(Self {
             cfg,
+            d_model,
             device,
             weights,
             embs,
@@ -572,8 +678,13 @@ impl Policy {
             .map(|a| mask_bool[a] && !self.jmove_mask[a])
             .collect();
         let any_jm = m_jm.iter().any(|&b| b);
-        let gate =
-            self.linear_slice_vec(&fwd.ro, 1, D, "jmove_gate.weight", Some("jmove_gate.bias"))?[0];
+        let gate = self.linear_slice_vec(
+            &fwd.ro,
+            1,
+            self.d_model,
+            "jmove_gate.weight",
+            Some("jmove_gate.bias"),
+        )?[0];
         let gate_l = if any_jm { gate } else { -1e9 };
 
         // lp_top over [other logits (152), gate]
@@ -647,7 +758,7 @@ impl Policy {
     }
 
     fn forward(&self, x: &[f32]) -> Result<ForwardOutput> {
-        let d = D;
+        let d = self.d_model;
         let obs = &x[..x.len() - N_SEL];
         let sel = &x[x.len() - N_SEL..];
         let sc = |i: usize| -> f32 { obs[self.scalars_off + i] };
@@ -1002,7 +1113,7 @@ impl Policy {
     }
 
     fn attend(&self, qkv: &[f32], l: usize) -> Result<Vec<f32>> {
-        let d = D;
+        let d = self.d_model;
         let h = self.n_heads;
         let dh = self.d_head;
         let scale = (dh as f32).powf(-0.5);
@@ -1064,7 +1175,7 @@ impl Policy {
         target: i64,
         hctx: &[i32],
     ) -> Result<Vec<i32>> {
-        let d = D;
+        let d = self.d_model;
         let active = verb < N_SEL_VERBS && hi >= 0;
         let vh = &sel_h[verb * d..(verb + 1) * d];
 
@@ -1240,6 +1351,18 @@ fn _upstream_constants() -> (usize, usize, i32) {
 mod tests {
     use super::*;
 
+    fn tiny_config() -> ModelConfig {
+        ModelConfig {
+            arch: "policy".into(),
+            d_model: 16,
+            layers: 1,
+            heads: 2,
+            deck_emb: true,
+            value_bins: 0,
+            value_range: Some(vec![-2.0, 78.0]),
+        }
+    }
+
     fn base_config() -> ModelConfig {
         ModelConfig {
             arch: "policy".into(),
@@ -1252,31 +1375,61 @@ mod tests {
         }
     }
 
+    fn tiny_tensors(cfg: &ModelConfig) -> Vec<u8> {
+        let shapes = expected_tensor_shapes(cfg, 162, 411, 21, 79).unwrap();
+        let mut raw: Vec<(String, Vec<u8>)> = shapes
+            .into_iter()
+            .map(|(name, shape)| {
+                let n: usize = shape.iter().product();
+                let mut bytes = Vec::with_capacity(n * 4);
+                for i in 0..n {
+                    let v = (((i % 17) as f32) - 8.0) * 0.01;
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                (name, bytes)
+            })
+            .collect();
+        raw.sort_by(|a, b| a.0.cmp(&b.0));
+        let shapes = expected_tensor_shapes(cfg, 162, 411, 21, 79).unwrap();
+        let views: Vec<(String, safetensors::tensor::TensorView<'_>)> = raw
+            .iter()
+            .map(|(name, bytes)| {
+                let shape = shapes.get(name).unwrap().clone();
+                (
+                    name.clone(),
+                    safetensors::tensor::TensorView::new(safetensors::Dtype::F32, shape, bytes)
+                        .unwrap(),
+                )
+            })
+            .collect();
+        safetensors::serialize(views, None).unwrap()
+    }
+
     #[test]
-    fn rejects_non_v1_config_variants_fail_closed() {
+    fn rejects_invalid_configs_fail_closed() {
         let mut cfg = base_config();
-        cfg.d_model = 256;
+        cfg.d_model = 385;
         let err = Policy::from_parts(cfg, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
-        assert!(err.contains("update Barlo Client"), "{err}");
+        assert!(err.contains("not divisible by heads"), "{err}");
 
         let mut cfg = base_config();
-        cfg.layers = 4;
+        cfg.d_model = 0;
         let err = Policy::from_parts(cfg, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
-        assert!(err.contains("update Barlo Client"), "{err}");
+        assert!(err.contains("invalid policy config"), "{err}");
 
         let mut cfg = base_config();
-        cfg.heads = 6;
+        cfg.deck_emb = false;
         let err = Policy::from_parts(cfg, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
-        assert!(err.contains("update Barlo Client"), "{err}");
+        assert!(err.contains("deck_emb=false"), "{err}");
 
         let mut cfg = base_config();
         cfg.value_bins = 3;
@@ -1285,5 +1438,130 @@ mod tests {
             .expect("config must be rejected")
             .to_string();
         assert!(err.contains("value_bins"), "{err}");
+    }
+
+    #[test]
+    fn loads_and_runs_tiny_config_driven_model() {
+        let cfg = tiny_config();
+        let bytes = tiny_tensors(&cfg);
+        let policy = Policy::from_parts(cfg.clone(), &bytes).expect("tiny model loads");
+        assert_eq!(policy.config().d_model, 16);
+        assert_eq!(policy.config().layers, 1);
+        assert_eq!(policy.config().heads, 2);
+
+        let mut mask = vec![0u8; N_ACTIONS];
+        mask[sim::balatro::ACT_SELECT_BLIND] = 1;
+        let input = PolicyInput {
+            obs: vec![0.0; sim::balatro::OBS_SIZE],
+            sel: vec![0.0; sim::balatro::SEL_F],
+            mask,
+            specs: [0, -1, 0].repeat(N_SEL_VERBS),
+            hctx: vec![0; sim::balatro::HS_CTX],
+        };
+        let out = policy.predict(&input).expect("tiny model predicts");
+        assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);
+        assert_eq!(out.logits.len(), N_ACTIONS);
+        assert!(out.value.is_finite());
+        assert!(out.action_prob > 0.0 && out.action_prob <= 1.0);
+    }
+
+    #[test]
+    fn tiny_config_matches_torch_reference() {
+        // Reference generated by the upstream AnteZero torch Policy with the
+        // same d=16/layers=1/heads=2 config and deterministic weight formula on
+        // the first row of the committed v1 golden fixture.
+        use base64::Engine as _;
+        let cfg = tiny_config();
+        let bytes = tiny_tensors(&cfg);
+        let policy = Policy::from_parts(cfg, &bytes).expect("tiny model loads");
+        let line = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl"),
+        )
+        .expect("read golden fixture")
+        .lines()
+        .next()
+        .expect("first fixture row")
+        .to_string();
+        let row: serde_json::Value = serde_json::from_str(&line).expect("fixture json");
+        let f32_vec = |b64: &str| -> Vec<f32> {
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .expect("base64")
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        };
+        let input = PolicyInput {
+            obs: f32_vec(row["obs"].as_str().unwrap()),
+            sel: f32_vec(row["sel"].as_str().unwrap()),
+            mask: row["mask"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect(),
+            specs: row["specs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_i64().unwrap() as i32)
+                .collect(),
+            hctx: row["hctx"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_i64().unwrap() as i32)
+                .collect(),
+        };
+        let out = policy.predict(&input).expect("tiny model predicts");
+        assert_eq!(out.action, 3);
+        assert_eq!(out.picks_clean(), Vec::<i32>::new());
+        assert!(
+            (out.value - (-0.068_358_62)).abs() < 1e-3,
+            "value {}",
+            out.value
+        );
+    }
+
+    #[test]
+    fn rejects_tiny_model_with_wrong_tensor_shape() {
+        let cfg = tiny_config();
+        let shapes = expected_tensor_shapes(&cfg, 162, 411, 21, 79).unwrap();
+        let mut raw: Vec<(String, Vec<u8>)> = shapes
+            .iter()
+            .map(|(name, shape)| {
+                let mut shape = shape.clone();
+                if name == "v.2.weight" {
+                    shape = vec![1, 15];
+                }
+                let n: usize = shape.iter().product();
+                (name.clone(), vec![0u8; n * 4])
+            })
+            .collect();
+        raw.sort_by(|a, b| a.0.cmp(&b.0));
+        let views: Vec<(String, safetensors::tensor::TensorView<'_>)> = raw
+            .iter()
+            .map(|(name, bytes)| {
+                let mut shape = shapes.get(name).unwrap().clone();
+                if name == "v.2.weight" {
+                    shape = vec![1, 15];
+                }
+                (
+                    name.clone(),
+                    safetensors::tensor::TensorView::new(safetensors::Dtype::F32, shape, bytes)
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let bytes = safetensors::serialize(views, None).unwrap();
+        let err = Policy::from_parts(cfg, &bytes)
+            .err()
+            .expect("wrong shape must fail")
+            .to_string();
+        assert!(err.contains("tensor v.2.weight"), "{err}");
+        assert!(err.contains("expected"), "{err}");
     }
 }

@@ -499,10 +499,11 @@ recommendation is worse than an explicit "update Barlo" message.
   C5/C1/C2 — even if an existing action id just becomes legal in a new phase;
   architecture/runtime/stateful models (e.g. Amber Acorn memory) = arch
   contract C3 + manifest input/output/state contract.
-- **Smaller same-family models:** `policy` config variants (smaller
-  `d_model`/`layers`/`heads`) are supported only after client code derives all
-  dims from config, validates all tensor shapes, and passes torch-vs-candle
-  golden parity on a tiny model. Otherwise treat as an architecture change.
+- **Smaller same-family models:** `policy` config variants (`d_model`/
+  `layers`/`heads`) are supported by deriving all dims and every expected
+  tensor shape from validated config and passing a torch-vs-candle golden
+  parity test on a tiny synthetic model (implemented 2026-12-22); new
+  architecture families still require explicit arch dispatch + parity tests.
 - **Release order:** bump `barlo/CONTRACTS.md` + version stamps → implement
   sim/obs/action changes in a new internal worktree/wheel and train/export →
   **land client support first** with rejection/backward tests → only then may
@@ -514,7 +515,8 @@ recommendation is worse than an explicit "update Barlo" message.
   simulator commit so different schemas are never compared as if equivalent.
 
 **Supported contract matrix (this client):** format `barlo-safetensors-v1`;
-arch `policy` v1 (`d_model=384`, `layers=8`, `heads=12`, `value_bins=0`);
+arch `policy` v1 (config-driven `d_model`/`layers`/`heads`; baseline
+`d_model=384`, `layers=8`, `heads=12`; `value_bins=0`, `deck_emb=true`);
 runtime `candle`; obs schema `v1` (8,282 + 44 floats); action schema `v1`
 (152 ids + 32 selection verbs); env schema `v1` / sim commit
 `4475dadcdebca50653143f1a6d8185f82c69ddc3`; state `stateless`; required

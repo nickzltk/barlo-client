@@ -47,7 +47,7 @@ Work top to bottom; finish and test each task before starting the next.
     fixture path per architecture + observation schema; keep existing 43-state
     fixture green.
   - Document supported contract matrix in `docs/PROGRESS.md`/`PLAN.md`.
-- [ ] **6. Config-driven same-family models + arch dispatch (future-ready)**
+- [x] **6. Config-driven same-family models + arch dispatch (future-ready)**
   - Remove hardcoded `D = 384` assumptions where feasible, derive dims from
     validated config, validate every tensor shape, dispatch by arch id/version,
     and parity-test a tiny synthetic model; new arch families remain explicit
