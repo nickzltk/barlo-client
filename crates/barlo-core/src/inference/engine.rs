@@ -43,6 +43,16 @@ impl CandleEngine {
         &self.policy
     }
 
+    /// A `REORDER_JOKERS` action that leaves the jokers in their current order.
+    fn is_noop_reorder(action: &FriendlyAction) -> bool {
+        action.action == "REORDER_JOKERS"
+            && action
+                .order
+                .iter()
+                .enumerate()
+                .all(|(i, slot)| slot.from == i + 1)
+    }
+
     /// Run inference and build the plain-language recommendation shown in the
     /// UI. `state` is always decoded from the masked observation.
     pub fn recommend(
@@ -52,11 +62,28 @@ impl CandleEngine {
         model_display_name: &str,
     ) -> Result<Recommendation> {
         let t0 = std::time::Instant::now();
-        let out = self.predict(input)?;
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut out = self.predict(input)?;
         let state = decode_state(input);
-        let picks: Vec<i32> = out.picks_clean();
-        let action = decode_action(out.action, &picks, &state);
+        let mut picks: Vec<i32> = out.picks_clean();
+        let mut action = decode_action(out.action, &picks, &state);
+        if Self::is_noop_reorder(&action) {
+            // The model picked REORDER_JOKERS but the resulting order is the
+            // current one. Skip that no-op and ask for its next-best action,
+            // as if the reorder had been taken (the sim masks reorder until
+            // the next action). If no other action is legal, keep the result.
+            let mut masked = input.clone();
+            if let Some(bit) = masked.mask.get_mut(out.action) {
+                *bit = 0;
+            }
+            if masked.mask.iter().any(|&m| m != 0)
+                && let Ok(next) = self.predict(&masked)
+            {
+                out = next;
+                picks = out.picks_clean();
+                action = decode_action(out.action, &picks, &state);
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let mut state = state;
         state.highlighted = picks.iter().map(|&p| p.max(0) as usize).collect();
         Ok(Recommendation {
@@ -118,4 +145,44 @@ pub fn validate_input(input: &PolicyInput) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reorder(order: Vec<(usize, &str)>) -> FriendlyAction {
+        FriendlyAction {
+            action: "REORDER_JOKERS".into(),
+            picks: vec![],
+            picked: vec![],
+            label: "Reorder jokers".into(),
+            action_type: "other".into(),
+            pick_area: "jokers".into(),
+            order: order
+                .into_iter()
+                .map(|(from, label)| super::super::decoder::OrderSlot {
+                    from,
+                    label: label.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn detects_noop_joker_reorder() {
+        assert!(CandleEngine::is_noop_reorder(&reorder(vec![
+            (1, "A"),
+            (2, "B"),
+            (3, "C")
+        ])));
+        assert!(!CandleEngine::is_noop_reorder(&reorder(vec![
+            (2, "B"),
+            (1, "A"),
+            (3, "C")
+        ])));
+        let mut other = reorder(vec![(1, "A"), (2, "B")]);
+        other.action = "PLAY".into();
+        assert!(!CandleEngine::is_noop_reorder(&other));
+    }
 }
