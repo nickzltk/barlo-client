@@ -673,15 +673,42 @@ function actionHighlightIndices(action) {
 
 function actionOrderHtml(action) {
   if (!action || !action.order || !action.order.length) return "";
-  const isJokers = action.action === "REORDER_JOKERS";
   const slots = action.order
     .map((slot, i) => {
       const moved = slot.from !== i + 1;
-      const num = isJokers ? `<span class="slot-num">${i + 1}</span>` : "";
-      return `<span class="order-slot ${moved ? "moved" : ""}">${num}<span class="slot-label">${esc(slot.label)}</span></span>`;
+      return `<span class="order-slot ${moved ? "moved" : ""}"><span class="slot-label">${esc(slot.label)}</span></span>`;
     })
     .join("");
   return `<div class="order-row">${slots}</div>`;
+}
+
+function reorderSatisfied(action, summary) {
+  if (!action || action.action !== "REORDER_JOKERS" || !summary) return false;
+  const jokers = summary.jokers || [];
+  const target = (action.order || []).map((s) => s.label);
+  if (!target.length) return false;
+  if (jokers.length !== target.length) return false;
+  return jokers.every((c, i) => c.label === target[i]);
+}
+
+function visibleRecommendation(rec, summary) {
+  if (!rec) return null;
+  if (rec.action && rec.action.action === "REORDER_JOKERS" && reorderSatisfied(rec.action, summary)) {
+    const alt = rec.alternate_action;
+    if (!alt || !alt.action) return null;
+    return {
+      action: alt.action,
+      confidence: alt.confidence,
+      value: alt.value,
+      state: rec.state,
+      model_id: rec.model_id,
+      model_display_name: rec.model_display_name,
+      inference_ms: rec.inference_ms,
+      illegal: rec.illegal,
+      alternate_action: null,
+    };
+  }
+  return rec;
 }
 
 function actionTargetIndex(action, prefixes) {
@@ -756,36 +783,28 @@ function jokersRowHtml(summary, rec) {
   if (!jokers.length) return "";
   const reorder = reorderEntry(rec);
   const reorderAction = reorder && reorder.action;
-  let slots = [];
+  const needsMove = new Set();
   if (reorderAction && reorderAction.order && reorderAction.order.length) {
-    const seen = new Set();
-    for (const slot of reorderAction.order) {
-      let idx = slot.from - 1;
-      if (!(idx >= 0 && idx < jokers.length && jokers[idx].label === slot.label && !seen.has(idx))) {
-        idx = jokers.findIndex((card, i) => !seen.has(i) && card.label === slot.label);
+    const targets = reorderAction.order.map((slot) => slot.label);
+    const used = new Set();
+    jokers.forEach((card, idx) => {
+      const targetPos = targets.findIndex((label, ti) => !used.has(ti) && label === card.label);
+      if (targetPos >= 0) {
+        used.add(targetPos);
+        if (targetPos !== idx) needsMove.add(idx);
       }
-      if (idx >= 0 && idx < jokers.length && !seen.has(idx)) {
-        seen.add(idx);
-        slots.push({ card: jokers[idx], current: idx });
-      }
-    }
-    jokers.forEach((card, i) => {
-      if (!seen.has(i)) slots.push({ card, current: i });
     });
-  } else {
-    slots = jokers.map((card, i) => ({ card, current: i }));
   }
   const sell = selectedEntityFor(rec, "jokers");
-  const html = slots
-    .map((slot, i) => {
-      const moved = !!reorderAction && slot.current !== i;
-      return entityCardHtml(slot.card, slot.current, {
+  const html = jokers
+    .map((card, i) =>
+      entityCardHtml(card, i, {
         group: "jokers",
-        selected: reorderAction ? moved : sell.index === slot.current,
+        selected: reorderAction ? needsMove.has(i) : sell.index === i,
         tone: reorderAction ? reorder.tone : sell.tone,
-        orderPos: reorderAction ? i + 1 : null,
-      });
-    })
+        orderPos: null,
+      })
+    )
     .join("");
   return `<div class="table-row jokers-row"><div class="table-row-title">Jokers <span class="badge">${jokers.length} / ${esc(summary.joker_slots)}</span></div><div class="cards">${html}</div></div>`;
 }
@@ -957,25 +976,26 @@ function shopBoardHtml(summary, rec) {
 }
 
 function playTableHtml(summary, rec) {
+  const visible = visibleRecommendation(rec, summary);
   const phase = summary.phase || "";
   const isShop = phase === "shop";
   const isPack = phase.endsWith("_pack");
   let html = `<div class="game-table phase-${esc(phase)}">`;
   html += `<div class="table-top">
-    ${jokersRowHtml(summary, rec)}
-    ${entityRowHtml("Consumables", "consumables", summary.consumables, rec)}
+    ${jokersRowHtml(summary, visible)}
+    ${entityRowHtml("Consumables", "consumables", summary.consumables, visible)}
   </div>`;
   html += `<div class="table-gap">
     ${tableHintsHtml(summary)}
-    ${recBoxHtml(rec, S.dashboard)}
+    ${recBoxHtml(visible, S.dashboard)}
   </div>`;
   if (isShop) {
-    html += shopBoardHtml(summary, rec);
+    html += shopBoardHtml(summary, visible);
   } else if (isPack) {
-    html += handRowHtml(summary, rec);
-    html += entityRowHtml("Pack", "pack", summary.pack, rec);
+    html += handRowHtml(summary, visible);
+    html += entityRowHtml("Pack", "pack", summary.pack, visible);
   } else {
-    html += handRowHtml(summary, rec);
+    html += handRowHtml(summary, visible);
   }
   html += playFooterHtml(summary);
   html += `</div>`;

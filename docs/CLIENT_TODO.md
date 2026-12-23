@@ -100,7 +100,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Make the ordered cards/jokers inside recommendation cards larger.
   - Add tiny text above play/discard order rows: “Recommended to play/discard
     in this order”.
-- [ ] **6. Reorder jokers display**
+- [x] **6. Reorder jokers display**
   - Do not reorder the jokers at the top; show the intended order only in the
     recommendation.
   - Make the joker order tiles bigger and remove numbering.
