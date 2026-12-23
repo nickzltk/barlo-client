@@ -78,6 +78,59 @@ Work top to bottom; finish and test each task before starting the next.
   - Add small synthetic/trimmed fixtures for pack choices=2, forced card,
     Death, face-down, stone; update T1 verification docs.
 
+## C. Play/shop UI refinement round (2026-12-23)
+
+- [x] **1. Shop backdrops**
+  - Remove the backdrop from the jokers/consumables top row.
+  - Add a backdrop to the shop shelf panel (the "Shop" row), matching the
+    voucher/booster-pack panels.
+- [ ] **2. Booster/voucher dynamic layout**
+  - Break booster-pack names onto one word per line (e.g. `Jumbo / Celestial / Pack`).
+  - Dynamically size voucher vs booster-pack panels to their contents (voucher
+    usually smaller, more content gets more space); keep the areas side by side.
+  - If items cannot fit, stack them vertically inside their area and grow the
+    area vertically. Give both areas a minimum width that fits empty text.
+- [ ] **3. Shop prices**
+  - Move prices out of the name's way so they never overlap card names.
+- [ ] **4. Footer meter + confidence colors**
+  - Remove the big blind-progress bar at the bottom of the play area.
+  - Give recommendation confidence bars the old yellow→green gradient,
+    independent of the blue/red recommendation outline.
+- [ ] **5. Bigger recommendation order rows + hand guidance**
+  - Make the ordered cards/jokers inside recommendation cards larger.
+  - Add tiny text above play/discard order rows: “Recommended to play/discard
+    in this order”.
+- [ ] **6. Reorder jokers display**
+  - Do not reorder the jokers at the top; show the intended order only in the
+    recommendation.
+  - Make the joker order tiles bigger and remove numbering.
+  - Highlight only the jokers that need moving.
+  - Remove/hide a reorder recommendation once the jokers are already in the
+    recommended order (including stale rec after the player follows it).
+- [ ] **7. Shop spacing**
+  - Increase spacing between shop entries so highlighted cards do not crowd
+    or block neighbours.
+- [ ] **8. Highlight/overflow containment**
+  - Add enough room around rows/panels so highlighted cards, prices,
+    consumables and pack selections do not collide with headings or panel
+    borders.
+- [ ] **9. Debuffed card outlines**
+  - Debuffed cards keep full-strength red/blue recommendation outlines (dim
+    only the card face, not the outline).
+- [ ] **10. Dual recommendations overflow**
+  - Never show a horizontal scrollbar in a recommendation.
+  - If both recommendations cannot fit their full order row side by side after
+    becoming wider, stack them vertically and allow the wider single-line box.
+- [ ] **11. Confidence gradient direction**
+  - Confidence gradient runs yellow on the left to green on the right.
+- [ ] **12. Confidence bar position**
+  - Confidence bar is always pinned to the bottom of each recommendation card,
+    not moving with content height.
+- [ ] **13. Dynamic top row for jokers/consumables**
+  - Fit at least 10 joker/consumable items in the top area; if both rows do not
+    fit side by side, move consumables below jokers; if jokers still overflow
+    the full row, wrap them to the next row dynamically.
+
 ## Notes
 
 - Reorder advisor behavior (updated 2026-12-22): `CandleEngine::recommend`

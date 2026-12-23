@@ -277,7 +277,8 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .shop-shelf .table-row-title, .shop-bottom .table-row-title { justify-content: flex-start; }
 .shop-shelf .table-row .cards, .shop-bottom .table-row .cards { justify-content: flex-start; }
 .shop-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.shop-voucher { padding: 12px; border-radius: 14px; border: 1px solid rgba(236, 208, 128, 0.18); background: rgba(0, 0, 0, 0.14); min-height: 108px; }
+.shop-shelf, .shop-voucher, .shop-packs { padding: 12px; border-radius: 14px; border: 1px solid rgba(236, 208, 128, 0.18); background: rgba(0, 0, 0, 0.14); min-height: 108px; }
+.shop-shelf { border-color: rgba(79, 208, 138, 0.18); }
 .shop-packs { padding: 12px; border-radius: 14px; border: 1px solid rgba(124, 196, 255, 0.16); background: rgba(0, 0, 0, 0.14); min-height: 108px; }
 .shop-bottom .empty { padding: 8px 2px; }
 
@@ -449,13 +450,6 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .shop-packs .cards { flex-wrap: nowrap; justify-content: center; overflow-x: auto; padding-bottom: 2px; }
 .shop-packs .entity-card { flex: 0 0 auto; }
 .shop-voucher .cards { justify-content: center; }
-.phase-shop .table-top {
-  background: radial-gradient(ellipse at 50% 0%, rgba(36, 84, 62, 0.55), rgba(8, 23, 17, 0.5));
-  border: 1px solid rgba(236, 208, 128, 0.16);
-  border-radius: 16px;
-  padding: 12px 14px;
-  box-shadow: inset 0 0 30px rgba(0, 0, 0, 0.25);
-}
 
 /* Model menu: just model names. */
 .model-option { padding: 9px 10px; }
