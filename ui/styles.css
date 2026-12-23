@@ -488,3 +488,7 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .table-row .cards { padding: 12px 8px 10px; }
 .shop-shelf, .shop-voucher, .shop-packs { overflow: visible; }
 .entity-card.selected { transform: translateY(-6px) scale(1.06); }
+
+/* --- Item 9: debuffed cards keep full-strength recommendation outlines --- */
+.playing-card.dim { opacity: 1; background: linear-gradient(180deg, #d9d2c2, #c3bcae); color: #5b564b; }
+.playing-card.dim.red { color: #9f3a3a; }

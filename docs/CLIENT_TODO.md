@@ -114,7 +114,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Add enough room around rows/panels so highlighted cards, prices,
     consumables and pack selections do not collide with headings or panel
     borders.
-- [ ] **9. Debuffed card outlines**
+- [x] **9. Debuffed card outlines**
   - Debuffed cards keep full-strength red/blue recommendation outlines (dim
     only the card face, not the outline).
 - [ ] **10. Dual recommendations overflow**
