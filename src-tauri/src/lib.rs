@@ -77,6 +77,7 @@ struct Latest {
     mod_version: Option<String>,
     action_protocol: Option<u32>,
     mod_sig: Option<String>,
+    blind_on_deck: Option<String>,
     error: Option<String>,
 }
 
@@ -119,8 +120,15 @@ struct InFlight {
     expected_fingerprint: String,
     sent_ms: u64,
     label: String,
+    context: String,
     ack_received: bool,
     post_state_seen: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct HistoryEntry {
+    label: String,
+    context: String,
 }
 
 struct AutoplayController {
@@ -135,7 +143,7 @@ struct AutoplayController {
     next_id: u64,
     auto_delay_ms: u64,
     next_auto_at: Option<u64>,
-    history: Vec<String>,
+    history: Vec<HistoryEntry>,
     reorder_memory: ReorderMemory,
 }
 
@@ -172,7 +180,7 @@ struct AutoplayStatus {
     last_error: Option<String>,
     action_count: u64,
     auto_delay_ms: u64,
-    history: Vec<String>,
+    history: Vec<HistoryEntry>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -664,11 +672,44 @@ fn is_transient_state_mismatch(msg: &str) -> bool {
     .any(|needle| msg.contains(needle))
 }
 
-fn record_move_complete(inner: &Inner, ctl: &mut AutoplayController, label: &str) {
+fn history_context(summary: &StateSummary, blind_on_deck: Option<&str>) -> String {
+    let raw = blind_on_deck
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let lower = summary.blind.to_ascii_lowercase();
+            if lower.contains("small") {
+                Some("Small".into())
+            } else if lower.contains("big") {
+                Some("Big".into())
+            } else if summary.is_boss || lower.contains("boss") {
+                Some("Boss".into())
+            } else {
+                None
+            }
+        });
+    let blind = match raw.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("small") => "Small",
+        Some("big") => "Big",
+        Some("boss") => "Boss",
+        _ => "Blind",
+    };
+    let suffix = if summary.phase == "shop" || summary.phase.ends_with("_pack") {
+        " shop"
+    } else {
+        ""
+    };
+    format!("Ante {}, {} blind{}", summary.ante, blind, suffix)
+}
+
+fn record_move_complete(inner: &Inner, ctl: &mut AutoplayController, label: &str, context: &str) {
     let now = now_ms();
     ctl.last_action = Some(label.to_string());
     ctl.action_count += 1;
-    ctl.history.push(label.to_string());
+    ctl.history.push(HistoryEntry {
+        label: label.to_string(),
+        context: context.to_string(),
+    });
     if ctl.history.len() > 200 {
         let drop_n = ctl.history.len() - 200;
         ctl.history.drain(0..drop_n);
@@ -764,11 +805,13 @@ fn execute_cycle(
     };
     write_json_atomic(&command_path(paths), &command)?;
     let label = plan.action.label.clone();
+    let context = history_context(&latest.summary, latest.blind_on_deck.as_deref());
     ctl.in_flight = Some(InFlight {
         id,
         expected_fingerprint: latest.fingerprint.clone(),
         sent_ms: now,
         label: label.clone(),
+        context,
         ack_received: false,
         post_state_seen: false,
     });
@@ -829,6 +872,9 @@ fn autoplay_tick(inner: &Arc<Inner>) {
             );
             if ack.ok {
                 flight.ack_received = true;
+                if !flight.post_state_seen {
+                    ctl.message = Some(format!("Waiting for game to settle… ({})", flight.label));
+                }
             } else {
                 let _ = std::fs::remove_file(command_path(&paths));
                 let msg = ack
@@ -867,7 +913,7 @@ fn autoplay_tick(inner: &Arc<Inner>) {
             flight.ack_received = true;
         }
         if flight.ack_received && flight.post_state_seen {
-            record_move_complete(inner, &mut ctl, &flight.label);
+            record_move_complete(inner, &mut ctl, &flight.label, &flight.context);
             trace_write(
                 inner,
                 &serde_json::json!({
@@ -902,7 +948,7 @@ fn autoplay_tick(inner: &Arc<Inner>) {
             );
             return;
         }
-        if elapsed > 30000 {
+        if elapsed > 120_000 {
             let _ = std::fs::remove_file(command_path(&paths));
             trace_write(
                 inner,
@@ -1078,6 +1124,11 @@ fn watcher_loop(inner: Arc<Inner>) {
                                 mod_version: envelope.mod_version.clone(),
                                 action_protocol: envelope.action_protocol,
                                 mod_sig: envelope.mod_sig.clone(),
+                                blind_on_deck: envelope
+                                    .state
+                                    .get("blind_on_deck")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::to_string),
                                 error: None,
                             };
                             *inner.latest.lock().expect("latest lock") = Some(latest);

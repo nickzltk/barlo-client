@@ -551,3 +551,8 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .auto-delay { display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 12px; }
 .auto-delay input[type="range"] { width: 96px; accent-color: var(--accent); }
 .auto-delay-value { min-width: 34px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.autoplay-strip[data-action] { cursor: pointer; }
+.autoplay-strip[data-action]:hover { border-color: rgba(255, 255, 255, 0.18); }
+.history-toggle { cursor: inherit; }
+.history-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.history-context { color: var(--muted); font-size: 11px; white-space: nowrap; }

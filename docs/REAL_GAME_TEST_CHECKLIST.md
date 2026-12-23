@@ -130,11 +130,11 @@ application can process it.
 - [ ] Verify the Setup companion-mod dropdown installs v0.2.0 (interactive,
       default) or v0.1.0 (read-only); with v0.1.0 installed, Barlo plays is not
       offered and Ask Barlo still works.
-- [ ] Verify Barlo plays runs inference automatically and shows the
-      recommendation before Play next move is pressed, and that Auto's move
-      delay slider changes the pace.
-- [ ] Verify the latest move label at the top is clickable and opens the
-      scrollable full move history.
+- [ ] Verify the **Preview** switch shows the recommendation before Play next
+      move / before an Auto move fires, and that the move delay slider updates
+      live while dragging.
+- [ ] Verify clicking anywhere on the move strip opens the scrollable full move
+      history, and each entry shows its Ante/blind/shop context.
 - [ ] Verify Settings -> Developer trace writes JSONL state/recommendation/
       action records to the shown file when enabled, and nothing when off.
 

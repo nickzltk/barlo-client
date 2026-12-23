@@ -57,6 +57,13 @@ const S = {
       return false;
     }
   })(),
+  preview: (() => {
+    try {
+      return localStorage.getItem("barlo-preview") !== "0";
+    } catch (_) {
+      return true;
+    }
+  })(),
   lastAutoKey: null,
   autoAskRetry: false,
   showPerDeck: false,
@@ -215,7 +222,7 @@ function isRoundEvalState(st) {
 
 function autoInferEnabled() {
   if (S.playMode === "play") {
-    return !(S.autoplay && S.autoplay.auto);
+    return !!S.preview;
   }
   return !!S.autoAsk;
 }
@@ -704,6 +711,16 @@ const actions = {
       showToast(String(e && e.message ? e.message : e), "bad");
     }
   },
+  togglePreview(checked) {
+    S.preview = !!checked;
+    try {
+      localStorage.setItem("barlo-preview", S.preview ? "1" : "0");
+    } catch (_) {
+      // ignore storage failures
+    }
+    renderIfChanged(true);
+    if (S.preview) maybeAutoInfer();
+  },
   async toggleAutoAsk(checked) {
     if (S.playMode === "play") {
       try {
@@ -744,8 +761,15 @@ const actions = {
     S.historyOpen = !S.historyOpen;
     renderIfChanged(true);
   },
+  previewAutoDelay(value) {
+    const delayMs = Math.max(0, Math.min(10000, Math.round(Number(value) || 0)));
+    if (S.autoplay) S.autoplay.auto_delay_ms = delayMs;
+    const label = document.querySelector(".auto-delay-value");
+    if (label) label.textContent = (delayMs / 1000).toFixed(1) + "s";
+  },
   async setAutoDelay(value) {
     const delayMs = Math.max(0, Math.min(10000, Math.round(Number(value) || 0)));
+    if (S.autoplay) S.autoplay.auto_delay_ms = delayMs;
     try {
       const st = await invoke("set_auto_delay", { delayMs });
       S.autoplay = st || S.autoplay;
@@ -1168,8 +1192,10 @@ function recBoxHtml(rec, dash) {
       : S.playMode === "play"
         ? (S.busy.ask
             ? "Thinking…"
-            : S.autoplay && S.autoplay.auto
-              ? "Auto-play is on — Barlo is playing."
+            : !S.preview
+              ? S.autoplay && S.autoplay.auto
+                ? "Auto-play is on — Barlo is playing."
+                : "Preview off — press Play next move or turn on Preview."
               : "Press Play next move or turn on Auto.")
         : S.busy.ask
           ? "Thinking…"
@@ -1266,7 +1292,8 @@ function autoplayStatusHtml() {
   if ((S.playMode || "ask") !== "play") return "";
   const st = S.autoplay || {};
   const history = Array.isArray(st.history) ? st.history : [];
-  const latest = history.length ? history[history.length - 1] : null;
+  const latestEntry = history.length ? history[history.length - 1] : null;
+  const latest = latestEntry ? (typeof latestEntry === "string" ? latestEntry : latestEntry.label) : null;
   const active = st.status === "thinking" || st.status === "playing" || st.status === "waiting";
   let cls = "idle";
   let main = "";
@@ -1278,16 +1305,25 @@ function autoplayStatusHtml() {
     main = `<span class="strip-msg">${esc(st.message || (st.status === "waiting" ? "Waiting for game state…" : st.status === "thinking" ? "Thinking…" : "Playing move…"))}</span>`;
   }
   if (latest) {
-    main += `<button type="button" class="history-toggle" data-action="toggleHistory" title="Show all played moves">${esc(latest)}</button>`;
+    main += `<span class="history-toggle">${esc(latest)}</span>`;
   } else if (!main) {
     main = `<span>Ready — press Play next move or turn on Auto.</span>`;
   }
   const count = st.action_count ? `${st.action_count} move${st.action_count === 1 ? "" : "s"}` : "";
   const list =
     S.historyOpen && history.length
-      ? `<div class="autoplay-history">${history.slice().reverse().map((m) => `<div class="history-item">${esc(m)}</div>`).join("")}</div>`
+      ? `<div class="autoplay-history">${history
+          .slice()
+          .reverse()
+          .map((m) => {
+            const label = typeof m === "string" ? m : m.label;
+            const context = typeof m === "string" ? "" : m.context;
+            return `<div class="history-item"><span class="history-label">${esc(label)}</span>${context ? `<span class="history-context">${esc(context)}</span>` : ""}</div>`;
+          })
+          .join("")}</div>`
       : "";
-  return `<div class="autoplay-strip ${esc(cls)}"><span class="dot"></span>${main}${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}${list}</div>`;
+  const historyAttrs = history.length ? ` data-action="toggleHistory" role="button" tabindex="0" title="Show all played moves"` : "";
+  return `<div class="autoplay-strip ${esc(cls)}"${historyAttrs}><span class="dot"></span>${main}${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}${list}</div>`;
 }
 
 function playTopbarHtml(dash) {
@@ -1334,11 +1370,18 @@ function playTopbarHtml(dash) {
   const autoTitle = playMode === "play"
     ? "Automatically play each next move when the game settles"
     : "Run inference automatically whenever the game state changes";
+  const previewSwitch = playMode === "play"
+    ? `<label class="auto-switch" title="Run inference and show the recommendation before playing the move">
+        <input type="checkbox" ${S.preview ? "checked" : ""} onchange="barlo.togglePreview(this.checked)" />
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+        <span class="switch-label">Preview</span>
+      </label>`
+    : "";
   const delay = Number(autoplay.auto_delay_ms ?? 1200);
   const delayControl = playMode === "play"
     ? `<label class="auto-delay" title="Delay between automatic moves">
         <span class="auto-delay-label">Delay</span>
-        <input type="range" min="0" max="5000" step="100" value="${esc(delay)}" onchange="barlo.setAutoDelay(this.value)" />
+        <input type="range" min="0" max="5000" step="100" value="${esc(delay)}" oninput="barlo.previewAutoDelay(this.value)" onchange="barlo.setAutoDelay(this.value)" />
         <span class="auto-delay-value">${(delay / 1000).toFixed(1)}s</span>
       </label>`
     : "";
@@ -1352,6 +1395,7 @@ function playTopbarHtml(dash) {
       ${primaryBtn}
       ${stopBtn}
       ${msBadge}
+      ${previewSwitch}
       <label class="auto-switch" title="${autoTitle}">
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -1388,9 +1432,6 @@ function playView() {
   if (state && state.version_warning) {
     html += `<div class="banner warn"><strong>Version warning:</strong> ${esc(state.version_warning)}</div>`;
   }
-  if (state && state.stale) {
-    html += `<div class="banner warn">The game state hasn't updated in a while. Make sure Balatro is running and you're at a decision point (choosing cards, the shop, blind select, or opening a pack).</div>`;
-  }
   if (dash.watch_error && state && (state.status === "error" || state.status === "missing")) {
     html += `<div class="banner bad">${esc(dash.watch_error)}</div>`;
   }
@@ -1413,7 +1454,8 @@ function playView() {
   }
 
   const recCurrent = rec && S.recKey === decisionKey(state);
-  html += playTableHtml(summary, recCurrent ? rec : null);
+  const showRec = !(S.playMode === "play" && !S.preview);
+  html += playTableHtml(summary, recCurrent && showRec ? rec : null);
   return html;
 }
 
@@ -1832,15 +1874,12 @@ function setupView() {
   const report = S.installReport;
   let reportText = "";
   if (report) {
-    reportText = `Installed v${esc(report.mod_version)}.`;
-    if (report.lovely_existing_count > 0 && report.lovely_written_count === 0) {
-      reportText += " Your existing Lovely install was left untouched and stays if you uninstall Barlo.";
-    } else if (report.lovely_existing_count > 0 && report.lovely_written_count > 0) {
-      reportText += ` Reused your existing Lovely files and added the missing ones from Lovely v${esc(report.lovely_version)}.`;
-    } else if (report.lovely_reused) {
-      reportText += " Kept your existing Lovely install.";
+    if (report.lovely_external_count > 0 && report.lovely_written_count === 0) {
+      reportText = `Installed v${esc(report.mod_version)}. Your pre-existing Lovely install was left untouched and stays if you uninstall Barlo.`;
+    } else if (report.lovely_external_count > 0 && report.lovely_written_count > 0) {
+      reportText = `Installed v${esc(report.mod_version)}. Reused your pre-existing Lovely files and added the missing ones from Lovely v${esc(report.lovely_version)}.`;
     } else {
-      reportText += ` Installed with Lovely v${esc(report.lovely_version)}.`;
+      reportText = `Installed v${esc(report.mod_version)} with Lovely v${esc(report.lovely_version)}.`;
     }
     if (report.warnings && report.warnings.length) {
       reportText += "<br>" + report.warnings.map(esc).join("<br>");
@@ -1856,7 +1895,7 @@ function setupView() {
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
     ${report ? `<div class="banner info">${reportText}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), we reuse it untouched.</p>
+    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). Barlo uses one pinned version (v0.10.0); only the companion mod version is selectable above. If a Lovely install from another mod manager is already present (for example via Steamodded), it is reused untouched; Lovely files installed by Barlo are updated by Barlo.</p>
     <div class="row">
       <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${installLabel}</button>
       ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
@@ -1973,6 +2012,7 @@ function renderIfChanged(force) {
     S.installError,
     S.modConfig,
     S.autoAsk,
+    S.preview,
     S.playMode,
     S.autoplay,
     S.historyOpen,
@@ -2007,6 +2047,9 @@ function handleClick(event) {
   const el = event.target.closest("[data-action]");
   if (!el) return;
   const action = el.dataset.action;
+  if (action === "toggleHistory" && event.target.closest(".autoplay-history")) {
+    return;
+  }
   if (action && actions[action]) {
     event.preventDefault();
     actions[action](el);

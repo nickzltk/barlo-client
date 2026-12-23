@@ -139,6 +139,8 @@ fn reuses_existing_lovely_with_steamodded_and_leaves_it_on_uninstall() {
     // Complete existing Lovely: no download is attempted.
     let report = install_mod(&paths, &app_data).unwrap();
     assert!(report.lovely_reused);
+    assert_eq!(report.lovely_external_count, 1);
+    assert_eq!(report.lovely_written_count, 0);
     assert_eq!(report.lovely_version, "existing");
     assert_eq!(
         std::fs::read(game_dir.join("winmm.dll")).unwrap(),
@@ -179,13 +181,18 @@ fn reinstall_preserves_ownership_of_barlo_installed_lovely() {
     std::fs::create_dir_all(&save_dir).unwrap();
     let paths = test_paths(&game_dir, &save_dir);
 
-    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    let first = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    assert_eq!(first.lovely_external_count, 0);
+    assert_eq!(first.lovely_written_count, 1);
     let second_payload = vec![("winmm.dll".to_string(), b"ANOTHER LOVELY v3".to_vec())];
     let report = install_mod_with_lovely(&paths, &app_data, &second_payload).unwrap();
     assert!(report.lovely_reused);
+    assert_eq!(report.lovely_external_count, 0);
+    assert_eq!(report.lovely_written_count, 1);
+    // Barlo-owned Lovely files are refreshed from the pinned payload.
     assert_eq!(
         std::fs::read(game_dir.join("winmm.dll")).unwrap(),
-        b"NEW LOVELY WINMM v2"
+        b"ANOTHER LOVELY v3"
     );
     assert_eq!(report.lovely_version, "0.10.0");
     let manifest = load_manifest(&app_data).unwrap().unwrap();
@@ -228,6 +235,8 @@ fn partial_existing_lovely_fills_only_missing_files() {
 
     let report = install_mod_with_lovely(&paths, &app_data, &payload).unwrap();
     assert!(report.lovely_reused);
+    assert_eq!(report.lovely_external_count, 1);
+    assert_eq!(report.lovely_written_count, 1);
     assert_eq!(report.lovely_version, "0.10.0");
     assert_eq!(
         std::fs::read(game_dir.join("liblovely.so")).unwrap(),

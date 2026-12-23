@@ -180,7 +180,7 @@ pub struct InstallReport {
     pub mod_version: String,
     pub lovely_version: String,
     pub lovely_reused: bool,
-    pub lovely_existing_count: usize,
+    pub lovely_external_count: usize,
     pub lovely_written_count: usize,
     pub lovely_files: Vec<PathBuf>,
     pub backups: Vec<PathBuf>,
@@ -401,9 +401,22 @@ pub fn install_mod_version(
     version: &str,
 ) -> Result<InstallReport> {
     let mod_files = mod_files_for(version)?;
+    let previous = load_manifest(app_data_dir).ok().flatten();
     let mut existing = detect_lovely(paths);
     check_lovely_conflicts(&existing)?;
-    let pinned = if existing.complete() {
+    // If every Lovely file is a pre-existing external install (e.g.
+    // Steamodded), leave it untouched. If any file belongs to Barlo, fetch the
+    // pinned release so we can refresh our own copy.
+    let any_barlo_owned = existing.valid_files.iter().any(|(path, bytes)| {
+        previous.as_ref().is_some_and(|m| {
+            m.lovely_files.iter().any(|f| {
+                f.path == *path
+                    && f.source == LovelyFileSource::App
+                    && f.sha256 == sha256_bytes(bytes)
+            })
+        })
+    });
+    let pinned = if existing.complete() && !any_barlo_owned {
         None
     } else {
         let platform = paths.lovely_platform();
@@ -580,34 +593,56 @@ fn install_mod_inner(
         manifest.created_save_config = true;
     }
 
-    // Keep valid existing Lovely files untouched; fill only missing ones from
-    // the pinned release.
+    // External Lovely files are kept untouched. Files Barlo installed itself
+    // are refreshed from the pinned release, and missing files are filled in.
     let mut lovely_reused = false;
-    let mut lovely_existing_count = 0usize;
+    let mut lovely_external_count = 0usize;
     let mut lovely_written_count = 0usize;
     for name in wanted {
         let dest = paths.game_dir.join(name);
         if let Some(bytes) = existing.file_bytes(name) {
             lovely_reused = true;
-            lovely_existing_count += 1;
             let digest = sha256_bytes(bytes);
             let prior = previous
                 .as_ref()
                 .and_then(|m| m.lovely_files.iter().find(|f| f.path == dest));
-            // Preserve Barlo ownership across reinstalls when the file is
-            // still the exact bytes Barlo recorded earlier.
-            let source = match prior {
-                Some(prev) if prev.source == LovelyFileSource::App && prev.sha256 == digest => {
-                    LovelyFileSource::App
+            let barlo_owned = prior
+                .is_some_and(|prev| prev.source == LovelyFileSource::App && prev.sha256 == digest);
+            if barlo_owned {
+                if let Some((_, pinned_bytes)) =
+                    pinned_lovely.and_then(|files| files.iter().find(|(n, _)| n == name))
+                {
+                    write_atomic(&dest, pinned_bytes)?;
+                    lovely_written_count += 1;
+                    #[cfg(unix)]
+                    if name.ends_with(".sh") {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ =
+                            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+                    }
+                    manifest.lovely_files.push(LovelyFileRecord {
+                        path: dest,
+                        sha256: sha256_bytes(pinned_bytes),
+                        had_backup: prior.is_some_and(|p| p.had_backup),
+                        source: LovelyFileSource::App,
+                    });
+                    continue;
                 }
-                _ => LovelyFileSource::Existing,
-            };
-            let had_backup = source == LovelyFileSource::App && prior.is_some_and(|p| p.had_backup);
+                manifest.lovely_files.push(LovelyFileRecord {
+                    path: dest,
+                    sha256: digest,
+                    had_backup: prior.is_some_and(|p| p.had_backup),
+                    source: LovelyFileSource::App,
+                });
+                continue;
+            }
+            // Pre-existing Lovely from another install (e.g. Steamodded).
+            lovely_external_count += 1;
             manifest.lovely_files.push(LovelyFileRecord {
                 path: dest,
                 sha256: digest,
-                had_backup,
-                source,
+                had_backup: false,
+                source: LovelyFileSource::Existing,
             });
             continue;
         }
@@ -697,7 +732,7 @@ fn install_mod_inner(
         mod_version: version.to_string(),
         lovely_version: manifest.lovely_version.clone(),
         lovely_reused,
-        lovely_existing_count,
+        lovely_external_count,
         lovely_written_count,
         lovely_files: manifest
             .lovely_files

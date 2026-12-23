@@ -21,7 +21,7 @@ local json = require("barlo_client_json")
 local MOD_VERSION = "0.2.0"
 local ACTION_PROTOCOL = 1
 local COMMAND_MAX_AGE_MS = 5000
-local ACTION_TIMEOUT_SEC = 20
+local ACTION_TIMEOUT_SEC = 120
 
 local state = {
   seq = 0,
@@ -208,6 +208,8 @@ local function begin_command(cmd)
     phase = prep_or_err.needs_settle and "pre_settle" or "ready",
     frames = 0,
     started = love.timer.getTime(),
+    executed_at = nil,
+    pre_sig = B.state_signature(),
   }
   if prep_or_err.needs_settle then
     -- Force at least three quiet frames after highlighting/reordering cards
@@ -241,6 +243,7 @@ local function step_action(t)
       write_ack(act.cmd, true, nil, false)
       act.phase = "post_settle"
       act.frames = 0
+      act.executed_at = t
     end
   elseif act.phase == "ready" then
     local ok, err = pcall(A.execute, act.prep)
@@ -252,9 +255,20 @@ local function step_action(t)
     write_ack(act.cmd, true, nil, false)
     act.phase = "post_settle"
     act.frames = 0
+    act.executed_at = t
   elseif act.phase == "post_settle" then
     act.frames = act.frames + 1
-    if act.frames >= 2 and B.quiet >= 3 then
+    local settled = B.quiet >= 3
+    if not settled and act.executed_at and (t - act.executed_at) >= 1.0 then
+      -- Fallback for cases where quiet_now stays false (e.g. an overlay or a
+      -- lingering lock) even though the game has visibly advanced.
+      local sok, stable = pcall(B.stable_state)
+      local gok, sig = pcall(B.state_signature)
+      if sok and stable and gok and sig ~= act.pre_sig then
+        settled = true
+      end
+    end
+    if act.frames >= 2 and settled then
       local wok, werr = write_state(true)
       if not wok then
         write_ack(act.cmd, false, "action ran but state write failed: " .. tostring(werr), true)
