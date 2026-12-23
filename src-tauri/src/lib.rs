@@ -14,10 +14,11 @@ use barlo_core::autoplay::{
 use barlo_core::game::install::{
     LOVELY_VERSION, MOD_VERSION, ModHealth, apply_lovely_console_setting, bundled_mod_hash,
     install_mod_version, load_manifest, managed_files as list_managed_files, mod_files_for,
-    mod_health, mod_version_supports_actions, set_mod_actions_allowed, uninstall_mod,
-    write_mod_config,
+    mod_health, mod_version_supports_actions, save_steam_launch_options, set_mod_actions_allowed,
+    uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
+use barlo_core::game::steam_launch::steam_process_running;
 use barlo_core::game::{
     GamePaths, Platform, StateWatcher, WatchEvent, detect_paths, is_supported_version,
 };
@@ -114,6 +115,7 @@ struct Inner {
     autoplay: Mutex<AutoplayController>,
     trace: Mutex<Option<PathBuf>>,
     shutdown: AtomicBool,
+    lovely_console_apply_pending: AtomicBool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,28 +264,10 @@ impl Inner {
             autoplay: Mutex::new(autoplay),
             trace: Mutex::new(trace),
             shutdown: AtomicBool::new(false),
+            lovely_console_apply_pending: AtomicBool::new(false),
         };
         if let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) {
             cleanup_autoplay_files(&paths);
-            let hidden = inner
-                .settings
-                .lock()
-                .ok()
-                .map(|s| s.hide_lovely_console)
-                .unwrap_or(true);
-            if let Ok(Some(manifest)) = load_manifest(&inner.data_dir)
-                && let Err(e) = apply_lovely_console_setting(
-                    &paths,
-                    &inner.data_dir,
-                    hidden,
-                    manifest.steam_launch_options,
-                )
-            {
-                inner.log.log(
-                    "warn",
-                    &format!("could not apply Lovely console setting: {e}"),
-                );
-            }
         }
         Ok(inner)
     }
@@ -300,6 +284,95 @@ impl Inner {
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, self.data_dir.join("settings.json")).map_err(|e| e.to_string())
     }
+
+    fn hide_lovely_console(&self) -> bool {
+        self.settings
+            .lock()
+            .ok()
+            .map(|s| s.hide_lovely_console)
+            .unwrap_or(true)
+    }
+}
+
+fn apply_current_lovely_console_setting(inner: &Inner) -> Result<Vec<String>, String> {
+    let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) else {
+        return Ok(Vec::new());
+    };
+    let Some(manifest) = load_manifest(&inner.data_dir).ok().flatten() else {
+        return Ok(Vec::new());
+    };
+    apply_lovely_console_setting(
+        &paths,
+        &inner.data_dir,
+        inner.hide_lovely_console(),
+        manifest.steam_launch_options,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// If Steam is running, localconfig.vdf edits are lost when Steam exits.
+/// Schedule a background thread to apply the current setting once Steam
+/// closes. Returns true when the apply was deferred.
+fn defer_lovely_console_until_steam_exits(inner: &Arc<Inner>) -> bool {
+    if !steam_process_running() {
+        return false;
+    }
+    if inner
+        .lovely_console_apply_pending
+        .swap(true, Ordering::SeqCst)
+    {
+        return true;
+    }
+    let wait_inner = inner.clone();
+    std::thread::spawn(move || {
+        // Wait up to 30 minutes for Steam to exit.
+        for _ in 0..1800 {
+            if !steam_process_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+        wait_inner
+            .lovely_console_apply_pending
+            .store(false, Ordering::SeqCst);
+        if steam_process_running() {
+            return;
+        }
+        match apply_current_lovely_console_setting(&wait_inner) {
+            Ok(warnings) => wait_inner.log.log(
+                "info",
+                &format!(
+                    "applied Lovely console setting after Steam exit (warnings: {})",
+                    warnings.len()
+                ),
+            ),
+            Err(e) => wait_inner.log.log(
+                "warn",
+                &format!("could not apply Lovely console setting after Steam exit: {e}"),
+            ),
+        }
+    });
+    true
+}
+
+fn apply_lovely_console_on_startup(inner: &Arc<Inner>) {
+    if defer_lovely_console_until_steam_exits(inner) {
+        inner
+            .log
+            .log("info", "Steam is running; deferred Lovely console setting");
+        return;
+    }
+    match apply_current_lovely_console_setting(inner) {
+        Ok(warnings) if warnings.is_empty() => {}
+        Ok(warnings) => inner.log.log(
+            "warn",
+            &format!("Lovely console setting warnings: {}", warnings.join(" | ")),
+        ),
+        Err(e) => inner.log.log(
+            "warn",
+            &format!("could not apply Lovely console setting: {e}"),
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +384,7 @@ struct AppInfo {
     version: String,
     supported_game_version: String,
     data_dir: String,
+    models_dir: String,
     lovely_version: String,
     bundled_mod_hash: String,
     registry_url: String,
@@ -662,19 +736,22 @@ fn autoplay_status(inner: &Inner) -> AutoplayStatus {
 
 fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     let Some(l) = latest else {
-        return Some("Waiting for game state…".into());
+        return Some(
+            "Waiting for the game state. Start Balatro (restart it if it is already open) and get to a decision point."
+                .into(),
+        );
     };
     if mod_supports_actions(l.mod_version.as_deref(), l.action_protocol) && l.mod_sig.is_some() {
         return None;
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older companion helper. Restart Balatro (or launch it through Lovely) so companion mod 0.2.0 loads, then try Barlo plays."
+            "Balatro is still running an older companion mod (not Lovely). Fully restart Balatro so companion mod 0.2.0 loads, then try Barlo plays."
                 .into(),
         );
     }
     Some(
-        "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then restart Balatro."
+        "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -683,16 +760,16 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Barlo plays needs companion mod v0.2.0 installed. Choose v0.2.0 in Setup.".into(),
+            "Barlo plays needs the companion mod v0.2.0 installed. Install it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Barlo plays needs companion mod v0.2.0 installed (currently v{v}). Choose v0.2.0 in Setup."
+            "Barlo plays needs companion mod v0.2.0 installed (currently v{v}). Reinstall it in Setup."
         )),
         None => {
-            Err("Barlo plays needs companion mod v0.2.0 installed. Choose v0.2.0 in Setup.".into())
+            Err("Barlo plays needs companion mod v0.2.0 installed. Install it in Setup.".into())
         }
     }
 }
@@ -1277,6 +1354,7 @@ fn get_app_info(state: State<'_, AppState>) -> AppInfo {
         version: CLIENT_VERSION.to_string(),
         supported_game_version: SUPPORTED_GAME_VERSION.to_string(),
         data_dir: state.inner.data_dir.display().to_string(),
+        models_dir: state.inner.store.models_root().display().to_string(),
         lovely_version: LOVELY_VERSION.into(),
         bundled_mod_hash: bundled_mod_hash(),
         registry_url: DEFAULT_REGISTRY_URL.into(),
@@ -1509,20 +1587,12 @@ fn set_game_dir(state: State<'_, AppState>, path: Option<String>) -> Result<Path
         ctl.next_auto_at = None;
         ctl.history.clear();
     }
-    let hidden = inner
-        .settings
-        .lock()
-        .ok()
-        .map(|s| s.hide_lovely_console)
-        .unwrap_or(true);
-    if let Ok(Some(manifest)) = load_manifest(&inner.data_dir)
-        && let Err(e) = apply_lovely_console_setting(
-            &paths,
-            &inner.data_dir,
-            hidden,
-            manifest.steam_launch_options,
-        )
-    {
+    if defer_lovely_console_until_steam_exits(&state.inner) {
+        inner.log.log(
+            "info",
+            "game path set; deferred Lovely console setting until Steam exits",
+        );
+    } else if let Err(e) = apply_current_lovely_console_setting(inner) {
         inner.log.log(
             "warn",
             &format!("could not apply Lovely console setting: {e}"),
@@ -1550,36 +1620,20 @@ fn require_paths(inner: &Inner) -> Result<GamePaths, String> {
 }
 
 #[tauri::command]
-fn install_companion_mod(
+async fn install_companion_mod(
     state: State<'_, AppState>,
     version: Option<String>,
 ) -> Result<barlo_core::game::install::InstallReport, String> {
-    let paths = require_paths(&state.inner)?;
+    let inner = state.inner.clone();
     let version = version.unwrap_or_else(|| MOD_VERSION.to_string());
     mod_files_for(&version).map_err(|e| e.to_string())?;
-    let prior_launch_records = load_manifest(&state.inner.data_dir)
-        .ok()
-        .flatten()
-        .map(|m| m.steam_launch_options)
-        .unwrap_or_default();
-    let mut report =
-        install_mod_version(&paths, &state.inner.data_dir, &version).map_err(|e| e.to_string())?;
-    let hidden = state
-        .inner
-        .settings
-        .lock()
-        .ok()
-        .map(|s| s.hide_lovely_console)
-        .unwrap_or(true);
-    match apply_lovely_console_setting(&paths, &state.inner.data_dir, hidden, prior_launch_records)
-    {
-        Ok(warnings) => report.warnings.extend(warnings),
-        Err(e) => report
-            .warnings
-            .push(format!("Could not update Steam launch options: {e}")),
-    }
-    cleanup_autoplay_files(&paths);
-    if let Ok(mut ctl) = state.inner.autoplay.lock() {
+    tauri::async_runtime::spawn_blocking(move || install_companion_mod_inner(&inner, &version))
+        .await
+        .map_err(|e| format!("install task failed: {e}"))?
+}
+
+fn reset_autoplay_controller(inner: &Inner) {
+    if let Ok(mut ctl) = inner.autoplay.lock() {
         ctl.in_flight = None;
         ctl.mode = PlayMode::Ask;
         ctl.auto = false;
@@ -1589,7 +1643,44 @@ fn install_companion_mod(
         ctl.last_error = None;
         ctl.next_auto_at = None;
     }
-    state.inner.log.log(
+}
+
+fn install_companion_mod_inner(
+    inner: &Arc<Inner>,
+    version: &str,
+) -> Result<barlo_core::game::install::InstallReport, String> {
+    let paths = require_paths(inner)?;
+    let prior_launch_records = load_manifest(&inner.data_dir)
+        .ok()
+        .flatten()
+        .map(|m| m.steam_launch_options)
+        .unwrap_or_default();
+    let mut report =
+        install_mod_version(&paths, &inner.data_dir, version).map_err(|e| e.to_string())?;
+    if steam_process_running() {
+        if let Err(e) = save_steam_launch_options(&inner.data_dir, prior_launch_records) {
+            report
+                .warnings
+                .push(format!("Could not save Steam launch-option state: {e}"));
+        }
+        defer_lovely_console_until_steam_exits(inner);
+        report.warnings.push(
+            "Steam is running. Close Steam completely and Barlo will apply the Lovely console setting automatically."
+                .into(),
+        );
+    } else if let Err(e) = apply_lovely_console_setting(
+        &paths,
+        &inner.data_dir,
+        inner.hide_lovely_console(),
+        prior_launch_records,
+    ) {
+        report
+            .warnings
+            .push(format!("Could not update Steam launch options: {e}"));
+    }
+    cleanup_autoplay_files(&paths);
+    reset_autoplay_controller(inner);
+    inner.log.log(
         "info",
         &format!(
             "companion mod v{} installed: {}",
@@ -1600,14 +1691,27 @@ fn install_companion_mod(
 }
 
 #[tauri::command]
-fn uninstall_companion_mod(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let paths = require_paths(&state.inner)?;
-    let changed = uninstall_mod(&paths, &state.inner.data_dir).map_err(|e| e.to_string())?;
-    state.inner.log.log("info", "companion mod uninstalled");
-    Ok(changed
-        .into_iter()
-        .map(|p| p.display().to_string())
-        .collect())
+async fn uninstall_companion_mod(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = require_paths(&inner)?;
+        let changed = uninstall_mod(&paths, &inner.data_dir).map_err(|e| e.to_string())?;
+        cleanup_autoplay_files(&paths);
+        reset_autoplay_controller(&inner);
+        if let Ok(mut latest) = inner.latest.lock() {
+            *latest = None;
+        }
+        if let Ok(mut status) = inner.watch_status.lock() {
+            *status = "missing".into();
+        }
+        inner.log.log("info", "companion mod uninstalled");
+        Ok(changed
+            .into_iter()
+            .map(|p| p.display().to_string())
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("uninstall task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2163,10 +2267,6 @@ fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplaySta
     };
     if new_mode == PlayMode::Play {
         ensure_installed_actions(inner, &paths)?;
-        let latest = inner.latest.lock().ok().and_then(|l| l.clone());
-        if let Some(msg) = action_capability_error(latest.as_ref()) {
-            return Err(msg);
-        }
     }
     let mut ctl = inner
         .autoplay
@@ -2221,10 +2321,6 @@ fn set_auto_play(state: State<'_, AppState>, auto: bool) -> Result<AutoplayStatu
     if auto {
         let paths = require_paths(inner)?;
         ensure_installed_actions(inner, &paths)?;
-        let latest = inner.latest.lock().ok().and_then(|l| l.clone());
-        if let Some(msg) = action_capability_error(latest.as_ref()) {
-            return Err(msg);
-        }
         ctl.auto = true;
         if !ctl.auto_running {
             ctl.status = "idle".into();
@@ -2319,8 +2415,11 @@ fn open_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     let mut cmd = {
+        use std::os::windows::process::CommandExt;
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", "start", "", &url]);
+        // CREATE_NO_WINDOW: never flash a console window when opening a link.
+        c.creation_flags(0x0800_0000);
         c
     };
     #[cfg(target_os = "macos")]
@@ -2341,6 +2440,77 @@ fn open_url(url: String) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Could not open link: {e}"))?;
     Ok(())
+}
+
+#[tauri::command]
+async fn import_local_model(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<InstalledModel, String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || import_local_model_inner(&inner, &path))
+        .await
+        .map_err(|e| format!("import task failed: {e}"))?
+}
+
+fn import_local_model_inner(inner: &Inner, path: &str) -> Result<InstalledModel, String> {
+    let src = PathBuf::from(path);
+    let cfg_path = src.join("model.json");
+    let weights_path = src.join("model.safetensors");
+    if !src.is_dir() || !cfg_path.is_file() || !weights_path.is_file() {
+        return Err("Choose a folder containing model.json and model.safetensors.".into());
+    }
+    let cfg_text = std::fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
+    let cfg: serde_json::Value = serde_json::from_str(&cfg_text).map_err(|e| e.to_string())?;
+    let display = cfg
+        .get("model_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| src.file_name().and_then(|s| s.to_str()).map(str::to_string))
+        .unwrap_or_else(|| "Local model".into());
+    let folder: String = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let folder = if folder.is_empty() {
+        "model".to_string()
+    } else {
+        folder
+    };
+    let sha = barlo_core::game::backup::sha256_file(&weights_path).map_err(|e| e.to_string())?;
+    let model_id = format!("local-{folder}");
+    let revision = format!("local-{}", &sha[..12.min(sha.len())]);
+    let installed = inner
+        .store
+        .install_local_dir(&model_id, &revision, &src, &display)
+        .map_err(|e| e.to_string())?;
+    {
+        let mut settings = inner
+            .settings
+            .lock()
+            .map_err(|_| "settings lock".to_string())?;
+        settings.selected_model = Some(installed.model_id.clone());
+        settings.selected_revision = Some(installed.revision.clone());
+    }
+    inner.save_settings()?;
+    inner.log.log(
+        "info",
+        &format!(
+            "local model imported: {} @ {} from {}",
+            installed.model_id, installed.revision, path
+        ),
+    );
+    Ok(installed)
 }
 
 #[tauri::command]
@@ -2448,6 +2618,16 @@ fn set_hide_lovely_console(
     let Some(manifest) = load_manifest(&inner.data_dir).ok().flatten() else {
         return Ok(Vec::new());
     };
+    if defer_lovely_console_until_steam_exits(inner) {
+        inner.log.log(
+            "info",
+            &format!("hide Lovely console: {hidden} (deferred until Steam exits)"),
+        );
+        return Ok(vec![
+            "Steam is running. Close Steam completely and Barlo will apply this change automatically."
+                .into(),
+        ]);
+    }
     let warnings = apply_lovely_console_setting(
         &paths,
         &inner.data_dir,
@@ -2490,6 +2670,10 @@ pub fn run() {
                 Inner::new(data_dir)
                     .map_err(|e| Box::<dyn std::error::Error>::from(std::io::Error::other(e)))?,
             );
+            // Do the Steam launch-option sync after startup rather than blocking
+            // window creation on filesystem/process work.
+            let console_inner = inner.clone();
+            std::thread::spawn(move || apply_lovely_console_on_startup(&console_inner));
             let app_state = AppState {
                 inner: inner.clone(),
             };
@@ -2523,6 +2707,7 @@ pub fn run() {
             cancel_model_download,
             delete_model,
             select_model,
+            import_local_model,
             ask_barlo,
             get_autoplay_status,
             play_move,

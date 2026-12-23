@@ -368,6 +368,97 @@ impl ModelStore {
         Ok(outcome)
     }
 
+    /// Install an already exported local model directory (`model.safetensors`
+    /// and `model.json`). The manifest and tensor shapes are validated before
+    /// the files are copied into the managed store.
+    pub fn install_local_dir(
+        &self,
+        model_id: &str,
+        revision: &str,
+        source_dir: &Path,
+        display_name: &str,
+    ) -> Result<InstalledModel> {
+        let src_weights = source_dir.join(WEIGHTS_FILE);
+        let src_config = source_dir.join(CONFIG_FILE);
+        if !src_weights.is_file() || !src_config.is_file() {
+            return Err(Error::Model(format!(
+                "{} must contain {WEIGHTS_FILE} and {CONFIG_FILE}",
+                source_dir.display()
+            )));
+        }
+        let config_bytes = std::fs::read(&src_config)?;
+        let manifest = ModelManifest::parse_bytes(&config_bytes).map_err(|e| {
+            Error::Model(format!(
+                "local model {} failed contract validation: {e}",
+                src_config.display()
+            ))
+        })?;
+        let weights_bytes = std::fs::read(&src_weights)?;
+        manifest.validate_safetensors(&weights_bytes).map_err(|e| {
+            Error::Model(format!(
+                "local model {} failed validation: {e}",
+                src_weights.display()
+            ))
+        })?;
+        let bytes = weights_bytes.len() as u64;
+        let sha = crate::game::backup::sha256_bytes(&weights_bytes);
+        let config_value: Value = serde_json::from_slice(&config_bytes)?;
+        if let Some(st) = config_value.get("safetensors") {
+            let sha_ok = st
+                .get("sha256")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case(&sha));
+            let bytes_ok = st.get("bytes").and_then(Value::as_u64) == Some(bytes);
+            if !sha_ok || !bytes_ok {
+                return Err(Error::Model(
+                    "model.json safetensors metadata does not match model.safetensors".into(),
+                ));
+            }
+        } else {
+            return Err(Error::Model(
+                "model.json is missing 'safetensors' metadata".into(),
+            ));
+        }
+        let config_sha = crate::game::backup::sha256_bytes(&config_bytes);
+        let config_bytes_len = config_bytes.len() as u64;
+        let dir = self.revision_dir(model_id, revision);
+        std::fs::create_dir_all(&dir)?;
+        let dest_weights = dir.join(WEIGHTS_FILE);
+        let dest_config = dir.join(CONFIG_FILE);
+        // Avoid truncating the source when the user picked a folder that is
+        // already inside the managed store.
+        if src_weights != dest_weights {
+            std::fs::copy(&src_weights, &dest_weights)?;
+        }
+        if src_config != dest_config {
+            std::fs::copy(&src_config, &dest_config)?;
+        }
+        let installed_at = now_secs();
+        write_marker(
+            &dir,
+            &ReadyMarker {
+                model_id: model_id.to_string(),
+                revision: revision.to_string(),
+                bytes,
+                sha256: sha.clone(),
+                display_name: display_name.to_string(),
+                installed_at,
+                format: manifest.format,
+                model_json_sha256: config_sha,
+                model_json_bytes: config_bytes_len,
+            },
+        )?;
+        Ok(InstalledModel {
+            model_id: model_id.to_string(),
+            revision: revision.to_string(),
+            path: dir,
+            bytes,
+            sha256: sha,
+            display_name: display_name.to_string(),
+            installed_at,
+        })
+    }
+
     fn write_ready(&self, marker: &ReadyMarker) -> Result<()> {
         let dir = self.revision_dir(&marker.model_id, &marker.revision);
         write_marker(&dir, marker)

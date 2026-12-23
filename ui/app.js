@@ -19,7 +19,6 @@ const S = {
   recHandKey: null,
   recJokerKey: null,
   recFlash: false,
-  askError: null,
   playMode: "ask",
   autoplay: {
     mode: "ask",
@@ -38,7 +37,6 @@ const S = {
   },
   historyOpen: false,
   autoDelayEditing: false,
-  modVersionChoice: null,
   devTrace: { enabled: false, path: null },
   hideLovelyConsole: true,
   modelMenuOpen: false,
@@ -50,7 +48,6 @@ const S = {
   downloads: {},
   busy: {},
   installReport: null,
-  installError: null,
   manualPath: "",
   modConfig: { enabled: true, poll_ms: 200 },
   autoAsk: (() => {
@@ -79,7 +76,9 @@ const S = {
     }
   })(),
   lastSig: "",
-  toastTimer: null,
+  toasts: [],
+  nextToastId: 1,
+  noticesShown: {},
 };
 
 function esc(v) {
@@ -262,12 +261,114 @@ function installedSupportsActions(dash) {
   return !!v && versionAtLeast(v, "0.2.0");
 }
 
+function actionCapabilityNotice(state) {
+  if (!state || !state.summary) {
+    if (state && state.status === "no_game") return "Balatro folder not found. Set it in Setup.";
+    if (state && state.status === "error") {
+      return "The state file is unreadable right now. Make sure Balatro is running with the companion mod loaded, then try again.";
+    }
+    if (state && state.status === "missing") {
+      return "State file not found. Start Balatro (restart it if it is already open) and get to a decision point.";
+    }
+    return "Waiting for the game state. Start Balatro (restart it if it is already open) and get to a decision point.";
+  }
+  if (state.can_act) return "";
+  if (!state.mod_version || !state.action_protocol) {
+    return "Balatro is still running an older companion mod (not Lovely). Fully restart Balatro so companion mod 0.2.0 loads, then try Barlo plays.";
+  }
+  return "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then fully restart Balatro.";
+}
+
+function renderToasts() {
+  const root = document.getElementById("toast-root");
+  if (!root) return;
+  root.innerHTML = S.toasts
+    .map(
+      (t) =>
+        `<div class="toast ${esc(t.kind || "")}"><span class="toast-msg">${esc(t.text)}</span><button type="button" class="toast-close" data-toast-close="${esc(t.id)}" aria-label="Dismiss">×</button></div>`
+    )
+    .join("");
+}
+
+function dismissToast(id) {
+  const entry = S.toasts.find((t) => t.id === id);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  S.toasts = S.toasts.filter((t) => t.id !== id);
+  renderToasts();
+}
+
 function showToast(msg, kind) {
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.className = "toast " + (kind || "");
-  clearTimeout(S.toastTimer);
-  S.toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
+  const text = msg === null || msg === undefined ? "" : String(msg).trim();
+  if (!text) return;
+  const k = kind || "";
+  let entry = S.toasts.find((t) => t.text === text && t.kind === k);
+  if (entry) {
+    clearTimeout(entry.timer);
+  } else {
+    entry = { id: S.nextToastId++, text, kind: k, timer: null };
+    S.toasts.push(entry);
+    while (S.toasts.length > 3) {
+      const old = S.toasts.shift();
+      clearTimeout(old.timer);
+    }
+  }
+  entry.timer = setTimeout(() => dismissToast(entry.id), 30000);
+  renderToasts();
+}
+
+function notifyOnce(key, msg, kind) {
+  if (!msg) {
+    delete S.noticesShown[key];
+    return;
+  }
+  const text = String(msg);
+  if (S.noticesShown[key] === text) return;
+  S.noticesShown[key] = text;
+  showToast(text, kind || "bad");
+}
+
+function selectedCompatWarning(dash) {
+  if (!dash || !dash.models) return null;
+  const selectedCard = dash.models.find((m) => m.id === dash.selected_model);
+  return selectedCard && selectedCard.installed && selectedCard.unavailable_reason && /Barlo Client|unsupported/i.test(selectedCard.unavailable_reason)
+    ? `${selectedCard.unavailable_reason} Your installed revision stays active and usable.`
+    : null;
+}
+
+function installedModelCount() {
+  return ((S.dashboard && S.dashboard.models) || []).reduce(
+    (n, m) => n + ((m.installed_revisions || []).length ? 1 : 0),
+    0
+  );
+}
+
+function syncNotices() {
+  const dash = S.dashboard;
+  const st = S.state;
+  const health = dash && dash.mod_health;
+  const healthIssues = health && health.issues && health.issues.length ? health.issues.join(" ") : null;
+  notifyOnce("health", healthIssues, "bad");
+  notifyOnce(
+    "registry",
+    dash && dash.registry_error
+      ? `Couldn't refresh the model list: ${dash.registry_error}${!dash.has_registry ? " Check your internet connection and press Refresh list." : ""}`
+      : null,
+    "bad"
+  );
+  notifyOnce("selectedCompat", selectedCompatWarning(dash), "bad");
+  notifyOnce(
+    "watch",
+    dash && dash.watch_error && st && (st.status === "error" || st.status === "missing") ? dash.watch_error : null,
+    "bad"
+  );
+  notifyOnce("version", st && st.version_warning ? `Version warning: ${st.version_warning}` : null, "bad");
+  notifyOnce(
+    "capability",
+    st && st.summary && !st.can_act && dash && installedSupportsActions(dash) ? actionCapabilityNotice(st) : null,
+    "bad"
+  );
+  notifyOnce("autoplay", S.autoplay && S.autoplay.last_error ? S.autoplay.last_error : null, "bad");
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +427,6 @@ async function loadState() {
       S.recHandKey = null;
       S.recJokerKey = null;
       S.recFlash = false;
-      S.askError = null;
       S.lastAutoKey = null;
     }
     let startedAuto = false;
@@ -466,7 +566,6 @@ const actions = {
       S.dashboard = await invoke("get_dashboard");
       S.state = await invoke("get_state");
       S.installReport = null;
-      S.installError = null;
       showToast("Balatro folder saved.", "good");
     });
   },
@@ -480,15 +579,9 @@ const actions = {
   },
   async installMod() {
     await withBusy("install", async () => {
-      S.installError = null;
       try {
-        const health = S.dashboard && S.dashboard.mod_health;
-        const version =
-          S.modVersionChoice ||
-          (health && health.installed && health.mod_version) ||
-          "0.2.0";
+        const version = "0.2.0";
         S.installReport = await invoke("install_companion_mod", { version });
-        S.modVersionChoice = version;
         S.dashboard = await invoke("get_dashboard");
         try {
           S.autoplay = await invoke("get_autoplay_status");
@@ -497,10 +590,11 @@ const actions = {
           // ignore status refresh errors
         }
         showToast(`Companion mod v${S.installReport.mod_version} installed.`, "good");
+        if (S.installReport.warnings && S.installReport.warnings.length) {
+          for (const warning of S.installReport.warnings) showToast(warning, "bad");
+        }
       } catch (e) {
-        const msg = String(e && e.message ? e.message : e);
-        S.installError = msg;
-        showToast("Install failed: " + msg, "bad");
+        showToast("Install failed: " + String(e && e.message ? e.message : e), "bad");
       }
     });
   },
@@ -510,6 +604,12 @@ const actions = {
       await invoke("uninstall_companion_mod");
       S.installReport = null;
       S.dashboard = await invoke("get_dashboard");
+      try {
+        S.autoplay = await invoke("get_autoplay_status");
+        S.playMode = S.autoplay.mode || "ask";
+      } catch (_) {
+        S.playMode = "ask";
+      }
       showToast("Companion mod removed and backups restored.", "good");
     });
   },
@@ -519,6 +619,26 @@ const actions = {
       showToast("Launching Balatro through Lovely…", "good");
     } catch (e) {
       showToast("Launch failed: " + String(e && e.message ? e.message : e), "bad");
+    }
+  },
+  async importLocalModel() {
+    try {
+      const selected = await invoke("plugin:dialog|open", {
+        options: {
+          directory: true,
+          multiple: false,
+          title: "Select a folder with model.json and model.safetensors",
+        },
+      });
+      const path = Array.isArray(selected) ? selected[0] : selected;
+      if (!path) return;
+      await withBusy("import", async () => {
+        const installed = await invoke("import_local_model", { path });
+        S.dashboard = await invoke("get_dashboard");
+        showToast(`Imported ${installed.model_id} (${shortRev(installed.revision)}).`, "good");
+      });
+    } catch (e) {
+      showToast("Import failed: " + String(e && e.message ? e.message : e), "bad");
     }
   },
   async refreshRegistry() {
@@ -609,11 +729,13 @@ const actions = {
   async ask() {
     if (S.busy.ask) return;
     if (isRoundEvalState(S.state)) return;
+    // Auto-advice in Ask mode should quietly wait for a model instead of
+    // popping an error every time the button/state is refreshed.
+    if (S.playMode !== "play" && S.autoAsk && installedModelCount() === 0) return;
     const askedDecision = decisionKey(S.state);
     const askedHand = handOrderKey(S.state);
     const askedJoker = jokerOrderKey(S.state);
     S.busy.ask = true;
-    S.askError = null;
     if (!S.deferRenderForAsk) renderIfChanged();
     try {
       const res = await invoke("ask_barlo");
@@ -632,14 +754,12 @@ const actions = {
         S.recJokerKey = askedJoker;
         S.recFlash = true;
       } else {
-        S.recommendation = null;
-        S.recKey = null;
-        S.recHandKey = null;
-        S.recJokerKey = null;
-        S.askError = { kind: res.error_kind || "error", message: res.error || "Something went wrong." };
+        // Keep the previous recommendation/centre view unchanged; only show
+        // the error in the corner toast stack.
+        showToast(res.error || "Inference failed.", "bad");
       }
     } catch (e) {
-      S.askError = { kind: "error", message: String(e && e.message ? e.message : e) };
+      showToast(String(e && e.message ? e.message : e), "bad");
     } finally {
       S.busy.ask = false;
       S.deferRenderForAsk = false;
@@ -663,11 +783,6 @@ const actions = {
   },
   async setPlayMode(el) {
     const mode = el.dataset.mode;
-    if (mode === "play" && !(S.state && S.state.can_act)) {
-      showToast(actionCapabilityNotice(S.state), "bad");
-      renderIfChanged(true);
-      return;
-    }
     await withBusy("mode", async () => {
       try {
         const st = await invoke("set_play_mode", { mode });
@@ -682,11 +797,6 @@ const actions = {
             S.recJokerKey = null;
             S.recFlash = false;
           }
-          S.askError = null;
-          showToast("Barlo plays on. Press Play next move or enable Auto.", "good");
-        } else {
-          S.askError = null;
-          showToast("Ask Barlo mode.", "good");
         }
         renderIfChanged(true);
         maybeAutoInfer();
@@ -721,11 +831,9 @@ const actions = {
         const st = await invoke("play_move");
         S.autoplay = st;
         S.playMode = st.mode || "play";
-        S.askError = null;
       } catch (e) {
         const msg = String(e && e.message ? e.message : e);
-        S.askError = { kind: "error", message: msg };
-        showToast("Barlo plays: " + msg, "bad");
+        showToast(msg, "bad");
         try {
           S.autoplay = await invoke("get_autoplay_status");
           S.playMode = S.autoplay.mode || S.playMode;
@@ -741,7 +849,6 @@ const actions = {
       S.autoplay = st;
       S.playMode = st.mode || "ask";
       S.busy.play = false;
-      S.askError = null;
       renderIfChanged(true);
       showToast("Stopped auto-play.", "good");
     } catch (e) {
@@ -828,10 +935,7 @@ const actions = {
       renderIfChanged(true);
     }
   },
-  selectModVersion(value) {
-    S.modVersionChoice = value;
-    renderIfChanged(true);
-  },
+
   async toggleHideLovelyConsole(checked) {
     try {
       const warnings = await invoke("set_hide_lovely_console", { hidden: !!checked });
@@ -1281,7 +1385,7 @@ function recBoxHtml(rec, dash) {
         : S.busy.ask
           ? "Thinking…"
           : "Press Ask Barlo to see what the model would do.";
-    return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div>${askErrorHtml(S.askError)}</div>`;
+    return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div></div>`;
   }
   const primary = rec.action;
   const alt = rec.alternate_action;
@@ -1296,7 +1400,6 @@ function recBoxHtml(rec, dash) {
     : "";
   return `<div class="recommendation-box ${alt ? "has-alt" : ""} ${flash ? "is-new" : ""}">
     <div class="rec-cards">${primaryHtml}${altHtml}</div>
-    ${askErrorHtml(S.askError)}
   </div>`;
 }
 
@@ -1380,7 +1483,7 @@ function autoplayStatusHtml() {
   let main = "";
   if (st.last_error) {
     cls = "bad";
-    main = `<span class="strip-msg">${esc(st.last_error)}</span>`;
+    main = `<span class="strip-msg">Stopped.</span>`;
   } else if (active) {
     cls = st.status === "thinking" || st.status === "playing" ? "active" : "idle";
     main = `<span class="strip-msg">${esc(st.message || (st.status === "waiting" ? "Waiting for game state…" : st.status === "thinking" ? "Thinking…" : "Playing move…"))}</span>`;
@@ -1427,22 +1530,21 @@ function playTopbarHtml(dash) {
 
   const autoOn = !!autoplay.auto;
   const autoRunning = !!autoplay.auto_running;
+  const capabilityNotice = canAct ? "" : actionCapabilityNotice(S.state);
   let primaryBtn = "";
   if (playMode === "play") {
     if (autoOn && autoRunning) {
       primaryBtn = `<button class="primary ask-btn stop-btn" data-action="stopAutoplay" title="Stop auto-play (stays in Barlo plays)">STOP</button>`;
     } else if (autoOn) {
-      const title = !canAct
-        ? "Reinstall companion mod 0.2.0 or newer in Setup"
-        : "Start Auto-play";
-      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="startAutoplay" title="${title}" ${!canAct || S.busy.play ? "disabled" : ""}>Start auto-play</button>`;
+      const title = !canAct ? capabilityNotice : "Start Auto-play";
+      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="startAutoplay" title="${esc(title)}" ${!canAct || S.busy.play ? "disabled" : ""}>Start auto-play</button>`;
     } else {
       const title = !canAct
-        ? "Reinstall companion mod 0.2.0 or newer in Setup"
+        ? capabilityNotice
         : roundEval
           ? "Cash out the round"
           : "Let Barlo make this move";
-      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${title}" ${!canAct || S.busy.play ? "disabled" : ""}>Play next move</button>`;
+      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${esc(title)}" ${!canAct || S.busy.play ? "disabled" : ""}>Play next move</button>`;
     }
   } else {
     const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
@@ -1502,35 +1604,18 @@ function playView() {
   const state = S.state;
   const summary = state && state.summary;
   const rec = S.recommendation;
-  const selectedCard = dash.models.find((m) => m.id === dash.selected_model);
-  const selectedCompatWarning =
-    selectedCard && selectedCard.installed && selectedCard.unavailable_reason && /Barlo Client|unsupported/i.test(selectedCard.unavailable_reason)
-      ? selectedCard.unavailable_reason
-      : null;
   let html = playTopbarHtml(dash);
   html += autoplayStatusHtml();
-  if (state && state.summary && !state.can_act && installedSupportsActions(dash)) {
-    html += `<div class="banner warn">${esc(actionCapabilityNotice(state))}</div>`;
-  }
-  if (selectedCompatWarning) {
-    html += `<div class="banner warn">${esc(selectedCompatWarning)} Your installed revision stays active and usable.</div>`;
-  }
-  if (state && state.version_warning) {
-    html += `<div class="banner warn"><strong>Version warning:</strong> ${esc(state.version_warning)}</div>`;
-  }
-  if (dash.watch_error && state && (state.status === "error" || state.status === "missing")) {
-    html += `<div class="banner bad">${esc(dash.watch_error)}</div>`;
-  }
 
   if (!summary) {
     const status = state ? state.status : "waiting";
     let title = "Waiting for Balatro…";
-    let body = "Start a run and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
+    let body = "Companion mod is installed. Start Balatro (restart it if it is already open) and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
     if (status === "error") {
       title = "Waiting for a valid game state…";
-      body = state.error ? "The state file is being rewritten or was unreadable: " + state.error : "The state file is unreadable, retrying.";
+      body = "The state file is unreadable right now. Waiting for Balatro to update it.";
     } else if (status === "missing") {
-      body = "State file not found. Start a run.";
+      body = "State file not found. Start Balatro (restart it if it is already open) and get to a decision point.";
     } else if (status === "no_game") {
       title = "Balatro not found";
       body = "Set your Balatro folder in Setup.";
@@ -1547,20 +1632,6 @@ function playView() {
 
 function configValue(v) {
   return v;
-}
-
-function askErrorHtml(err) {
-  if (!err) return "";
-  if (err.kind === "no_model") {
-    return `<div class="banner warn">No model installed yet. <button class="secondary" data-action="goModels" style="margin-left:8px">Open Models</button></div>`;
-  }
-  if (err.kind === "no_state") {
-    return `<div class="banner info">${esc(err.message)}</div>`;
-  }
-  if (err.kind === "no_game") {
-    return `<div class="banner warn">${esc(err.message)}</div>`;
-  }
-  return `<div class="banner bad"><strong>Inference failed.</strong> ${esc(err.message)}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1648,7 +1719,7 @@ function onboardingHtml() {
         <h2>What the companion mod does</h2>
         <div class="steps">
           <div class="step"><div class="step-num">1</div><div><strong>Reads only.</strong> At settled decision points it writes a JSON snapshot of the game state to your Balatro save folder. It never plays moves or edits saves.</div></div>
-          <div class="step"><div class="step-num">2</div><div><strong>Lovely loader.</strong> Balatro mods load through Lovely, the community-standard injector (MIT). If Lovely is already installed (for example via Steamodded), the app reuses it untouched; otherwise it installs a pinned, checksum-verified copy.</div></div>
+          <div class="step"><div class="step-num">2</div><div><strong>Lovely loader.</strong> Balatro mods load through Lovely, the community-standard injector (MIT). The app installs a pinned, checksum-verified copy.</div></div>
           <div class="step"><div class="step-num">3</div><div><strong>Local inference.</strong> The model runs on your CPU. Your game state never leaves this computer.</div></div>
         </div>
         <button class="secondary" data-action="tab" data-tab="models">I don't have Balatro — just browse models</button>
@@ -1659,7 +1730,7 @@ function onboardingHtml() {
 function installModCardHtml(dash) {
   const paths = dash.paths;
   const health = dash.mod_health;
-  const needsReinstall = health && (health.mod_dir_present || health.lovely_present) && !health.installed;
+  const needsReinstall = health && health.mod_dir_present && !health.installed;
   return `
     <div class="card">
       <div class="row spread">
@@ -1669,10 +1740,8 @@ function installModCardHtml(dash) {
         </div>
         <span class="badge good">Detected</span>
       </div>
-      <p class="sub small" style="margin-top:12px">Please install the 'Lovely' mod. This is a standard mod Balatro mods use to implement their stuff. If you already have Lovely, i.e. if you have other Balatro mods through Steamodded (which should already have Lovely installed), it should have been detected. We use Lovely to read your current game state.</p>
-      ${health && health.issues && health.issues.length ? `<div class="banner warn">${health.issues.map(esc).join("<br>")}</div>` : ""}
-      ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
-      ${S.installReport ? `<div class="banner info">Companion mod installed (hash ${esc(S.installReport.mod_hash.slice(0, 16))}…). Start Balatro and begin a run.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
+      <p class="sub small" style="margin-top:12px">Please install the 'Lovely' mod. This is a standard mod Balatro mods use to implement their stuff. We use Lovely to read your current game state.</p>
+      ${S.installReport ? `<div class="banner info">Companion mod installed (hash ${esc(S.installReport.mod_hash.slice(0, 16))}…). Restart Balatro completely and begin a run.</div>` : ""}
       <div class="row" style="margin-top:12px">
         <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : needsReinstall ? "Reinstall companion mod" : "Install companion mod"}</button>
         <button class="ghost" data-action="tab" data-tab="setup">Details</button>
@@ -1863,7 +1932,7 @@ function modelCardHtml(m) {
       ${hasInstalled ? `<button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-name="${esc(modelDisplayName(m))}" data-revisions="${esc(revisions.map((r) => r.revision).join(","))}">Delete</button>` : ""}
     </div>
     ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
-    ${!m.downloadable && m.unavailable_reason ? `<div class="banner warn" style="margin-top:10px">${esc(m.unavailable_reason)}${hasInstalled ? " Your installed revision stays active and usable." : ""}</div>` : ""}
+    ${!m.downloadable && m.unavailable_reason ? `<div class="small muted" style="margin-top:10px">${esc(m.unavailable_reason)}${hasInstalled ? " Your installed revision stays active and usable." : ""}</div>` : ""}
     ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
   </div>`;
 }
@@ -1874,14 +1943,13 @@ function modelsView() {
   let html = `<div class="page-head">
     <div><h1>Models</h1></div>
     <div class="row">
+      <button class="secondary" data-action="importLocalModel" ${S.busy.import ? "disabled" : ""}>${S.busy.import ? "Importing…" : "Import local model folder…"}</button>
       <button class="secondary" data-action="refreshRegistry" ${S.busy.registry ? "disabled" : ""}>${S.busy.registry ? "Refreshing…" : "Refresh list"}</button>
     </div>
   </div>`;
+  html += `<div class="small muted" style="margin:-8px 0 14px">Models folder: <span class="mono">${esc((S.info && S.info.models_dir) || "")}</span></div>`;
   if (dash.registry_offline) {
     html += `<div class="banner info">You're offline, showing the last saved model list.</div>`;
-  }
-  if (dash.registry_error) {
-    html += `<div class="banner bad">Couldn't refresh the model list: ${esc(dash.registry_error)}${!dash.has_registry ? " Check your internet connection and press Refresh list." : ""}</div>`;
   }
   if (!dash.models.length) {
     html += `<div class="card"><h2>No models yet</h2><p class="sub small">The model list hasn't loaded. Press “Refresh list” when you're online.</p></div>`;
@@ -1942,54 +2010,35 @@ function setupView() {
     ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: If the mod does not load, try and set this Steam launch option:<b> <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></b></div>`  : ""}
   </div>`;
 
-  const selectedVersion =
-    S.modVersionChoice ||
-    (health && health.mod_version) ||
-    "0.2.0";
   const installedVersion = health && health.mod_version ? health.mod_version : null;
-  const hasModFiles = !!(health && (health.mod_dir_present || health.lovely_present));
+  const hasBarloFiles = !!(health && (health.mod_dir_present || (health.lovely_present && !health.lovely_external)));
   const installLabel = S.busy.install
     ? "Installing…"
     : health && health.installed
-      ? installedVersion === selectedVersion
+      ? installedVersion === "0.2.0"
         ? "Reinstall mod"
-        : `Install v${selectedVersion}`
-      : hasModFiles
+        : "Install v0.2.0"
+      : hasBarloFiles
         ? "Reinstall companion mod"
         : "Install companion mod";
   const report = S.installReport;
   let reportText = "";
   if (report) {
-    if (report.lovely_external_count > 0 && report.lovely_written_count === 0) {
-      reportText = `Installed v${esc(report.mod_version)}. Your pre-existing Lovely install was left untouched and stays if you uninstall Barlo.`;
-    } else if (report.lovely_external_count > 0 && report.lovely_written_count > 0) {
-      reportText = `Installed v${esc(report.mod_version)}. Reused your pre-existing Lovely files and added the missing ones from Lovely v${esc(report.lovely_version)}.`;
-    } else {
-      reportText = `Installed v${esc(report.mod_version)} with Lovely v${esc(report.lovely_version)}.`;
-    }
-    if (report.warnings && report.warnings.length) {
-      reportText += "<br>" + report.warnings.map(esc).join("<br>");
-    }
+    reportText = `Installed v${esc(report.mod_version)}. Restart Balatro completely to load it.`;
   }
   html += `<div class="card">
     <h2>Lovely</h2>
-    <label class="field-label" for="mod-version">Version</label>
-    <select id="mod-version" onchange="barlo.selectModVersion(this.value)">
-      <option value="0.2.0" ${selectedVersion === "0.2.0" ? "selected" : ""}>v0.2.0 (Barlo can interact and play the game for you)</option>
-      <option value="0.1.0" ${selectedVersion === "0.1.0" ? "selected" : ""}>v0.1.0 (read-only, Barlo can only give advice)</option>
-    </select>
-    <label class="check-row tiny-check" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
+    <div class="small muted" style="margin-bottom:8px">Companion mod: ${health && health.installed ? "v" + esc(health.mod_version || "0.2.0") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
+    <label class="check-row tiny-check" style="margin-top:0" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
       <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
       <span>Hide Lovely console on Balatro startup</span>
     </label>
-    ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
-    ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
     ${report ? `<div class="banner info">${reportText}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). If a Lovely install from another mod manager is already present (for example via Steamodded), it is reused.</p>
+    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader).</p>
     <div class="row">
       <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${installLabel}</button>
       ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
-      ${health && (health.mod_dir_present || health.lovely_present) ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
+      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
     </div>
   </div>`;
   return html;
@@ -2000,41 +2049,35 @@ function settingsView() {
   const dash = S.dashboard;
   const enc = S.installReport ? JSON.stringify(S.installReport, null, 2) : "";
   let html = `<div class="page-head"><div><h1>Settings</h1></div></div>`;
-  html += `<div class="panel-grid">
-    <div>
-      <div class="card">
-        <h2>Privacy</h2>
-        <p class="sub small" style="margin:0">The only stuff connected online is downloading models. The AI model is entirely local after that, running on your computer.</p>
-      </div>
-    </div>
-    <div>
-      <div class="card">
-        <h2>Logs and dev trace</h2>
-        <button class="secondary" data-action="loadLogs" ${S.busy.logs ? "disabled" : ""}>${S.busy.logs ? "Reading…" : "Refresh logs"}</button>
-        ${S.logs !== null ? `<pre class="logs">${esc(S.logs || "(empty log)")}</pre>` : ""}
-      </div>
-      <div class="card">
-        <h2>Game trace logging</h2>
-        <p class="sub small" style="margin-top:0">Writes a JSONL trace of settled game states and recommendations for replay/model development.</p>
-        <label class="check-row">
-          <input type="checkbox" ${S.devTrace && S.devTrace.enabled ? "checked" : ""} onchange="barlo.toggleDevTrace(this.checked)" />
-          <span>Enable developer trace</span>
-        </label>
-        ${S.devTrace && S.devTrace.path ? `<div class="mono small muted" style="margin-top:8px;word-break:break-all">${esc(S.devTrace.path)}</div>` : ""}
-      </div>
-      <div class="card">
-        <h2>About</h2>
-        ${info ? `
-          <div class="small muted" style="line-height:1.8">
-            <div><strong>Barlo Client</strong> v${esc(info.version)}</div>
-            <div>Simulator target: Balatro ${esc(info.supported_game_version)}</div>
-            <div>Bundled companion mod hash: <span class="mono">${esc(info.bundled_mod_hash.slice(0, 24))}…</span></div>
-            <div>Pinned Lovely: v${esc(info.lovely_version)} (MIT)</div>
-            <div>Data folder: <span class="mono">${esc(info.data_dir)}</span></div>
-            <div>Registry: <span class="mono">${esc(info.registry_url)}</span></div>
-          </div>` : `<div class="muted small">Loading…</div>`}
-      </div>
-    </div>
+  html += `<div class="card">
+    <h2>Privacy</h2>
+    <p class="sub small" style="margin:0">The only stuff connected online is downloading models. The AI model is entirely local after that, running on your computer.</p>
+  </div>
+  <div class="card">
+    <h2>Logs</h2>
+    <button class="secondary" data-action="loadLogs" ${S.busy.logs ? "disabled" : ""}>${S.busy.logs ? "Reading…" : "Refresh logs"}</button>
+    ${S.logs !== null ? `<pre class="logs">${esc(S.logs || "(empty log)")}</pre>` : ""}
+  </div>
+  <div class="card">
+    <h2>Game trace logging</h2>
+    <p class="sub small" style="margin-top:0">Writes a JSONL trace of settled game states and recommendations for replay/model development.</p>
+    <label class="check-row">
+      <input type="checkbox" ${S.devTrace && S.devTrace.enabled ? "checked" : ""} onchange="barlo.toggleDevTrace(this.checked)" />
+      <span>Enable developer trace</span>
+    </label>
+    ${S.devTrace && S.devTrace.path ? `<div class="mono small muted" style="margin-top:8px;word-break:break-all">${esc(S.devTrace.path)}</div>` : ""}
+  </div>
+  <div class="card">
+    <h2>About</h2>
+    ${info ? `
+      <div class="small muted" style="line-height:1.8">
+        <div><strong>Barlo Client</strong> v${esc(info.version)}</div>
+        <div>Simulator target: Balatro ${esc(info.supported_game_version)}</div>
+        <div>Bundled companion mod hash: <span class="mono">${esc(info.bundled_mod_hash.slice(0, 24))}…</span></div>
+        <div>Pinned Lovely: v${esc(info.lovely_version)} (MIT)</div>
+        <div>Data folder: <span class="mono">${esc(info.data_dir)}</span></div>
+        <div>Registry: <span class="mono">${esc(info.registry_url)}</span></div>
+      </div>` : `<div class="muted small">Loading…</div>`}
   </div>`;
   if (enc) html += `<details style="margin-top:12px"><summary>Last install report</summary><pre class="logs">${esc(enc)}</pre></details>`;
   return html;
@@ -2075,15 +2118,12 @@ function updatePlayTransientUi() {
   document.querySelectorAll(".rec-refresh").forEach((refresh) => {
     refresh.disabled = !!S.busy.ask;
   });
-  const idle = document.querySelector(".recommendation-box.idle .rec-idle-label");
-  if (idle && !S.recommendation) {
-    idle.textContent = S.busy.ask ? "Thinking…" : "Press Ask Barlo to see what the model would do.";
-  }
 }
 
 function renderIfChanged(force) {
   // Never replace the Play view while the delay slider is being dragged.
   if (S.autoDelayEditing && !force) return;
+  syncNotices();
   renderSidebar();
   renderUpdates();
   const downloadsSig = JSON.stringify(S.downloads);
@@ -2096,19 +2136,16 @@ function renderIfChanged(force) {
     S.recKey,
     S.recHandKey,
     S.recJokerKey,
-    S.askError,
     S.logs,
     downloadsSig,
     busyForView,
     S.installReport,
-    S.installError,
     S.modConfig,
     S.autoAsk,
     S.preview,
     S.playMode,
     S.autoplay,
     S.historyOpen,
-    S.modVersionChoice,
     S.devTrace,
     S.hideLovelyConsole,
     S.showPerDeck,
@@ -2133,6 +2170,11 @@ function renderIfChanged(force) {
 }
 
 function handleClick(event) {
+  const toastClose = event.target.closest("[data-toast-close]");
+  if (toastClose) {
+    dismissToast(Number(toastClose.dataset.toastClose));
+    return;
+  }
   if (S.modelMenuOpen && !event.target.closest(".model-picker-wrap")) {
     S.modelMenuOpen = false;
     renderIfChanged(true);

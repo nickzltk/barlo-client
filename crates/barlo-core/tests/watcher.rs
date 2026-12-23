@@ -107,6 +107,25 @@ fn watcher_tracks_seq_lock_retries_and_staleness() {
 }
 
 #[test]
+fn recreated_state_file_with_same_bytes_is_new_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("barlo_state.json");
+    let wrapper = serde_json::json!({"seq": 1, "ts": now_ms(), "state": state_dump()});
+    let bytes = serde_json::to_vec(&wrapper).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut w = StateWatcher::new(&path);
+    let now = SystemTime::now();
+    assert!(matches!(w.poll_at(now), WatchEvent::New { .. }));
+    assert!(matches!(w.poll_at(now), WatchEvent::Unchanged));
+
+    // Uninstall/reinstall can remove and recreate the exact same snapshot.
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(w.poll_at(now), WatchEvent::Missing));
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(w.poll_at(now), WatchEvent::New { .. }));
+}
+
+#[test]
 fn version_check_is_soft() {
     assert!(is_supported_version(None));
     assert!(is_supported_version(Some("1.0.1o")));

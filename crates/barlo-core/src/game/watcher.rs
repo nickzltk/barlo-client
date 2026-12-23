@@ -241,7 +241,10 @@ impl StateWatcher {
             return WatchEvent::Locked;
         }
         if !self.state_path.is_file() {
-            self.consecutive_errors = 0;
+            // Forget the previous file signature so a recreated state file with
+            // identical bytes (e.g. same game state after a mod reinstall) is
+            // still delivered as a fresh `New` event.
+            self.reset();
             return WatchEvent::Missing;
         }
         let bytes = match std::fs::read(&self.state_path) {
@@ -279,7 +282,7 @@ impl StateWatcher {
     fn error(&mut self, msg: String) -> WatchEvent {
         self.consecutive_errors += 1;
         if self.consecutive_errors > self.max_errors {
-            self.last_sig = None;
+            self.reset();
             WatchEvent::Missing
         } else {
             WatchEvent::Error(msg)

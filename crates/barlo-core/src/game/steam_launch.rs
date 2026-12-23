@@ -14,6 +14,67 @@ use serde::{Deserialize, Serialize};
 
 pub const DISABLE_CONSOLE_FLAG: &str = "--disable-console";
 
+/// Whether the Steam client is currently running. Steam keeps
+/// `localconfig.vdf` in memory and rewrites it on exit, so edits made while
+/// Steam is running are lost unless they are re-applied after it closes.
+pub fn steam_process_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        // Use the Toolhelp API directly instead of spawning a process
+        // (`tasklist`) so polling never flashes a console window or pays
+        // process-creation overhead once per poll.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+            while ok {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                if String::from_utf16_lossy(&entry.szExeFile[..len])
+                    .eq_ignore_ascii_case("steam.exe")
+                {
+                    found = true;
+                    break;
+                }
+                ok = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+            found
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("pgrep")
+            .args(["-x", "steam_osx"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("pgrep")
+            .args(["-x", "steam"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SteamLaunchRecord {
     pub path: PathBuf,
@@ -174,7 +235,7 @@ fn is_target_path(stack: &[String], app_id: &str) -> bool {
         && stack[stack.len() - target.len()..]
             .iter()
             .zip(target)
-            .all(|(a, b)| a == b)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 #[derive(Clone, Debug)]
@@ -245,7 +306,7 @@ fn locate_app<'a>(lines: &[LineSpan<'a>], app_id: &str) -> Option<AppLocation> {
             let Some(value) = parse_quoted(content, pos) else {
                 continue;
             };
-            if is_target_path(&stack, app_id) && key.decoded == "LaunchOptions" {
+            if is_target_path(&stack, app_id) && key.decoded.eq_ignore_ascii_case("LaunchOptions") {
                 launch = Some(LaunchLocation {
                     line_idx: idx,
                     content_start: value.content_start,
@@ -534,6 +595,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(removed, no_line);
+    }
+
+    #[test]
+    fn matches_lowercase_steam_key_and_inserts_missing_launch_line() {
+        let windows_sample = "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"2379780\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LastPlayed\"\t\t\"1\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
+        let (updated, old) =
+            set_launch_options_text(windows_sample, "2379780", Some(DISABLE_CONSOLE_FLAG))
+                .unwrap()
+                .unwrap();
+        assert_eq!(old, None);
+        assert!(updated.contains("\"LaunchOptions\"\t\t\"--disable-console\""));
+        let (restored, old2) = set_launch_options_text(&updated, "2379780", old.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(old2.as_deref(), Some(DISABLE_CONSOLE_FLAG));
+        assert_eq!(restored, windows_sample);
     }
 
     #[test]

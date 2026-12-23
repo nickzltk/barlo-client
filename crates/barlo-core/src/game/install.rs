@@ -752,6 +752,20 @@ fn install_mod_inner(
     })
 }
 
+/// Persist the Steam launch-option records on the manifest without touching
+/// Steam's config file yet (used when Steam is running and an edit would be
+/// overwritten on exit).
+pub fn save_steam_launch_options(
+    app_data_dir: &Path,
+    records: Vec<SteamLaunchRecord>,
+) -> Result<()> {
+    let Some(mut manifest) = load_manifest(app_data_dir)? else {
+        return Ok(());
+    };
+    manifest.steam_launch_options = records;
+    write_manifest(app_data_dir, &manifest)
+}
+
 /// Apply the "Hide Lovely console" setting to Steam launch options and keep
 /// the original values in the mod manifest so uninstall can restore them.
 /// `records` is the manifest's existing list (preserved across reinstalls).
@@ -897,9 +911,6 @@ pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
     let mod_dir = paths.mods_dir.join(MOD_ID);
     let mut issues = Vec::new();
     let mod_dir_present = mod_dir.is_dir();
-    if !mod_dir_present {
-        issues.push("Companion mod folder is not installed.".to_string());
-    }
     let lovely_present = existing.complete();
     for p in &existing.conflicting_files {
         issues.push(format!(
