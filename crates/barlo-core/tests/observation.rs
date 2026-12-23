@@ -3,8 +3,8 @@ use barlo_core::inference::{
     Card, OrderSlot, PolicyInput, action_names, decision_fingerprint, decode_action, decode_state,
     eval_config, observation_from_dump, observation_from_game,
 };
-use sim::Game;
 use sim::balatro::BalEnv;
+use sim::{Action, Back, CardMask, Game, Stake, State};
 
 fn env_obs(env: &mut BalEnv) -> PolicyInput {
     let mut obs = vec![0.0f32; sim::balatro::OBS_SIZE];
@@ -190,6 +190,26 @@ fn decision_fingerprint_ignores_hand_order() {
         decision_fingerprint(&reordered_jokers),
         "joker order alone must not change the decision fingerprint"
     );
+}
+
+#[test]
+fn round_eval_dump_observes_and_offers_cash_out() {
+    let mut game = Game::new_run("BARLO1", Back::Red, Stake::White);
+    if game.flow.state == State::BlindSelect {
+        game.step(Action::SelectBlind).expect("select blind");
+    }
+    // Make the first hand clear the blind so the game settles on the cash-out screen.
+    game.round.chips = 1_000_000.0;
+    let n = game.areas.hand.cards.len().min(5);
+    let mask: CardMask = (0..n).collect();
+    game.step(Action::Play(mask)).expect("play a hand");
+    assert_eq!(game.flow.state, State::RoundEval);
+    let dump = game.to_dump();
+    let input = observation_from_dump(&dump).expect("observe round_eval");
+    let state = decode_state(&input);
+    assert_eq!(state.phase, "round_eval");
+    let cash = action_names().iter().position(|n| n == "CASH_OUT").unwrap();
+    assert_eq!(input.mask[cash], 1, "cash out should be legal");
 }
 
 #[test]

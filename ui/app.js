@@ -22,6 +22,8 @@ const S = {
   askError: null,
   modelMenuOpen: false,
   deferRenderForAsk: false,
+  jokerSeenContext: null,
+  jokerSeenOrders: new Set(),
   tab: "play",
   logs: null,
   downloads: {},
@@ -141,6 +143,28 @@ function jokerOrderKey(st) {
   return s ? (s.jokers || []).map(cardOrderKey).join(">") : "";
 }
 
+function jokerLabelOrder(jokers) {
+  return (jokers || []).map((c) => c.label || "").join(">");
+}
+
+function jokerOrderContext(summary) {
+  if (!summary) return "";
+  const phase = summary.phase || "";
+  const group = phase === "shop" || phase.endsWith("_pack") ? "shop" : "blind";
+  return `${group}:${summary.ante}:${summary.round}`;
+}
+
+function updateJokerSeenMemory(st) {
+  const summary = st && st.summary;
+  if (!summary || !summary.jokers || !summary.jokers.length) return;
+  const ctx = jokerOrderContext(summary);
+  if (S.jokerSeenContext !== ctx) {
+    S.jokerSeenContext = ctx;
+    S.jokerSeenOrders = new Set();
+  }
+  S.jokerSeenOrders.add(jokerLabelOrder(summary.jokers));
+}
+
 function fmtTime(ts) {
   if (!ts) return "";
   try {
@@ -166,6 +190,11 @@ function phaseName(p) {
   return map[p] || p || "Unknown";
 }
 
+function isRoundEvalState(st) {
+  const summary = st && st.summary;
+  return !!(summary && summary.phase === "round_eval");
+}
+
 function showToast(msg, kind) {
   const el = document.getElementById("toast");
   el.textContent = msg;
@@ -188,6 +217,7 @@ async function loadInitial() {
     S.info = info;
     S.dashboard = dashboard;
     S.state = state;
+    updateJokerSeenMemory(state);
     installEventListeners();
     renderIfChanged();
   } catch (e) {
@@ -215,6 +245,7 @@ async function loadState() {
     const prevDecision = S.state ? decisionKey(S.state) : null;
     const newDecision = decisionKey(state);
     S.state = state;
+    updateJokerSeenMemory(state);
     if (newDecision !== prevDecision) {
       S.recommendation = null;
       S.recKey = null;
@@ -233,7 +264,8 @@ async function loadState() {
       state &&
       state.status === "ready" &&
       !state.stale &&
-      state.summary
+      state.summary &&
+      !isRoundEvalState(state)
     ) {
       S.lastAutoKey = newDecision;
       S.deferRenderForAsk = true;
@@ -452,6 +484,7 @@ const actions = {
   },
   async ask() {
     if (S.busy.ask) return;
+    if (isRoundEvalState(S.state)) return;
     const askedDecision = decisionKey(S.state);
     const askedHand = handOrderKey(S.state);
     const askedJoker = jokerOrderKey(S.state);
@@ -496,7 +529,8 @@ const actions = {
         S.state &&
         S.state.status === "ready" &&
         !S.state.stale &&
-        S.state.summary
+        S.state.summary &&
+        !isRoundEvalState(S.state)
       ) {
         S.lastAutoKey = decisionKey(S.state);
         actions.ask();
@@ -518,6 +552,7 @@ const actions = {
       S.state.status === "ready" &&
       !S.state.stale &&
       S.state.summary &&
+      !isRoundEvalState(S.state) &&
       !(S.recommendation && S.recKey === key)
     ) {
       S.lastAutoKey = key;
@@ -693,20 +728,24 @@ function reorderSatisfied(action, summary) {
 
 function visibleRecommendation(rec, summary) {
   if (!rec) return null;
-  if (rec.action && rec.action.action === "REORDER_JOKERS" && reorderSatisfied(rec.action, summary)) {
-    const alt = rec.alternate_action;
-    if (!alt || !alt.action) return null;
-    return {
-      action: alt.action,
-      confidence: alt.confidence,
-      value: alt.value,
-      state: rec.state,
-      model_id: rec.model_id,
-      model_display_name: rec.model_display_name,
-      inference_ms: rec.inference_ms,
-      illegal: rec.illegal,
-      alternate_action: null,
-    };
+  if (rec.action && rec.action.action === "REORDER_JOKERS") {
+    const target = (rec.action.order || []).map((slot) => slot.label).join(">");
+    const seen = S.jokerSeenOrders instanceof Set && S.jokerSeenOrders.has(target);
+    if (reorderSatisfied(rec.action, summary) || seen) {
+      const alt = rec.alternate_action;
+      if (!alt || !alt.action) return null;
+      return {
+        action: alt.action,
+        confidence: alt.confidence,
+        value: alt.value,
+        state: rec.state,
+        model_id: rec.model_id,
+        model_display_name: rec.model_display_name,
+        inference_ms: rec.inference_ms,
+        illegal: rec.illegal,
+        alternate_action: null,
+      };
+    }
   }
   return rec;
 }
@@ -913,7 +952,11 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
 
 function recBoxHtml(rec, dash) {
   if (!rec) {
-    const msg = S.busy.ask ? "Thinking…" : "Press Ask Barlo to see what the model would do.";
+    const msg = isRoundEvalState(S.state)
+      ? "Round complete — press Cash Out in Balatro to continue."
+      : S.busy.ask
+        ? "Thinking…"
+        : "Press Ask Barlo to see what the model would do.";
     return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div>${askErrorHtml(S.askError)}</div>`;
   }
   const primary = rec.action;
@@ -1004,15 +1047,22 @@ function playTableHtml(summary, rec) {
 
 function playTopbarHtml(dash) {
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
+  const roundEval = isRoundEvalState(S.state);
   const ms = S.recommendation ? Math.round(Number(S.recommendation.inference_ms)) : null;
   const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="badge ask-ms">${ms} ms</span>` : "";
+  const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
+  const askTitle = roundEval
+    ? "Round complete — press Cash Out in Balatro to continue"
+    : S.autoAsk
+      ? "Auto is on — Barlo updates automatically. Click to refresh manually."
+      : "Ask Barlo for a recommendation";
   return `<div class="play-topbar">
     <div class="play-topbar-left">
       ${renderModelSelector(dash)}
       ${isMac ? `<button class="secondary launch-btn" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
     </div>
     <div class="play-topbar-right">
-      <button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${S.autoAsk ? "Auto is on — Barlo updates automatically. Click to refresh manually." : "Ask Barlo for a recommendation"}" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "Ask Barlo"}</button>
+      <button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${askTitle}" ${S.busy.ask || roundEval ? "disabled" : ""}>${askLabel}</button>
       ${msBadge}
       <label class="auto-switch" title="Run inference automatically whenever the game state changes">
         <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
@@ -1573,10 +1623,11 @@ function stateRenderSig(st) {
 }
 
 function updatePlayTransientUi() {
+  const roundEval = isRoundEvalState(S.state);
   const btn = document.querySelector(".ask-btn");
   if (btn) {
-    btn.disabled = !!S.busy.ask;
-    btn.textContent = S.busy.ask ? "Thinking…" : "Ask Barlo";
+    btn.disabled = !!S.busy.ask || roundEval;
+    btn.textContent = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
   }
   document.querySelectorAll(".rec-refresh").forEach((refresh) => {
     refresh.disabled = !!S.busy.ask;

@@ -35,7 +35,7 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
     let paths = test_paths(&game_dir, &save_dir);
 
     let report = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
-    assert_eq!(report.mod_version, "0.1.0");
+    assert_eq!(report.mod_version, "0.1.1");
     assert_eq!(report.lovely_version, "0.10.0");
     assert!(!report.lovely_reused);
     assert_eq!(

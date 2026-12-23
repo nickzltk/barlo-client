@@ -239,7 +239,7 @@ end
 function B.is_decision_state()
   local s = G.STATE
   local S = G.STATES or {}
-  if s == S.SELECTING_HAND or s == S.BLIND_SELECT or s == S.SHOP then return true end
+  if s == S.SELECTING_HAND or s == S.BLIND_SELECT or s == S.SHOP or s == S.ROUND_EVAL then return true end
   return B.is_pack_state(s)
 end
 
