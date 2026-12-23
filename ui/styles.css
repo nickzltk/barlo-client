@@ -492,3 +492,8 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 /* --- Item 9: debuffed cards keep full-strength recommendation outlines --- */
 .playing-card.dim { opacity: 1; background: linear-gradient(180deg, #d9d2c2, #c3bcae); color: #5b564b; }
 .playing-card.dim.red { color: #9f3a3a; }
+
+/* --- Item 10: no horizontal scrollbars; wrap recommendations and fit single-line orders --- */
+.order-row { overflow: visible; padding-bottom: 0; }
+.rec-cards { align-items: stretch; }
+.rec-card, .recommendation-box:not(.has-alt) .rec-card { flex: 0 1 auto; width: auto; min-width: 300px; max-width: 100%; }

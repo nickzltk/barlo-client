@@ -117,7 +117,7 @@ Work top to bottom; finish and test each task before starting the next.
 - [x] **9. Debuffed card outlines**
   - Debuffed cards keep full-strength red/blue recommendation outlines (dim
     only the card face, not the outline).
-- [ ] **10. Dual recommendations overflow**
+- [x] **10. Dual recommendations overflow**
   - Never show a horizontal scrollbar in a recommendation.
   - If both recommendations cannot fit their full order row side by side after
     becoming wider, stack them vertically and allow the wider single-line box.
