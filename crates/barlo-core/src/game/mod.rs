@@ -2,6 +2,7 @@ pub mod backup;
 pub mod install;
 pub mod paths;
 pub mod proton;
+pub mod steam_launch;
 pub mod watcher;
 
 pub use paths::{GamePaths, Platform, detect_paths};

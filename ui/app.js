@@ -40,6 +40,7 @@ const S = {
   autoDelayEditing: false,
   modVersionChoice: null,
   devTrace: { enabled: false, path: null },
+  hideLovelyConsole: true,
   modelMenuOpen: false,
   deferRenderForAsk: false,
   jokerSeenContext: null,
@@ -275,12 +276,13 @@ function showToast(msg, kind) {
 
 async function loadInitial() {
   try {
-    const [info, dashboard, state, autoplay, devTrace] = await Promise.all([
+    const [info, dashboard, state, autoplay, devTrace, hideConsole] = await Promise.all([
       invoke("get_app_info"),
       invoke("get_dashboard"),
       invoke("get_state"),
       invoke("get_autoplay_status"),
       invoke("get_dev_trace"),
+      invoke("get_hide_lovely_console"),
     ]);
     S.info = info;
     S.dashboard = dashboard;
@@ -288,6 +290,7 @@ async function loadInitial() {
     S.autoplay = autoplay || S.autoplay;
     S.playMode = (autoplay && autoplay.mode) || "ask";
     S.devTrace = devTrace || S.devTrace;
+    S.hideLovelyConsole = typeof hideConsole === "boolean" ? hideConsole : true;
     updateJokerSeenMemory(state);
     installEventListeners();
     renderIfChanged();
@@ -829,6 +832,28 @@ const actions = {
     S.modVersionChoice = value;
     renderIfChanged(true);
   },
+  async toggleHideLovelyConsole(checked) {
+    try {
+      const warnings = await invoke("set_hide_lovely_console", { hidden: !!checked });
+      S.hideLovelyConsole = !!checked;
+      renderIfChanged(true);
+      if (warnings && warnings.length) {
+        showToast(warnings.join(" "), "bad");
+      } else if (!(S.dashboard && S.dashboard.mod_health && S.dashboard.mod_health.installed)) {
+        showToast("Saved. The setting will apply when the companion mod is installed.", "good");
+      } else {
+        showToast(
+          checked
+            ? "Lovely console will be hidden on next Balatro launch (restart Steam if it was open)."
+            : "Lovely console will show on next Balatro launch (restart Steam if it was open).",
+          "good"
+        );
+      }
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+      renderIfChanged(true);
+    }
+  },
   async toggleDevTrace(checked) {
     try {
       const st = await invoke("set_dev_trace", { enabled: !!checked });
@@ -1235,9 +1260,12 @@ function recBoxHtml(rec, dash) {
     const running = !!(S.autoplay && S.autoplay.auto_running);
     const msg = isRoundEvalState(S.state)
       ? S.playMode === "play"
-        ? autoOn && running
-            ? "Round complete - crashing out…"
-            : "Round complete."
+        ? autoOn
+          ? running
+            ? "Round complete — cashing out…"
+            : "Round complete — press Start auto-play to cash out."
+          : "Round complete — press Play next move to cash out."
+        : "Round complete — press Cash Out in Balatro to continue."
       : S.playMode === "play"
         ? S.busy.ask
           ? "Thinking…"
@@ -1950,6 +1978,10 @@ function setupView() {
       <option value="0.2.0" ${selectedVersion === "0.2.0" ? "selected" : ""}>v0.2.0 (Barlo can interact and play the game for you)</option>
       <option value="0.1.0" ${selectedVersion === "0.1.0" ? "selected" : ""}>v0.1.0 (read-only, Barlo can only give advice)</option>
     </select>
+    <label class="check-row tiny-check" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
+      <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
+      <span>Hide Lovely console on Balatro startup</span>
+    </label>
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
     ${report ? `<div class="banner info">${reportText}</div>` : ""}
@@ -2078,6 +2110,7 @@ function renderIfChanged(force) {
     S.historyOpen,
     S.modVersionChoice,
     S.devTrace,
+    S.hideLovelyConsole,
     S.showPerDeck,
     S.modelInfo,
     S.sidebarCollapsed,

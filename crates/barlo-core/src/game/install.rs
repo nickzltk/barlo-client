@@ -14,6 +14,9 @@ use super::proton::{
     ProtonOverrideOutcome, ProtonOverrideRecord, ensure_winmm_override,
     proton_prefix_from_save_dir, restore_winmm_override,
 };
+use crate::game::steam_launch::{
+    SteamLaunchRecord, apply_disable_console, restore_disable_console,
+};
 use crate::models::download::download_verified;
 use crate::{Error, Result};
 
@@ -121,6 +124,10 @@ pub struct ModManifest {
     /// Proton/Wine DLL override written for Lovely on Linux/Proton.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proton_override: Option<ProtonOverrideRecord>,
+    /// Steam LaunchOptions values changed to add/remove Lovely's
+    /// `--disable-console` flag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steam_launch_options: Vec<SteamLaunchRecord>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -514,6 +521,7 @@ fn install_mod_inner(
         lovely_version: LOVELY_VERSION.to_string(),
         created_save_config: false,
         proton_override: None,
+        steam_launch_options: Vec::new(),
     };
     let mut backups = Vec::new();
 
@@ -744,6 +752,30 @@ fn install_mod_inner(
     })
 }
 
+/// Apply the "Hide Lovely console" setting to Steam launch options and keep
+/// the original values in the mod manifest so uninstall can restore them.
+/// `records` is the manifest's existing list (preserved across reinstalls).
+pub fn apply_lovely_console_setting(
+    paths: &GamePaths,
+    app_data_dir: &Path,
+    hidden: bool,
+    mut records: Vec<SteamLaunchRecord>,
+) -> Result<Vec<String>> {
+    let Some(mut manifest) = load_manifest(app_data_dir)? else {
+        return Ok(Vec::new());
+    };
+    let configs = crate::game::paths::steam_userdata_configs_for_game(paths);
+    let warnings = apply_disable_console(
+        &configs,
+        crate::game::paths::STEAM_APP_ID,
+        hidden,
+        &mut records,
+    );
+    manifest.steam_launch_options = records;
+    write_manifest(app_data_dir, &manifest)?;
+    Ok(warnings)
+}
+
 /// Remove exactly what install created and restore any backups.
 pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathBuf>> {
     let Some(manifest) = load_manifest(app_data_dir)? else {
@@ -839,6 +871,16 @@ pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathB
         && restore_winmm_override(record)?
     {
         changed.push(record.path.clone());
+    }
+    if !manifest.steam_launch_options.is_empty() {
+        match restore_disable_console(&manifest.steam_launch_options) {
+            Ok(paths) => changed.extend(paths),
+            Err(e) => {
+                return Err(Error::ModInstall(format!(
+                    "restoring Steam launch options: {e}"
+                )));
+            }
+        }
     }
     let _ = std::fs::remove_file(manifest_path(app_data_dir));
     Ok(changed)

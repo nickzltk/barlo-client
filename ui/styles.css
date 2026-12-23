@@ -556,3 +556,5 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .history-toggle { cursor: inherit; }
 .history-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .history-context { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.tiny-check { font-size: 12px; margin-top: 10px; gap: 7px; }
+.tiny-check input[type="checkbox"] { margin: 0; }

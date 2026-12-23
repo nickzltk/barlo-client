@@ -139,6 +139,10 @@ application can process it.
       history, and each entry shows its Ante/blind/shop context.
 - [ ] Verify Settings -> Developer trace writes JSONL state/recommendation/
       action records to the shown file when enabled, and nothing when off.
+- [ ] Verify **Hide Lovely console on Balatro startup** is checked by default,
+      adds `--disable-console` to Balatro's Steam LaunchOptions (preserving
+      existing options), hides Lovely's console after restarting Steam/Balatro,
+      and unchecking restores the console.
 
 ## 10. Uninstallation and restoration
 

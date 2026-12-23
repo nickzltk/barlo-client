@@ -637,3 +637,45 @@ fn installs_readonly_version_and_switches_cleanly() {
     assert!(!mod_dir.exists());
     assert!(!app_data.join("barlo_mod_manifest.json").exists());
 }
+#[test]
+fn uninstall_restores_steam_launch_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    std::fs::create_dir_all(&app_data).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+    let config = dir.path().join("localconfig.vdf");
+    let original = "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"2379780\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"WINEDLLOVERRIDES=\\\"winmm=n,b\\\" %command%\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
+    let updated = original.replace(
+        "WINEDLLOVERRIDES=\\\"winmm=n,b\\\" %command%",
+        "WINEDLLOVERRIDES=\\\"winmm=n,b\\\" %command% --disable-console",
+    );
+    std::fs::write(&config, &updated).unwrap();
+    let manifest = serde_json::json!({
+        "mod_version": "0.2.0",
+        "mod_dir": paths.mods_dir.join("barlo-client"),
+        "mod_hash": "",
+        "files": [],
+        "lovely_files": [],
+        "lovely_version": "existing",
+        "created_save_config": false,
+        "steam_launch_options": [{
+            "path": config,
+            "app_id": "2379780",
+            "previous": "WINEDLLOVERRIDES=\"winmm=n,b\" %command%"
+        }]
+    });
+    std::fs::write(
+        app_data.join("barlo_mod_manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let changed = uninstall_mod(&paths, &app_data).unwrap();
+    assert!(changed.contains(&config));
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    assert!(!app_data.join("barlo_mod_manifest.json").exists());
+}

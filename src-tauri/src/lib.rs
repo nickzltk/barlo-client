@@ -12,9 +12,10 @@ use barlo_core::autoplay::{
     mod_supports_actions, plan_recommendation,
 };
 use barlo_core::game::install::{
-    LOVELY_VERSION, MOD_VERSION, ModHealth, bundled_mod_hash, install_mod_version,
-    managed_files as list_managed_files, mod_files_for, mod_health, mod_version_supports_actions,
-    set_mod_actions_allowed, uninstall_mod, write_mod_config,
+    LOVELY_VERSION, MOD_VERSION, ModHealth, apply_lovely_console_setting, bundled_mod_hash,
+    install_mod_version, load_manifest, managed_files as list_managed_files, mod_files_for,
+    mod_health, mod_version_supports_actions, set_mod_actions_allowed, uninstall_mod,
+    write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
 use barlo_core::game::{
@@ -37,6 +38,10 @@ fn default_auto_delay_ms() -> u64 {
     1200
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Settings {
     #[serde(default)]
@@ -49,6 +54,10 @@ struct Settings {
     auto_delay_ms: u64,
     #[serde(default)]
     dev_trace: bool,
+    /// Pass `--disable-console` to Balatro so Lovely's debug console stays
+    /// hidden. Default on.
+    #[serde(default = "default_true")]
+    hide_lovely_console: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +68,7 @@ impl Default for Settings {
             selected_revision: None,
             auto_delay_ms: default_auto_delay_ms(),
             dev_trace: false,
+            hide_lovely_console: true,
         }
     }
 }
@@ -255,6 +265,25 @@ impl Inner {
         };
         if let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) {
             cleanup_autoplay_files(&paths);
+            let hidden = inner
+                .settings
+                .lock()
+                .ok()
+                .map(|s| s.hide_lovely_console)
+                .unwrap_or(true);
+            if let Ok(Some(manifest)) = load_manifest(&inner.data_dir)
+                && let Err(e) = apply_lovely_console_setting(
+                    &paths,
+                    &inner.data_dir,
+                    hidden,
+                    manifest.steam_launch_options,
+                )
+            {
+                inner.log.log(
+                    "warn",
+                    &format!("could not apply Lovely console setting: {e}"),
+                );
+            }
         }
         Ok(inner)
     }
@@ -1480,6 +1509,25 @@ fn set_game_dir(state: State<'_, AppState>, path: Option<String>) -> Result<Path
         ctl.next_auto_at = None;
         ctl.history.clear();
     }
+    let hidden = inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.hide_lovely_console)
+        .unwrap_or(true);
+    if let Ok(Some(manifest)) = load_manifest(&inner.data_dir)
+        && let Err(e) = apply_lovely_console_setting(
+            &paths,
+            &inner.data_dir,
+            hidden,
+            manifest.steam_launch_options,
+        )
+    {
+        inner.log.log(
+            "warn",
+            &format!("could not apply Lovely console setting: {e}"),
+        );
+    }
     inner.log.log(
         "info",
         &format!(
@@ -1509,8 +1557,27 @@ fn install_companion_mod(
     let paths = require_paths(&state.inner)?;
     let version = version.unwrap_or_else(|| MOD_VERSION.to_string());
     mod_files_for(&version).map_err(|e| e.to_string())?;
-    let report =
+    let prior_launch_records = load_manifest(&state.inner.data_dir)
+        .ok()
+        .flatten()
+        .map(|m| m.steam_launch_options)
+        .unwrap_or_default();
+    let mut report =
         install_mod_version(&paths, &state.inner.data_dir, &version).map_err(|e| e.to_string())?;
+    let hidden = state
+        .inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.hide_lovely_console)
+        .unwrap_or(true);
+    match apply_lovely_console_setting(&paths, &state.inner.data_dir, hidden, prior_launch_records)
+    {
+        Ok(warnings) => report.warnings.extend(warnings),
+        Err(e) => report
+            .warnings
+            .push(format!("Could not update Steam launch options: {e}")),
+    }
     cleanup_autoplay_files(&paths);
     if let Ok(mut ctl) = state.inner.autoplay.lock() {
         ctl.in_flight = None;
@@ -1567,8 +1634,19 @@ fn macos_lovely_launch_script(paths: &GamePaths) -> Result<PathBuf, String> {
 fn launch_game_lovely(state: State<'_, AppState>) -> Result<(), String> {
     let paths = require_paths(&state.inner)?;
     let script = macos_lovely_launch_script(&paths)?;
-    std::process::Command::new("/bin/bash")
-        .arg(&script)
+    let hidden = state
+        .inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.hide_lovely_console)
+        .unwrap_or(true);
+    let mut command = std::process::Command::new("/bin/bash");
+    command.arg(&script);
+    if hidden {
+        command.arg("--disable-console");
+    }
+    command
         .current_dir(&paths.game_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -2340,6 +2418,54 @@ fn set_dev_trace(state: State<'_, AppState>, enabled: bool) -> Result<TraceStatu
 }
 
 #[tauri::command]
+fn get_hide_lovely_console(state: State<'_, AppState>) -> bool {
+    state
+        .inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.hide_lovely_console)
+        .unwrap_or(true)
+}
+
+#[tauri::command]
+fn set_hide_lovely_console(
+    state: State<'_, AppState>,
+    hidden: bool,
+) -> Result<Vec<String>, String> {
+    let inner = &state.inner;
+    {
+        let mut settings = inner
+            .settings
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        settings.hide_lovely_console = hidden;
+    }
+    inner.save_settings()?;
+    let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) else {
+        return Ok(Vec::new());
+    };
+    let Some(manifest) = load_manifest(&inner.data_dir).ok().flatten() else {
+        return Ok(Vec::new());
+    };
+    let warnings = apply_lovely_console_setting(
+        &paths,
+        &inner.data_dir,
+        hidden,
+        manifest.steam_launch_options,
+    )
+    .map_err(|e| e.to_string())?;
+    inner.log.log(
+        "info",
+        &format!(
+            "hide Lovely console: {hidden} (warnings: {})",
+            warnings.len()
+        ),
+    );
+    Ok(warnings)
+}
+
+#[tauri::command]
 fn get_logs(state: State<'_, AppState>) -> String {
     state.inner.log.read_all()
 }
@@ -2407,6 +2533,8 @@ pub fn run() {
             set_auto_delay,
             get_dev_trace,
             set_dev_trace,
+            get_hide_lovely_console,
+            set_hide_lovely_console,
             open_url,
             set_mod_config,
             get_logs,

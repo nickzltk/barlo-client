@@ -357,6 +357,54 @@ pub fn normalize_game_dir(p: &Path) -> Option<PathBuf> {
     None
 }
 
+fn steam_root_from_game_dir(game_dir: &Path) -> Option<PathBuf> {
+    game_dir.ancestors().find_map(|ancestor| {
+        (ancestor.file_name().and_then(|s| s.to_str()) == Some("steamapps"))
+            .then(|| ancestor.parent().map(Path::to_path_buf))
+            .flatten()
+    })
+}
+
+fn userdata_configs_in_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in roots {
+        let userdata = root.join("userdata");
+        let Ok(entries) = std::fs::read_dir(&userdata) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        for user_dir in dirs {
+            let config = user_dir.join("config").join("localconfig.vdf");
+            if !config.is_file() {
+                continue;
+            }
+            let key = config.canonicalize().unwrap_or_else(|_| config.clone());
+            if seen.insert(key) {
+                out.push(config);
+            }
+        }
+    }
+    out
+}
+
+/// Existing Steam `userdata/<id>/config/localconfig.vdf` files for this
+/// platform's Steam install(s).
+pub fn steam_userdata_configs(platform: Platform) -> Vec<PathBuf> {
+    userdata_configs_in_roots(&steam_roots(platform))
+}
+
+/// Same as [`steam_userdata_configs`], also checking the Steam root inferred
+/// from the detected game folder (a custom Steam install/library path).
+pub fn steam_userdata_configs_for_game(paths: &GamePaths) -> Vec<PathBuf> {
+    let mut roots = steam_roots(paths.platform);
+    if let Some(root) = steam_root_from_game_dir(&paths.game_dir) {
+        roots.insert(0, root);
+    }
+    userdata_configs_in_roots(&roots)
+}
+
 /// Windows/Proton launch option Lovely needs on Steam Deck/Proton.
 pub fn proton_launch_option() -> &'static str {
     "WINEDLLOVERRIDES=\"winmm=n,b\" %command%"
