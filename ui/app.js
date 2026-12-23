@@ -676,7 +676,7 @@ function actionOrderHtml(action) {
   const slots = action.order
     .map((slot, i) => {
       const moved = slot.from !== i + 1;
-      return `<span class="order-slot ${moved ? "moved" : ""}"><span class="slot-label">${esc(slot.label)}</span></span>`;
+      return `<span class="order-slot ${(moved || action.action !== "REORDER_JOKERS") ? "moved" : ""}"><span class="slot-label">${esc(slot.label)}</span></span>`;
     })
     .join("");
   return `<div class="order-row">${slots}</div>`;
