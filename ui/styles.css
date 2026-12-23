@@ -472,3 +472,10 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 
 /* --- Item 4: confidence bar uses the old yellow/green fade --- */
 .rec-card .conf-fill, .conf-fill { background: linear-gradient(90deg, #ecd080 0%, #3bb777 100%); }
+
+/* --- Item 5: larger recommendation order tiles + play/discard guidance --- */
+.order-guidance { font-size: 10px; color: var(--muted); font-weight: 600; line-height: 1.25; margin-top: 2px; }
+.order-row { gap: 8px; margin: 7px 0; }
+.order-slot { min-height: 34px; padding: 6px 10px; border-radius: 10px; gap: 5px; }
+.order-slot .slot-label { font-size: 14px; line-height: 1.15; }
+.order-slot .slot-num { font-size: 11px; }

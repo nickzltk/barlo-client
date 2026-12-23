@@ -877,12 +877,16 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
   const refreshBtn = refresh
     ? `<button type="button" class="rec-refresh" data-action="ask" title="Refresh recommendation" aria-label="Refresh recommendation" ${S.busy.ask ? "disabled" : ""}>↻</button>`
     : "";
+  const orderHint = isHandPlayAction(action)
+    ? `<div class="order-guidance">${action.action === "DISCARD" ? "Recommended to discard in this order" : "Recommended to play in this order"}</div>`
+    : "";
   return `<div class="rec-card rec-${role} tone-${tone}">
     <div class="rec-head">
       <span class="rec-kicker">${esc(kicker)}</span>
       ${refreshBtn}
     </div>
     <div class="rec-main-label">${esc(action.label)}</div>
+    ${orderHint}
     ${actionOrderHtml(action)}
     ${confidenceHtml(confidence)}
   </div>`;

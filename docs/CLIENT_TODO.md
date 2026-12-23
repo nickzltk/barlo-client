@@ -96,7 +96,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Remove the big blind-progress bar at the bottom of the play area.
   - Give recommendation confidence bars the old yellow→green gradient,
     independent of the blue/red recommendation outline.
-- [ ] **5. Bigger recommendation order rows + hand guidance**
+- [x] **5. Bigger recommendation order rows + hand guidance**
   - Make the ordered cards/jokers inside recommendation cards larger.
   - Add tiny text above play/discard order rows: “Recommended to play/discard
     in this order”.
