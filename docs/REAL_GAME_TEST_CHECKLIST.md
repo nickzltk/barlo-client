@@ -127,9 +127,8 @@ application can process it.
       card/Death ordering and cash-out.
 - [ ] Verify that an old companion mod (< 0.2.0) disables Barlo plays with a
       reinstall message.
-- [ ] Verify the Setup companion-mod dropdown installs v0.2.0 (interactive,
-      default) or v0.1.0 (read-only); with v0.1.0 installed, Barlo plays is not
-      offered and Ask Barlo still works.
+- [ ] Verify Setup installs companion mod v0.2.0 (interactive); there is no
+      version dropdown or v0.1.0 option.
 - [ ] Verify manual Play always previews (no Preview switch with Auto off),
       Auto arms without playing, **Start auto-play** starts and becomes
       **STOP**, STOP stays in Barlo plays and returns to Start auto-play, and

@@ -67,8 +67,7 @@ mismatched recommendation.
   read-only in Ask Barlo mode. Writes an atomic `barlo_state.json` wrapper at
   settled decision points; optional opt-in **Barlo plays** mode accepts bounded
   one-shot action commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`)
-  after explicit user selection. Setup can alternatively install the bundled
-  read-only v0.1.0 mod (`mod/barlo-client-v0.1.0/`, advice only). Syntax/smoke
+  after explicit user selection. Syntax/smoke
   and action-module tests run with LuaJIT; real-game Barlo plays execution is
   still pending manual verification.
 - Developer trace (optional, Settings): appends JSONL state/recommendation/action

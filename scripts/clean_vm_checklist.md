@@ -39,8 +39,8 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 - [ ] Confirm Balatro is auto-detected in the usual Steam folder; check the
       displayed game folder and `%APPDATA%\Balatro` save folder.
 - [ ] Confirm manual folder browse/input fallback exists.
-- [ ] On the Models tab, confirm there is **no** "Import local model folder…"
-      button and the signed registry list loads.
+- [ ] On the Models tab, confirm the signed registry list loads and the
+      **Import local model folder…** button is present.
 - [ ] Download at least one model from the live registry; confirm progress and
       SHA-256/revision verification completes and the model becomes selected.
 - [ ] Confirm no model/settings files are required to be edited by hand.
@@ -56,7 +56,7 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
       non-Lovely `winmm.dll` in the game folder; confirm install refuses to
       overwrite it and explains why.
 - [ ] (Optional coexistence test) With Steamodded/existing Lovely present,
-      confirm Barlo reuses it untouched and records it as existing.
+      confirm Barlo reuses it and records it as existing.
 
 ### A.4 Run the game and verify the pipeline
 
@@ -107,7 +107,7 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 
 - [ ] Confirm Balatro is auto-detected (`Balatro.app` / Steam library path).
 - [ ] Download and verify a model from the live registry; confirm selection.
-- [ ] Confirm there is no local-import workaround in the UI.
+- [ ] Confirm the **Import local model folder…** button is present in Models.
 
 ### B.3 Install mod and launch via Lovely (T4)
 
