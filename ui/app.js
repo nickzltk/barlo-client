@@ -1132,7 +1132,7 @@ function renderSidebar() {
   if (dash && dash.selected_model) {
     const card = dash.models.find((m) => m.id === dash.selected_model);
     const name = card ? card.display_name : dash.selected_model;
-    chipModel.textContent = "Model: " + name;
+    chipModel.textContent = name;
     chipModel.className = "chip good";
   } else {
     chipModel.textContent = "No model selected";
@@ -1140,10 +1140,10 @@ function renderSidebar() {
   }
   const chipGame = document.getElementById("chip-game");
   if (S.state && S.state.status === "ready") {
-    chipGame.textContent = "Game state: live";
+    chipGame.textContent = "live";
     chipGame.className = "chip good";
   } else if (S.state && (S.state.status === "stale" || S.state.status === "locked")) {
-    chipGame.textContent = "Game state: " + S.state.status;
+    chipGame.textContent = S.state.status;
     chipGame.className = "chip warn";
   } else if (dash && dash.paths && dash.mod_health && dash.mod_health.installed) {
     chipGame.textContent = "Waiting for game…";
