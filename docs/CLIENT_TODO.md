@@ -90,7 +90,7 @@ Work top to bottom; finish and test each task before starting the next.
     usually smaller, more content gets more space); keep the areas side by side.
   - If items cannot fit, stack them vertically inside their area and grow the
     area vertically. Give both areas a minimum width that fits empty text.
-- [ ] **3. Shop prices**
+- [x] **3. Shop prices**
   - Move prices out of the name's way so they never overlap card names.
 - [ ] **4. Footer meter + confidence colors**
   - Remove the big blind-progress bar at the bottom of the play area.

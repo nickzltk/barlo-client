@@ -468,3 +468,6 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .shop-voucher .cards, .shop-packs .cards { flex-wrap: wrap; overflow: visible; justify-content: center; align-content: flex-start; gap: 14px 12px; }
 .shop-packs .entity-card, .shop-voucher .entity-card { flex: 0 0 auto; max-width: 160px; }
 .entity-card.group-boosters .entity-title { line-height: 1.15; }
+
+/* --- Item 3: prices on their own line, never overlapping names --- */
+.entity-card .cost-badge { position: static; align-self: center; margin-top: 3px; padding: 2px 7px; font-size: 11px; line-height: 1.2; }
