@@ -1177,34 +1177,6 @@ function renderSidebar() {
     nav.dataset.html = navHtml;
   }
 
-  const dash = S.dashboard;
-  const chipModel = document.getElementById("chip-model");
-  if (dash && dash.selected_model) {
-    const card = dash.models.find((m) => m.id === dash.selected_model);
-    const name = card ? card.display_name : dash.selected_model;
-    chipModel.textContent = name;
-    chipModel.className = "chip good";
-  } else {
-    chipModel.textContent = "No model selected";
-    chipModel.className = "chip warn";
-  }
-  const chipGame = document.getElementById("chip-game");
-  if (S.state && S.state.status === "ready") {
-    chipGame.textContent = "live";
-    chipGame.className = "chip good";
-  } else if (S.state && (S.state.status === "stale" || S.state.status === "locked")) {
-    chipGame.textContent = S.state.status;
-    chipGame.className = "chip warn";
-  } else if (dash && dash.paths && dash.mod_health && dash.mod_health.installed) {
-    chipGame.textContent = "Waiting for game…";
-    chipGame.className = "chip";
-  } else if (dash && dash.paths) {
-    chipGame.textContent = "Mod not installed";
-    chipGame.className = "chip warn";
-  } else {
-    chipGame.textContent = "Balatro not found";
-    chipGame.className = "chip";
-  }
 }
 
 function renderUpdates() {
