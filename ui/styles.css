@@ -479,3 +479,6 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .order-slot { min-height: 34px; padding: 6px 10px; border-radius: 10px; gap: 5px; }
 .order-slot .slot-label { font-size: 14px; line-height: 1.15; }
 .order-slot .slot-num { font-size: 11px; }
+
+/* --- Item 7: roomier shop entries --- */
+.shop-shelf .cards, .shop-voucher .cards, .shop-packs .cards { gap: 18px 22px; }

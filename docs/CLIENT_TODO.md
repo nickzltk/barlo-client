@@ -107,7 +107,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Highlight only the jokers that need moving.
   - Remove/hide a reorder recommendation once the jokers are already in the
     recommended order (including stale rec after the player follows it).
-- [ ] **7. Shop spacing**
+- [x] **7. Shop spacing**
   - Increase spacing between shop entries so highlighted cards do not crowd
     or block neighbours.
 - [ ] **8. Highlight/overflow containment**
