@@ -95,7 +95,10 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     assert_eq!(state.pack_choices, 1);
     let pick = action_names().iter().position(|n| n == "PICK_0").unwrap();
     let action = decode_action(pick, &[], &state).unwrap();
-    assert_eq!(action.label, format!("Pick {}", state.pack[0].label));
+    assert_eq!(
+        action.label,
+        format!("Pick playing card: {}", state.pack[0].label)
+    );
 
     // Mega pack with two picks left: label stays just "Pick {card}".
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -105,7 +108,10 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     let state = decode_state(&input);
     assert_eq!(state.pack_choices, 2);
     let action = decode_action(pick, &[], &state).unwrap();
-    assert_eq!(action.label, format!("Pick {}", state.pack[0].label));
+    assert_eq!(
+        action.label,
+        format!("Pick playing card: {}", state.pack[0].label)
+    );
 
     // The Wheel face-down hand renders hidden cards as "?".
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -276,10 +282,7 @@ fn decoder_renders_friendly_state_and_actions() {
     let reorder = decode_action(reorder_idx, &[1, 0, 2], &joker_state).unwrap();
     assert_eq!(reorder.action, "REORDER_JOKERS");
     assert_eq!(reorder.pick_area, "jokers");
-    assert_eq!(
-        reorder.picked,
-        vec!["#2 Brainstorm", "#1 Blueprint", "#3 Popcorn"]
-    );
+    assert_eq!(reorder.picked, vec!["Brainstorm", "Blueprint", "Popcorn"]);
     assert_eq!(reorder.label, "Reorder jokers to");
     assert_eq!(
         reorder.order,
@@ -312,7 +315,7 @@ fn decoder_renders_friendly_state_and_actions() {
     ];
     let reorder = decode_action(reorder_idx, &[6, 4, 2, 1, 0], &joker_state).unwrap();
     assert_eq!(reorder.label, "Reorder jokers to");
-    assert_eq!(reorder.picked, vec!["#7 G", "#5 E", "#3 C", "#2 B", "#1 A"]);
+    assert_eq!(reorder.picked, vec!["G", "E", "C", "B", "A"]);
     let order: Vec<(usize, &str)> = reorder
         .order
         .iter()
@@ -362,7 +365,7 @@ fn decoder_renders_friendly_state_and_actions() {
     pack_state.pack = vec![joker("Pack Card")];
     pack_state.pack_choices = 1;
     let pack_action = decode_action(pack_idx, &[], &pack_state).unwrap();
-    assert_eq!(pack_action.label, "Pick Pack Card");
+    assert_eq!(pack_action.label, "Pick joker: Pack Card");
 
     // Death: ordered picks are source → target.
     let mut death_state = state.clone();
@@ -375,15 +378,11 @@ fn decoder_renders_friendly_state_and_actions() {
         .unwrap();
     let death_action = decode_action(use_death, &[1, 0], &death_state).unwrap();
     assert!(
-        death_action.label.starts_with("Use Death: copy #2 "),
+        death_action.label.starts_with("Use tarot: Death on "),
         "{}",
         death_action.label
     );
-    assert!(
-        death_action.label.contains("→ #1 "),
-        "{}",
-        death_action.label
-    );
+    assert!(death_action.label.contains(" → "), "{}", death_action.label);
 
     // Decoding never exposes raw face-down cards from the dump: a synthetic
     // face-down hand row renders as "?".

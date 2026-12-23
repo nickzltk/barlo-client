@@ -180,6 +180,21 @@ fn companion_mod_action_module_validates_and_orders_cards() {
       local same_ok = pcall(A.prepare, { type = 'reorder_jokers', order = { 1, 2, 3 } })
       assert(not same_ok)
 
+      -- Blind selection actions prepare and execute.
+      G.STATE = G.STATES.BLIND_SELECT
+      local bprep = A.prepare({ type = 'select_blind' })
+      assert(bprep and bprep.needs_settle == false)
+      A.execute(bprep)
+      assert(calls[#calls].name == 'select_blind')
+      local sprep = A.prepare({ type = 'skip_blind' })
+      assert(sprep and sprep.needs_settle == false)
+      A.execute(sprep)
+      assert(calls[#calls].name == 'skip_blind')
+      local rbprep = A.prepare({ type = 'reroll_boss' })
+      assert(rbprep and rbprep.needs_settle == false)
+      A.execute(rbprep)
+      assert(calls[#calls].name == 'reroll_boss')
+
       -- Phase and bounds fail closed.
       G.STATE = G.STATES.SHOP
       assert(not pcall(A.prepare, { type = 'play', cards = { 1 } }))

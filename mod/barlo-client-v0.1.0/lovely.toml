@@ -1,0 +1,43 @@
+# Barlo Client companion mod v0.1.0 — read-only Lovely-only loader.
+#
+# Registers the Lua modules and calls require('barlo_client').update(dt) once
+# per frame after the game's own G:update(dt). Read-only: the mod never calls
+# G.FUNCS.*, never changes game rules and only writes barlo_state.* in the
+# Balatro save directory.
+
+[manifest]
+version = "0.1.0"
+dump_lua = true
+priority = 0
+
+[[patches]]
+[patches.module]
+source = "src/json.lua"
+before = "main.lua"
+name = "barlo_client_json"
+
+[[patches]]
+[patches.module]
+source = "src/config.lua"
+before = "main.lua"
+name = "barlo_client_config"
+
+[[patches]]
+[patches.module]
+source = "src/state.lua"
+before = "main.lua"
+name = "barlo_client_state"
+
+[[patches]]
+[patches.module]
+source = "main.lua"
+before = "main.lua"
+name = "barlo_client"
+
+[[patches]]
+[patches.pattern]
+target = "main.lua"
+pattern = "G:update(dt)"
+position = "after"
+match_indent = true
+payload = "require('barlo_client').update(dt)"

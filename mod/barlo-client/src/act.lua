@@ -122,12 +122,15 @@ local function validate_action(a)
 
   if k == "select_blind" then
     require_phase("BLIND_SELECT")
+    return { action = a, kind = k, needs_settle = false }
   elseif k == "skip_blind" then
     require_phase("BLIND_SELECT")
     local deck = G.GAME.blind_on_deck
     if deck ~= "Small" and deck ~= "Big" then fail("cannot skip " .. tostring(deck)) end
+    return { action = a, kind = k, needs_settle = false }
   elseif k == "reroll_boss" then
     require_phase("BLIND_SELECT")
+    return { action = a, kind = k, needs_settle = false }
   elseif k == "play" or k == "discard" then
     require_phase("SELECTING_HAND")
     local cards = validate_cards(a.cards, k)
@@ -270,6 +273,7 @@ end
 -- game to settle before calling execute().
 function A.prepare(a)
   local prep = validate_action(a)
+  if type(prep) ~= "table" then fail("action did not produce a prepared move") end
   local k = prep.kind
   if k == "play" then
     prep.cards = arrange_play_cards(prep.cards)

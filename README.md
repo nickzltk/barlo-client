@@ -63,12 +63,17 @@ mismatched recommendation.
     ready-marker/registry verification before select/load, update tracker
   - path detection (Steam/Proton), Lovely v0.10.0 install with backups/restore,
     companion mod install/health/uninstall, local rotating logs
-- `mod/barlo-client/`: Lovely-only Lua companion mod (no Steamodded), read-only
-  in Ask Barlo mode. Writes an atomic `barlo_state.json` wrapper at settled
-  decision points; optional opt-in **Barlo plays** mode accepts bounded one-shot
-  action commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`) after
-  explicit user selection. Syntax/smoke and action-module tests run with LuaJIT;
-  real-game Barlo plays execution is still pending manual verification.
+- `mod/barlo-client/`: Lovely-only Lua companion mod v0.2.0 (no Steamodded),
+  read-only in Ask Barlo mode. Writes an atomic `barlo_state.json` wrapper at
+  settled decision points; optional opt-in **Barlo plays** mode accepts bounded
+  one-shot action commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`)
+  after explicit user selection. Setup can alternatively install the bundled
+  read-only v0.1.0 mod (`mod/barlo-client-v0.1.0/`, advice only). Syntax/smoke
+  and action-module tests run with LuaJIT; real-game Barlo plays execution is
+  still pending manual verification.
+- Developer trace (optional, Settings): appends JSONL state/recommendation/action
+  records to `<app data>/traces/trace-*.jsonl` for offline replay in
+  `barlo-internal`; off by default.
 - `src-tauri/` + `ui/`: Tauri 2 shell and plain HTML/CSS/JS UI with onboarding,
   dashboard + Ask button, recommendation panel with highlighted cards, model
   manager, setup/health, settings/logs, error states, update notifications.

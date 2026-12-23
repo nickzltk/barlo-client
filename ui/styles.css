@@ -537,3 +537,17 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .autoplay-count { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .mode-switch button.needs-mod { color: #f0c674; border-color: rgba(236, 208, 128, 0.28); }
 .mode-switch button.needs-mod:hover { color: #ffe3a1; background: rgba(236, 208, 128, 0.08); }
+
+/* --- Developer trace / mod version / autoplay history --- */
+.field-label { display: block; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 12px 0 6px; }
+#mod-version { width: 100%; max-width: 520px; }
+.check-row { display: flex; align-items: center; gap: 9px; margin-top: 10px; cursor: pointer; user-select: none; font-size: 13px; }
+.autoplay-strip { flex-wrap: wrap; }
+.history-toggle { border: 1px solid transparent; border-radius: 8px; padding: 2px 8px; background: rgba(255, 255, 255, 0.06); color: var(--text); font-weight: 700; cursor: pointer; }
+.history-toggle:hover { border-color: var(--line); background: rgba(255, 255, 255, 0.11); }
+.autoplay-history { flex-basis: 100%; max-height: 180px; overflow-y: auto; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; }
+.history-item { padding: 3px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); color: var(--text); font-size: 12px; }
+.secondary.stop-btn { height: 50px; padding: 0 15px; border-radius: 14px; color: #ffb3ad; border-color: rgba(255, 123, 114, 0.45); }
+.auto-delay { display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 12px; }
+.auto-delay input[type="range"] { width: 96px; accent-color: var(--accent); }
+.auto-delay-value { min-width: 34px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }

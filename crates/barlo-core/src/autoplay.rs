@@ -231,7 +231,7 @@ fn require_forced_in_cards(
             .map_err(|_| Error::Inference("forced hand position out of range".into()))?;
         if !cards.contains(&pos) {
             return Err(Error::Inference(format!(
-                "{} leaves out forced hand card #{}",
+                "{} leaves out forced hand card at position {}",
                 action.action, pos
             )));
         }
@@ -383,14 +383,14 @@ pub fn plan_action(
                 .map_err(|_| Error::Inference("joker position out of range".into()))?;
             if pos == 0 || pos as usize > summary.jokers.len() {
                 return Err(Error::Inference(format!(
-                    "REORDER_JOKERS target references joker #{} of {}",
+                    "REORDER_JOKERS target references joker at position {} of {}",
                     pos,
                     summary.jokers.len()
                 )));
             }
             if !seen.insert(pos) {
                 return Err(Error::Inference(format!(
-                    "REORDER_JOKERS target repeats joker #{}",
+                    "REORDER_JOKERS target repeats joker at position {}",
                     pos
                 )));
             }

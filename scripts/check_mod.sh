@@ -9,7 +9,7 @@ if ! command -v luajit >/dev/null 2>&1; then
   exit 0
 fi
 
-for f in mod/barlo-client/main.lua mod/barlo-client/src/*.lua; do
+for f in mod/barlo-client/main.lua mod/barlo-client/src/*.lua mod/barlo-client-v0.1.0/main.lua mod/barlo-client-v0.1.0/src/*.lua; do
   luajit -e "assert(loadfile('$f'))"
   echo "OK $f"
 done

@@ -1,6 +1,6 @@
 # Barlo plays: autoplay analysis and implementation plan
 
-_Status: M0–M5 implemented in code with unit/Lua/fake-protocol tests (2026-12-23); real-game end-to-end verification (M6) still pending._
+_Status: M0–M5 implemented in code with unit/Lua/fake-protocol tests (2026-12-23); follow-up fixes for blind-select prep, immediate mod acks, state-signature matching, Play-mode recommendation preview, adjustable auto delay, move history, versioned v0.1.0/v0.2.0 mod install and developer trace logging are included. Real-game end-to-end verification (M6) still pending._
 
 This document examines what is required to let the Barlo desktop client execute
 the model's recommended move in the running Balatro game ("Barlo plays"),

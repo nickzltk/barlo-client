@@ -32,7 +32,12 @@ const S = {
     last_action: null,
     last_error: null,
     action_count: 0,
+    auto_delay_ms: 1200,
+    history: [],
   },
+  historyOpen: false,
+  modVersionChoice: null,
+  devTrace: { enabled: false, path: null },
   modelMenuOpen: false,
   deferRenderForAsk: false,
   jokerSeenContext: null,
@@ -208,6 +213,37 @@ function isRoundEvalState(st) {
   return !!(summary && summary.phase === "round_eval");
 }
 
+function autoInferEnabled() {
+  if (S.playMode === "play") {
+    return !(S.autoplay && S.autoplay.auto);
+  }
+  return !!S.autoAsk;
+}
+
+function parseSemver(v) {
+  const parts = String(v || "").split(".").map((x) => parseInt(x, 10));
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function versionAtLeast(v, min) {
+  const a = parseSemver(v);
+  const b = parseSemver(min);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+function installedModVersion(dash) {
+  const h = dash && dash.mod_health;
+  return h && h.installed ? h.mod_version || null : null;
+}
+
+function installedSupportsActions(dash) {
+  const v = installedModVersion(dash);
+  return !!v && versionAtLeast(v, "0.2.0");
+}
+
 function showToast(msg, kind) {
   const el = document.getElementById("toast");
   el.textContent = msg;
@@ -222,17 +258,19 @@ function showToast(msg, kind) {
 
 async function loadInitial() {
   try {
-    const [info, dashboard, state, autoplay] = await Promise.all([
+    const [info, dashboard, state, autoplay, devTrace] = await Promise.all([
       invoke("get_app_info"),
       invoke("get_dashboard"),
       invoke("get_state"),
       invoke("get_autoplay_status"),
+      invoke("get_dev_trace"),
     ]);
     S.info = info;
     S.dashboard = dashboard;
     S.state = state;
     S.autoplay = autoplay || S.autoplay;
     S.playMode = (autoplay && autoplay.mode) || "ask";
+    S.devTrace = devTrace || S.devTrace;
     updateJokerSeenMemory(state);
     installEventListeners();
     renderIfChanged();
@@ -273,8 +311,7 @@ async function loadState() {
     }
     let startedAuto = false;
     if (
-      S.playMode === "ask" &&
-      S.autoAsk &&
+      autoInferEnabled() &&
       !S.busy.ask &&
       newDecision &&
       newDecision !== S.lastAutoKey &&
@@ -305,6 +342,27 @@ async function loadAutoplayStatus() {
   } catch (_) {
     // Ignore transient polling errors.
   }
+}
+
+function maybeAutoInfer() {
+  const state = S.state;
+  const key = decisionKey(state);
+  if (
+    !autoInferEnabled() ||
+    S.busy.ask ||
+    !key ||
+    !state ||
+    state.status !== "ready" ||
+    state.stale ||
+    !state.summary ||
+    isRoundEvalState(state) ||
+    (S.recommendation && S.recKey === key)
+  ) {
+    return;
+  }
+  S.lastAutoKey = key;
+  S.deferRenderForAsk = true;
+  actions.ask();
 }
 
 function installEventListeners() {
@@ -399,9 +457,21 @@ const actions = {
     await withBusy("install", async () => {
       S.installError = null;
       try {
-        S.installReport = await invoke("install_companion_mod");
-        showToast("Companion mod installed.", "good");
+        const health = S.dashboard && S.dashboard.mod_health;
+        const version =
+          S.modVersionChoice ||
+          (health && health.installed && health.mod_version) ||
+          "0.2.0";
+        S.installReport = await invoke("install_companion_mod", { version });
+        S.modVersionChoice = version;
         S.dashboard = await invoke("get_dashboard");
+        try {
+          S.autoplay = await invoke("get_autoplay_status");
+          S.playMode = S.autoplay.mode || "ask";
+        } catch (_) {
+          // ignore status refresh errors
+        }
+        showToast(`Companion mod v${S.installReport.mod_version} installed.`, "good");
       } catch (e) {
         const msg = String(e && e.message ? e.message : e);
         S.installError = msg;
@@ -512,7 +582,7 @@ const actions = {
     });
   },
   async ask() {
-    if (S.busy.ask || S.playMode === "play") return;
+    if (S.busy.ask) return;
     if (isRoundEvalState(S.state)) return;
     const askedDecision = decisionKey(S.state);
     const askedHand = handOrderKey(S.state);
@@ -554,8 +624,7 @@ const actions = {
       renderIfChanged(force);
       if (
         retry &&
-        S.playMode === "ask" &&
-        S.autoAsk &&
+        autoInferEnabled() &&
         S.state &&
         S.state.status === "ready" &&
         !S.state.stale &&
@@ -580,18 +649,22 @@ const actions = {
         S.autoplay = st;
         S.playMode = st.mode || mode;
         if (S.playMode === "play") {
-          S.recommendation = null;
-          S.recKey = null;
-          S.recHandKey = null;
-          S.recJokerKey = null;
-          S.recFlash = false;
+          const key = decisionKey(S.state);
+          if (!S.recommendation || S.recKey !== key) {
+            S.recommendation = null;
+            S.recKey = null;
+            S.recHandKey = null;
+            S.recJokerKey = null;
+            S.recFlash = false;
+          }
           S.askError = null;
-          showToast("Barlo plays on. Press Play move or enable Auto.", "good");
+          showToast("Barlo plays on. Press Play next move or enable Auto.", "good");
         } else {
           S.askError = null;
           showToast("Ask Barlo mode.", "good");
         }
         renderIfChanged(true);
+        maybeAutoInfer();
       } catch (e) {
         showToast(String(e && e.message ? e.message : e), "bad");
       }
@@ -638,6 +711,7 @@ const actions = {
         S.autoplay = st;
         S.playMode = st.mode || "play";
         renderIfChanged(true);
+        if (!checked) maybeAutoInfer();
       } catch (e) {
         showToast(String(e && e.message ? e.message : e), "bad");
         renderIfChanged(true);
@@ -665,6 +739,35 @@ const actions = {
       actions.ask();
     }
     renderIfChanged(true);
+  },
+  toggleHistory() {
+    S.historyOpen = !S.historyOpen;
+    renderIfChanged(true);
+  },
+  async setAutoDelay(value) {
+    const delayMs = Math.max(0, Math.min(10000, Math.round(Number(value) || 0)));
+    try {
+      const st = await invoke("set_auto_delay", { delayMs });
+      S.autoplay = st || S.autoplay;
+      S.playMode = (st && st.mode) || S.playMode;
+      renderIfChanged(true);
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+    }
+  },
+  selectModVersion(value) {
+    S.modVersionChoice = value;
+    renderIfChanged(true);
+  },
+  async toggleDevTrace(checked) {
+    try {
+      const st = await invoke("set_dev_trace", { enabled: !!checked });
+      S.devTrace = st || S.devTrace;
+      renderIfChanged(true);
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+      renderIfChanged(true);
+    }
   },
   toggleSidebar() {
     S.sidebarCollapsed = !S.sidebarCollapsed;
@@ -1060,10 +1163,14 @@ function recBoxHtml(rec, dash) {
   if (!rec) {
     const msg = isRoundEvalState(S.state)
       ? (S.playMode === "play"
-          ? "Round complete — press Play move to cash out."
+          ? "Round complete — press Play next move to cash out."
           : "Round complete — press Cash Out in Balatro to continue.")
       : S.playMode === "play"
-        ? "Barlo plays — press Play move or turn on Auto."
+        ? (S.busy.ask
+            ? "Thinking…"
+            : S.autoplay && S.autoplay.auto
+              ? "Auto-play is on — Barlo is playing."
+              : "Press Play next move or turn on Auto.")
         : S.busy.ask
           ? "Thinking…"
           : "Press Ask Barlo to see what the model would do.";
@@ -1158,56 +1265,61 @@ function playTableHtml(summary, rec) {
 function autoplayStatusHtml() {
   if ((S.playMode || "ask") !== "play") return "";
   const st = S.autoplay || {};
-  const msg =
-    st.last_error ||
-    st.message ||
-    (st.status === "waiting"
-      ? "Waiting for game state…"
-      : st.status === "thinking"
-        ? "Thinking…"
-        : st.status === "playing"
-          ? "Playing move…"
-          : "Ready — press Play move or turn on Auto.");
-  const cls = st.last_error ? "bad" : st.status === "playing" || st.status === "thinking" ? "active" : "idle";
-  const count = st.action_count ? ` · ${st.action_count} move${st.action_count === 1 ? "" : "s"}` : "";
-  return `<div class="autoplay-strip ${esc(cls)}"><span class="dot"></span><span>${esc(msg)}</span>${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}</div>`;
-}
-
-function actionCapabilityNotice(state) {
-  if (!state) return "Start a run in Balatro and reach a decision point to use Barlo plays.";
-  if (state.can_act) return "";
-  if (!state.mod_version || !state.action_protocol) {
-    return "Balatro is still running an older companion helper. Restart Balatro (or launch it through Lovely) so companion mod 0.2.0 loads, then try Barlo plays.";
+  const history = Array.isArray(st.history) ? st.history : [];
+  const latest = history.length ? history[history.length - 1] : null;
+  const active = st.status === "thinking" || st.status === "playing" || st.status === "waiting";
+  let cls = "idle";
+  let main = "";
+  if (st.last_error) {
+    cls = "bad";
+    main = `<span class="strip-msg">${esc(st.last_error)}</span>`;
+  } else if (active) {
+    cls = st.status === "thinking" || st.status === "playing" ? "active" : "idle";
+    main = `<span class="strip-msg">${esc(st.message || (st.status === "waiting" ? "Waiting for game state…" : st.status === "thinking" ? "Thinking…" : "Playing move…"))}</span>`;
   }
-  return "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then restart Balatro.";
+  if (latest) {
+    main += `<button type="button" class="history-toggle" data-action="toggleHistory" title="Show all played moves">${esc(latest)}</button>`;
+  } else if (!main) {
+    main = `<span>Ready — press Play next move or turn on Auto.</span>`;
+  }
+  const count = st.action_count ? `${st.action_count} move${st.action_count === 1 ? "" : "s"}` : "";
+  const list =
+    S.historyOpen && history.length
+      ? `<div class="autoplay-history">${history.slice().reverse().map((m) => `<div class="history-item">${esc(m)}</div>`).join("")}</div>`
+      : "";
+  return `<div class="autoplay-strip ${esc(cls)}"><span class="dot"></span>${main}${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}${list}</div>`;
 }
 
 function playTopbarHtml(dash) {
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
-  const playMode = S.playMode || "ask";
+  const showModeSwitch = installedSupportsActions(dash);
+  const playMode = showModeSwitch ? S.playMode || "ask" : "ask";
   const autoplay = S.autoplay || {};
   const canAct = !!(S.state && S.state.can_act);
   const roundEval = isRoundEvalState(S.state);
   const ms = S.recommendation ? Math.round(Number(S.recommendation.inference_ms)) : null;
   const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="badge ask-ms">${ms} ms</span>` : "";
-  const modeSwitch = `<div class="mode-switch" role="group" aria-label="Play mode">
+  const modeSwitch = showModeSwitch
+    ? `<div class="mode-switch" role="group" aria-label="Play mode">
     <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Ask Barlo</button>
     <button type="button" class="${playMode === "play" ? "active" : ""}${canAct ? "" : " needs-mod"}" data-action="setPlayMode" data-mode="play" title="${canAct ? "Let Barlo execute the recommended move" : esc(actionCapabilityNotice(S.state))}">Barlo plays</button>
-  </div>`;
+  </div>`
+    : "";
 
   let primaryBtn = "";
+  let stopBtn = "";
   if (playMode === "play") {
     const stopVisible = !!(autoplay.auto || autoplay.in_flight || autoplay.busy || S.busy.play);
-    if (stopVisible) {
-      primaryBtn = `<button class="primary ask-btn stop-btn" data-action="stopAutoplay" title="Stop Barlo plays">Stop</button>`;
-    } else {
-      const label = S.busy.play ? "Playing…" : roundEval ? "Cash out" : "Play move";
-      const title = !canAct
-        ? "Reinstall companion mod 0.2.0 or newer in Setup"
-        : roundEval
-          ? "Cash out the round"
+    const title = !canAct
+      ? "Reinstall companion mod 0.2.0 or newer in Setup"
+      : roundEval
+        ? "Cash out the round"
+        : autoplay.auto
+          ? "Turn off Auto to play one move at a time"
           : "Let Barlo make this move";
-      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${title}" ${!canAct || S.busy.play ? "disabled" : ""}>${label}</button>`;
+    primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${title}" ${!canAct || S.busy.play || autoplay.auto ? "disabled" : ""}>Play next move</button>`;
+    if (stopVisible) {
+      stopBtn = `<button class="secondary stop-btn" data-action="stopAutoplay" title="Stop Barlo plays">Stop</button>`;
     }
   } else {
     const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
@@ -1222,6 +1334,14 @@ function playTopbarHtml(dash) {
   const autoTitle = playMode === "play"
     ? "Automatically play each next move when the game settles"
     : "Run inference automatically whenever the game state changes";
+  const delay = Number(autoplay.auto_delay_ms ?? 1200);
+  const delayControl = playMode === "play"
+    ? `<label class="auto-delay" title="Delay between automatic moves">
+        <span class="auto-delay-label">Delay</span>
+        <input type="range" min="0" max="5000" step="100" value="${esc(delay)}" onchange="barlo.setAutoDelay(this.value)" />
+        <span class="auto-delay-value">${(delay / 1000).toFixed(1)}s</span>
+      </label>`
+    : "";
   return `<div class="play-topbar">
     <div class="play-topbar-left">
       ${renderModelSelector(dash)}
@@ -1230,12 +1350,14 @@ function playTopbarHtml(dash) {
     </div>
     <div class="play-topbar-right">
       ${primaryBtn}
+      ${stopBtn}
       ${msBadge}
       <label class="auto-switch" title="${autoTitle}">
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span class="switch-track"><span class="switch-thumb"></span></span>
         <span class="switch-label">Auto</span>
       </label>
+      ${delayControl}
     </div>
   </div>`;
 }
@@ -1257,7 +1379,7 @@ function playView() {
       : null;
   let html = playTopbarHtml(dash);
   html += autoplayStatusHtml();
-  if (state && state.summary && !state.can_act) {
+  if (state && state.summary && !state.can_act && installedSupportsActions(dash)) {
     html += `<div class="banner warn">${esc(actionCapabilityNotice(state))}</div>`;
   }
   if (selectedCompatWarning) {
@@ -1692,21 +1814,51 @@ function setupView() {
     ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: If the mod does not load, try and set this Steam launch option:<b> <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></b></div>`  : ""}
   </div>`;
 
+  const selectedVersion =
+    S.modVersionChoice ||
+    (health && health.mod_version) ||
+    "0.2.0";
+  const installedVersion = health && health.mod_version ? health.mod_version : null;
+  const hasModFiles = !!(health && (health.mod_dir_present || health.lovely_present));
+  const installLabel = S.busy.install
+    ? "Installing…"
+    : health && health.installed
+      ? installedVersion === selectedVersion
+        ? "Reinstall mod"
+        : `Install v${selectedVersion}`
+      : hasModFiles
+        ? "Reinstall companion mod"
+        : "Install companion mod";
+  const report = S.installReport;
+  let reportText = "";
+  if (report) {
+    reportText = `Installed v${esc(report.mod_version)}.`;
+    if (report.lovely_existing_count > 0 && report.lovely_written_count === 0) {
+      reportText += " Your existing Lovely install was left untouched and stays if you uninstall Barlo.";
+    } else if (report.lovely_existing_count > 0 && report.lovely_written_count > 0) {
+      reportText += ` Reused your existing Lovely files and added the missing ones from Lovely v${esc(report.lovely_version)}.`;
+    } else if (report.lovely_reused) {
+      reportText += " Kept your existing Lovely install.";
+    } else {
+      reportText += ` Installed with Lovely v${esc(report.lovely_version)}.`;
+    }
+    if (report.warnings && report.warnings.length) {
+      reportText += "<br>" + report.warnings.map(esc).join("<br>");
+    }
+  }
   html += `<div class="card">
     <h2>Companion mod</h2>
-    <div class="row">
-      <span class="badge ${health && health.mod_dir_present ? "good" : "bad"}">Mod files ${health && health.mod_dir_present ? "present" : "missing"}</span>
-      <span class="badge ${health && health.lovely_present ? "good" : "bad"}">Lovely ${health && health.lovely_present ? "present" : "missing"}${health && health.lovely_present && health.lovely_external ? " (existing)" : ""}</span>
-      ${health && health.steamodded_present ? `<span class="badge good">Steamodded detected</span>` : ""}
-      <span class="badge ${health && health.hash_match ? "good" : "warn"}">Hash ${health && health.hash_match ? "match" : "not verified"}</span>
-      ${health && health.mod_hash ? `<span class="badge mono" title="${esc(health.mod_hash)}">${esc(health.mod_hash.slice(0, 12))}…</span>` : ""}
-    </div>
+    <label class="field-label" for="mod-version">Companion mod version</label>
+    <select id="mod-version" onchange="barlo.selectModVersion(this.value)">
+      <option value="0.2.0" ${selectedVersion === "0.2.0" ? "selected" : ""}>v0.2.0 (Barlo can interact and play the game for you)</option>
+      <option value="0.1.0" ${selectedVersion === "0.1.0" ? "selected" : ""}>v0.1.0 (read-only, Barlo can only give advice)</option>
+    </select>
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
-    ${S.installReport ? `<div class="banner info">Installed v${esc(S.installReport.mod_version)} ${S.installReport.lovely_reused ? "and kept your existing Lovely install" : `with Lovely v${esc(S.installReport.lovely_version)}`}.${S.installReport.warnings.length ? "<br>" + S.installReport.warnings.map(esc).join("<br>") : ""}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), we reuse it.</p>
+    ${report ? `<div class="banner info">${reportText}</div>` : ""}
+    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). If Lovely is already present (for example via Steamodded), we reuse it untouched.</p>
     <div class="row">
-      <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : health && health.installed ? "Reinstall mod" : "Install companion mod"}</button>
+      <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${installLabel}</button>
       ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
       ${health && (health.mod_dir_present || health.lovely_present) ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
     </div>
@@ -1731,6 +1883,15 @@ function settingsView() {
         <h2>Logs</h2>
         <button class="secondary" data-action="loadLogs" ${S.busy.logs ? "disabled" : ""}>${S.busy.logs ? "Reading…" : "Refresh logs"}</button>
         ${S.logs !== null ? `<pre class="logs">${esc(S.logs || "(empty log)")}</pre>` : ""}
+      </div>
+      <div class="card">
+        <h2>Developer trace</h2>
+        <p class="sub small" style="margin-top:0">Writes a JSONL trace of settled game states and recommendations for replay/model development (for example in barlo-internal). Off by default.</p>
+        <label class="check-row">
+          <input type="checkbox" ${S.devTrace && S.devTrace.enabled ? "checked" : ""} onchange="barlo.toggleDevTrace(this.checked)" />
+          <span>Enable developer trace</span>
+        </label>
+        ${S.devTrace && S.devTrace.path ? `<div class="mono small muted" style="margin-top:8px;word-break:break-all">${esc(S.devTrace.path)}</div>` : ""}
       </div>
       <div class="card">
         <h2>About</h2>
@@ -1771,7 +1932,9 @@ function stateRenderSig(st) {
 function updatePlayTransientUi() {
   if (S.playMode === "play") {
     const btn = document.querySelector(".play-btn");
-    if (btn) btn.disabled = !!S.busy.play;
+    if (btn) {
+      btn.disabled = !(S.state && S.state.can_act) || !!S.busy.play || !!(S.autoplay && S.autoplay.auto);
+    }
     return;
   }
   const roundEval = isRoundEvalState(S.state);
@@ -1812,6 +1975,9 @@ function renderIfChanged(force) {
     S.autoAsk,
     S.playMode,
     S.autoplay,
+    S.historyOpen,
+    S.modVersionChoice,
+    S.devTrace,
     S.showPerDeck,
     S.modelInfo,
     S.sidebarCollapsed,

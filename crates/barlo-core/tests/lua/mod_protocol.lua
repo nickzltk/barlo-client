@@ -61,13 +61,25 @@ local ack = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
 assert(ack.ok == true and ack.id == 7 and ack.settled == true, 'bad ack ' .. files['barlo_cmd_ack.json'])
 assert(files['barlo_state.json']:find('"mod_sig":"sig2"', 1, true), 'state should refresh after action')
 
+-- Sequence numbers are ignored when the mod signature still matches.
+time = time + 0.05
+sec, frac = math.modf(time)
+now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
+files['barlo_cmd.json'] = string.format('{"protocol":1,"id":9,"ts_ms":%d,"action":{"type":"play","cards":[1]},"expected":{"seq":999,"mod_sig":"sig2","phase":"selecting_hand"}}', now)
+for i=1,12 do M.update(0.016); time = time + 0.016 end
+assert(play_calls == 2, 'matching mod_sig should tolerate seq bump, got ' .. tostring(play_calls))
+assert(files['barlo_cmd.json'] == nil)
+local ack9 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
+assert(ack9.ok == true and ack9.id == 9, 'bad ack for seq-tolerant command')
+
 -- Disabled actions: a fresh command must not execute.
 files['barlo_config.json'] = '{"enabled":true,"allow_actions":false,"poll_ms":200}'
 time = time + 2.0
 for i=1,2 do M.update(0.016); time = time + 0.016 end
+sec, frac = math.modf(time)
 now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
 files['barlo_cmd.json'] = string.format('{"protocol":1,"id":8,"ts_ms":%d,"action":{"type":"play","cards":[1]}}', now)
 for i=1,5 do M.update(0.016); time = time + 0.016 end
-assert(play_calls == 1, 'disabled mod must not execute actions')
+assert(play_calls == 2, 'disabled mod must not execute actions')
 assert(files['barlo_cmd.json'] ~= nil, 'disabled mod leaves command untouched')
 print('main protocol ok')

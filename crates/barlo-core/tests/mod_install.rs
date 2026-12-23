@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use barlo_core::game::install::{
     LovelyFileSource, detect_lovely, extract_lovely_archive, install_mod, install_mod_with_lovely,
-    load_manifest, mod_health, uninstall_mod, write_mod_config,
+    install_mod_with_lovely_version, load_manifest, mod_health, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::{
     ArchiveKind, GamePaths, Platform, macos_lovely_script, mods_dir_for, mods_dir_for_game,
@@ -578,4 +578,53 @@ fn extracts_lovely_windows_zip() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].0, "winmm.dll");
     assert_eq!(out[0].1, b"lovely dll");
+}
+#[test]
+fn installs_readonly_version_and_switches_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+
+    let report =
+        install_mod_with_lovely_version(&paths, &app_data, "0.1.0", &lovely_payload()).unwrap();
+    assert_eq!(report.mod_version, "0.1.0");
+    let mod_dir = paths.mods_dir.join("barlo-client");
+    assert!(mod_dir.join("main.lua").is_file());
+    assert!(!mod_dir.join("src/act.lua").exists());
+    let health = mod_health(&paths, &app_data);
+    assert!(health.installed, "health: {health:?}");
+    assert_eq!(health.mod_version.as_deref(), Some("0.1.0"));
+
+    let report =
+        install_mod_with_lovely_version(&paths, &app_data, "0.2.0", &lovely_payload()).unwrap();
+    assert_eq!(report.mod_version, "0.2.0");
+    assert!(mod_dir.join("src/act.lua").is_file());
+    assert_eq!(
+        mod_health(&paths, &app_data).mod_version.as_deref(),
+        Some("0.2.0")
+    );
+
+    let report =
+        install_mod_with_lovely_version(&paths, &app_data, "0.1.0", &lovely_payload()).unwrap();
+    assert_eq!(report.mod_version, "0.1.0");
+    assert!(!mod_dir.join("src/act.lua").exists());
+    let health = mod_health(&paths, &app_data);
+    assert!(health.installed, "health: {health:?}");
+    assert_eq!(health.mod_version.as_deref(), Some("0.1.0"));
+    assert!(
+        !load_manifest(&app_data)
+            .unwrap()
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.path == "src/act.lua")
+    );
+
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert!(!mod_dir.exists());
+    assert!(!app_data.join("barlo_mod_manifest.json").exists());
 }

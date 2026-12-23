@@ -19,10 +19,12 @@ use crate::{Error, Result};
 
 pub const MOD_ID: &str = "barlo-client";
 pub const MOD_VERSION: &str = "0.2.0";
+pub const MOD_VERSION_READONLY: &str = "0.1.0";
+pub const MOD_VERSION_CHOICES: [&str; 2] = [MOD_VERSION, MOD_VERSION_READONLY];
 pub const LOVELY_VERSION: &str = "0.10.0";
 const MANIFEST_FILE: &str = "barlo_mod_manifest.json";
 
-const MOD_FILES: [(&str, &str); 7] = [
+const MOD_FILES_V020: [(&str, &str); 7] = [
     (
         "lovely.toml",
         include_str!("../../../../mod/barlo-client/lovely.toml"),
@@ -52,6 +54,50 @@ const MOD_FILES: [(&str, &str); 7] = [
         include_str!("../../../../mod/barlo-client/src/act.lua"),
     ),
 ];
+
+const MOD_FILES_V010: [(&str, &str); 6] = [
+    (
+        "lovely.toml",
+        include_str!("../../../../mod/barlo-client-v0.1.0/lovely.toml"),
+    ),
+    (
+        "mod.json",
+        include_str!("../../../../mod/barlo-client-v0.1.0/mod.json"),
+    ),
+    (
+        "main.lua",
+        include_str!("../../../../mod/barlo-client-v0.1.0/main.lua"),
+    ),
+    (
+        "src/json.lua",
+        include_str!("../../../../mod/barlo-client-v0.1.0/src/json.lua"),
+    ),
+    (
+        "src/config.lua",
+        include_str!("../../../../mod/barlo-client-v0.1.0/src/config.lua"),
+    ),
+    (
+        "src/state.lua",
+        include_str!("../../../../mod/barlo-client-v0.1.0/src/state.lua"),
+    ),
+];
+
+pub fn mod_files_for(version: &str) -> Result<&'static [(&'static str, &'static str)]> {
+    match version {
+        MOD_VERSION => Ok(&MOD_FILES_V020),
+        MOD_VERSION_READONLY => Ok(&MOD_FILES_V010),
+        other => Err(Error::ModInstall(format!(
+            "unsupported companion mod version {other:?}"
+        ))),
+    }
+}
+
+pub fn mod_version_supports_actions(version: &str) -> bool {
+    crate::autoplay::mod_supports_actions(
+        Some(version),
+        Some(crate::autoplay::ACTION_PROTOCOL_VERSION),
+    )
+}
 
 const DEFAULT_CONFIG: &str =
     "{\n  \"enabled\": true,\n  \"allow_actions\": false,\n  \"poll_ms\": 200\n}\n";
@@ -134,6 +180,8 @@ pub struct InstallReport {
     pub mod_version: String,
     pub lovely_version: String,
     pub lovely_reused: bool,
+    pub lovely_existing_count: usize,
+    pub lovely_written_count: usize,
     pub lovely_files: Vec<PathBuf>,
     pub backups: Vec<PathBuf>,
     pub warnings: Vec<String>,
@@ -142,6 +190,7 @@ pub struct InstallReport {
 #[derive(Clone, Debug, Serialize)]
 pub struct ModHealth {
     pub installed: bool,
+    pub mod_version: Option<String>,
     pub mod_dir_present: bool,
     pub lovely_present: bool,
     pub lovely_external: bool,
@@ -337,10 +386,21 @@ pub fn fetch_lovely_archive(platform: Platform, app_data_dir: &Path) -> Result<V
     Ok(std::fs::read(&dest)?)
 }
 
+/// Full one-click install of the default (v0.2.0 interactive) companion mod.
+pub fn install_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<InstallReport> {
+    install_mod_version(paths, app_data_dir, MOD_VERSION)
+}
+
 /// Full one-click install: reuses a valid existing Lovely install, otherwise
 /// downloads the pinned release and fills any missing platform files, then
-/// writes the companion mod. `paths.via_proton` adds a launch-option warning.
-pub fn install_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<InstallReport> {
+/// writes the selected companion mod version. `paths.via_proton` adds a
+/// launch-option warning.
+pub fn install_mod_version(
+    paths: &GamePaths,
+    app_data_dir: &Path,
+    version: &str,
+) -> Result<InstallReport> {
+    let mod_files = mod_files_for(version)?;
     let mut existing = detect_lovely(paths);
     check_lovely_conflicts(&existing)?;
     let pinned = if existing.complete() {
@@ -353,24 +413,51 @@ pub fn install_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<InstallRepo
         existing.matches_pinned = matches_pinned_files(&existing, &files);
         Some(files)
     };
-    install_mod_inner(paths, app_data_dir, existing, pinned.as_deref())
+    install_mod_inner(
+        paths,
+        app_data_dir,
+        version,
+        mod_files,
+        existing,
+        pinned.as_deref(),
+    )
 }
 
-/// Install with already-extracted Lovely files (also used by offline tests).
+/// Install the default mod with already-extracted Lovely files (tests/offline).
 pub fn install_mod_with_lovely(
     paths: &GamePaths,
     app_data_dir: &Path,
     lovely_files: &[(String, Vec<u8>)],
 ) -> Result<InstallReport> {
+    install_mod_with_lovely_version(paths, app_data_dir, MOD_VERSION, lovely_files)
+}
+
+/// Install a selected mod version with already-extracted Lovely files.
+pub fn install_mod_with_lovely_version(
+    paths: &GamePaths,
+    app_data_dir: &Path,
+    version: &str,
+    lovely_files: &[(String, Vec<u8>)],
+) -> Result<InstallReport> {
+    let mod_files = mod_files_for(version)?;
     let mut existing = detect_lovely(paths);
     check_lovely_conflicts(&existing)?;
     existing.matches_pinned = matches_pinned_files(&existing, lovely_files);
-    install_mod_inner(paths, app_data_dir, existing, Some(lovely_files))
+    install_mod_inner(
+        paths,
+        app_data_dir,
+        version,
+        mod_files,
+        existing,
+        Some(lovely_files),
+    )
 }
 
 fn install_mod_inner(
     paths: &GamePaths,
     app_data_dir: &Path,
+    version: &str,
+    mod_files: &[(&str, &str)],
     existing: ExistingLovely,
     pinned_lovely: Option<&[(String, Vec<u8>)]>,
 ) -> Result<InstallReport> {
@@ -406,7 +493,7 @@ fn install_mod_inner(
     std::fs::create_dir_all(app_data_dir)?;
 
     let mut manifest = ModManifest {
-        mod_version: MOD_VERSION.to_string(),
+        mod_version: version.to_string(),
         mod_dir: Some(mod_dir.clone()),
         mod_hash: String::new(),
         files: Vec::new(),
@@ -417,9 +504,32 @@ fn install_mod_inner(
     };
     let mut backups = Vec::new();
 
+    // Switching versions (0.2.0 <-> 0.1.0) removes files that belonged to the
+    // previously installed version and are not part of the selected one.
+    if let Some(prev) = previous.as_ref() {
+        for prior in &prev.files {
+            if prior.path == "barlo_config.json" {
+                continue;
+            }
+            let keep = mod_files
+                .iter()
+                .any(|(rel, _)| rel.replace('\\', "/") == prior.path);
+            if keep {
+                continue;
+            }
+            let dest = mod_dir.join(&prior.path);
+            if dest.is_file() && sha256_file(&dest).is_ok_and(|digest| digest == prior.sha256) {
+                let _ = std::fs::remove_file(&dest);
+                if prior.had_backup && restore_backup(&dest)? {
+                    backups.push(backup_path(&dest));
+                }
+            }
+        }
+    }
+
     // Write mod files, backing up any pre-existing files that Barlo did not
     // install itself (reinstalling our own unchanged files creates no backup).
-    for (rel, content) in MOD_FILES {
+    for &(rel, content) in mod_files {
         let dest = mod_dir.join(rel);
         let rel_posix = rel.replace('\\', "/");
         if let Some(parent) = dest.parent() {
@@ -473,10 +583,13 @@ fn install_mod_inner(
     // Keep valid existing Lovely files untouched; fill only missing ones from
     // the pinned release.
     let mut lovely_reused = false;
+    let mut lovely_existing_count = 0usize;
+    let mut lovely_written_count = 0usize;
     for name in wanted {
         let dest = paths.game_dir.join(name);
         if let Some(bytes) = existing.file_bytes(name) {
             lovely_reused = true;
+            lovely_existing_count += 1;
             let digest = sha256_bytes(bytes);
             let prior = previous
                 .as_ref()
@@ -502,6 +615,7 @@ fn install_mod_inner(
             .and_then(|files| files.iter().find(|(n, _)| n == name))
             .expect("validated above");
         write_atomic(&dest, bytes)?;
+        lovely_written_count += 1;
         #[cfg(unix)]
         if name.ends_with(".sh") {
             use std::os::unix::fs::PermissionsExt;
@@ -580,9 +694,11 @@ fn install_mod_inner(
         mod_dir,
         game_dir: paths.game_dir.clone(),
         mod_hash: hash,
-        mod_version: MOD_VERSION.to_string(),
+        mod_version: version.to_string(),
         lovely_version: manifest.lovely_version.clone(),
         lovely_reused,
+        lovely_existing_count,
+        lovely_written_count,
         lovely_files: manifest
             .lovely_files
             .iter()
@@ -750,6 +866,7 @@ pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
     let installed = manifest.is_some() && mod_dir_present && lovely_present && hash_match;
     ModHealth {
         installed,
+        mod_version: manifest.as_ref().map(|m| m.mod_version.clone()),
         mod_dir_present,
         lovely_present,
         lovely_external,
@@ -839,7 +956,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn managed_files(paths: &GamePaths, app_data_dir: &Path) -> Vec<(PathBuf, bool)> {
     let manifest = load_manifest(app_data_dir).ok().flatten();
     let mut out = Vec::new();
-    for (rel, _) in MOD_FILES {
+    let version = manifest
+        .as_ref()
+        .map(|m| m.mod_version.as_str())
+        .unwrap_or(MOD_VERSION);
+    let files = mod_files_for(version).unwrap_or(&MOD_FILES_V020);
+    for (rel, _) in files {
         out.push((paths.mods_dir.join(MOD_ID).join(rel), true));
     }
     for name in paths.lovely_platform().lovely_files() {
@@ -870,7 +992,7 @@ pub fn managed_files(paths: &GamePaths, app_data_dir: &Path) -> Vec<(PathBuf, bo
 }
 
 pub fn mod_file_sha(rel: &str) -> Result<String> {
-    let (_, content) = MOD_FILES
+    let (_, content) = MOD_FILES_V020
         .iter()
         .find(|(r, _)| *r == rel)
         .ok_or_else(|| Error::ModInstall(format!("unknown mod file {rel}")))?;
@@ -881,7 +1003,7 @@ pub fn mod_file_sha(rel: &str) -> Result<String> {
 pub fn bundled_mod_hash() -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    let mut files: Vec<(&str, &str)> = MOD_FILES.to_vec();
+    let mut files: Vec<(&str, &str)> = MOD_FILES_V020.to_vec();
     files.sort_by_key(|(r, _)| *r);
     for (rel, content) in files {
         hasher.update(rel.as_bytes());

@@ -534,7 +534,68 @@ pub fn decode_state(input: &PolicyInput) -> StateSummary {
 fn card_label_at(list: &[Card], i: usize) -> String {
     list.get(i)
         .map(|c| c.label.clone())
-        .unwrap_or_else(|| format!("#{i}"))
+        .unwrap_or_else(|| "unknown card".to_string())
+}
+
+const PLANET_CENTERS: &[&str] = &[
+    "c_mercury",
+    "c_venus",
+    "c_earth",
+    "c_mars",
+    "c_jupiter",
+    "c_saturn",
+    "c_uranus",
+    "c_neptune",
+    "c_pluto",
+    "c_planet_x",
+    "c_ceres",
+    "c_eris",
+];
+
+const SPECTRAL_CENTERS: &[&str] = &[
+    "c_familiar",
+    "c_grim",
+    "c_incantation",
+    "c_talisman",
+    "c_aura",
+    "c_wraith",
+    "c_sigil",
+    "c_ouija",
+    "c_ectoplasm",
+    "c_immolate",
+    "c_ankh",
+    "c_deja_vu",
+    "c_trance",
+    "c_medium",
+    "c_cryptid",
+    "c_soul",
+    "c_black_hole",
+];
+
+fn card_category(card: &Card) -> &'static str {
+    if card.kind == "playing" {
+        return "playing card";
+    }
+    let center = card.center.as_str();
+    if center.starts_with("j_") {
+        "joker"
+    } else if center.starts_with("v_") {
+        "voucher"
+    } else if center.starts_with("p_") {
+        "booster"
+    } else if PLANET_CENTERS.contains(&center) {
+        "planet"
+    } else if SPECTRAL_CENTERS.contains(&center) {
+        "spectral"
+    } else if center.starts_with("c_") {
+        "tarot"
+    } else {
+        "card"
+    }
+}
+
+fn card_category_at(list: &[Card], i: usize) -> &'static str {
+    list.get(i).map(card_category).unwrap_or("card")
 }
 
 fn title_words(s: &str) -> String {
@@ -598,7 +659,7 @@ fn reorder_joker_labels(picks: &[i32], jokers: &[Card]) -> (Vec<String>, Vec<Ord
         if i < n && !seen[i] {
             seen[i] = true;
             order.push(i);
-            picked.push(format!("#{} {}", i + 1, jokers[i].label));
+            picked.push(jokers[i].label.clone());
         }
     }
     for (i, used) in seen.iter().enumerate() {
@@ -745,55 +806,65 @@ pub fn decode_action(
             card_label_at(&state.jokers, trailing_index(&action_name))
         )
     } else if action_name.starts_with("SELL_CONS_") {
+        let i = trailing_index(&action_name);
         format!(
-            "Sell consumable: {}",
-            card_label_at(&state.consumables, trailing_index(&action_name))
+            "Sell {}: {}",
+            card_category_at(&state.consumables, i),
+            card_label_at(&state.consumables, i)
         )
     } else if action_name.starts_with("USE_CONS_") {
         let cons_idx = trailing_index(&action_name);
         let name = card_label_at(&state.consumables, cons_idx);
+        let category = card_category_at(&state.consumables, cons_idx);
         let is_death = state
             .consumables
             .get(cons_idx)
             .is_some_and(|c| c.center == "c_death");
-        let death_picks: Vec<(usize, String)> = picks
+        let death_picks: Vec<String> = picks
             .iter()
             .filter(|&&i| i >= 0)
-            .filter_map(|&i| {
-                state
-                    .hand
-                    .get(i as usize)
-                    .map(|c| (i as usize + 1, c.label.clone()))
-            })
+            .filter_map(|&i| state.hand.get(i as usize).map(|c| c.label.clone()))
             .collect();
         if is_death && death_picks.len() >= 2 {
             format!(
-                "Use Death: copy #{} {} → #{} {}",
-                death_picks[0].0, death_picks[0].1, death_picks[1].0, death_picks[1].1
+                "Use {category}: Death on {} → {}",
+                death_picks[0], death_picks[1]
             )
         } else if picked.is_empty() {
-            format!("Use {name}")
+            format!("Use {category}: {name}")
         } else {
-            format!("Use {name} on {card_list}")
+            format!("Use {category}: {name} on {card_list}")
         }
     } else if action_name.starts_with("BUY_USE_") {
-        let name = card_label_at(&state.shop, trailing_index(&action_name));
         let i = trailing_index(&action_name);
+        let name = card_label_at(&state.shop, i);
+        let category = card_category_at(&state.shop, i);
         if picked.is_empty() {
-            format!("Buy & use {name}")
+            format!("Buy & use {category}: {name}")
         } else {
-            format!("Buy & use #{} {name} on {card_list}", i + 1)
+            format!("Buy & use {category}: {name} on {card_list}")
         }
     } else if action_name.starts_with("BUY_") {
         let i = trailing_index(&action_name);
-        format!("Buy #{}: {}", i + 1, card_label_at(&state.shop, i))
+        format!(
+            "Buy {}: {}",
+            card_category_at(&state.shop, i),
+            card_label_at(&state.shop, i)
+        )
     } else if action_name.starts_with("PICK_") {
         let i = trailing_index(&action_name);
-        let name = card_label_at(&state.pack, i);
-        format!("Pick {name}")
+        format!(
+            "Pick {}: {}",
+            card_category_at(&state.pack, i),
+            card_label_at(&state.pack, i)
+        )
     } else if action_name.starts_with("OPEN_") {
         let i = trailing_index(&action_name);
-        format!("Open {}", card_label_at(&state.boosters, i))
+        format!(
+            "Open {}: {}",
+            card_category_at(&state.boosters, i),
+            card_label_at(&state.boosters, i)
+        )
     } else if action_name.starts_with("REDEEM_") {
         let i = trailing_index(&action_name);
         format!("Redeem voucher: {}", card_label_at(&state.vouchers, i))

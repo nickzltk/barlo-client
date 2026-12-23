@@ -168,10 +168,14 @@ local function validate_command(cmd)
   if type(cmd.action) ~= "table" then return false, "command action must be a table" end
   local exp = cmd.expected
   if type(exp) == "table" then
-    if exp.mod_sig ~= nil and exp.mod_sig ~= json.null and exp.mod_sig ~= B.state_signature() then
-      return false, "game state changed since the recommendation"
-    end
-    if type(exp.seq) == "number" and exp.seq ~= state.seq then
+    local has_sig = exp.mod_sig ~= nil and exp.mod_sig ~= json.null
+    if has_sig then
+      if exp.mod_sig ~= B.state_signature() then
+        return false, "game state changed since the recommendation"
+      end
+    elseif type(exp.seq) == "number" and exp.seq ~= state.seq then
+      -- Sequence numbers are only a fallback for commands without a state
+      -- signature. Heartbeats can bump seq for an identical state.
       return false, "state sequence changed since the recommendation"
     end
     if type(exp.phase) == "string" and #exp.phase > 0 and exp.phase ~= A.phase_name() then
@@ -234,6 +238,7 @@ local function step_action(t)
         state.act = nil
         return
       end
+      write_ack(act.cmd, true, nil, false)
       act.phase = "post_settle"
       act.frames = 0
     end
@@ -244,6 +249,7 @@ local function step_action(t)
       state.act = nil
       return
     end
+    write_ack(act.cmd, true, nil, false)
     act.phase = "post_settle"
     act.frames = 0
   elseif act.phase == "post_settle" then
@@ -253,6 +259,10 @@ local function step_action(t)
       if not wok then
         write_ack(act.cmd, false, "action ran but state write failed: " .. tostring(werr), true)
       else
+        -- The forced state write above is the settled snapshot; do not let
+        -- the next update immediately increment the sequence again.
+        state.settled_written = true
+        state.last_write = t
         write_ack(act.cmd, true, nil, true)
       end
       state.act = nil
