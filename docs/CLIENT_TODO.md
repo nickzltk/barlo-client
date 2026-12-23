@@ -110,7 +110,7 @@ Work top to bottom; finish and test each task before starting the next.
 - [x] **7. Shop spacing**
   - Increase spacing between shop entries so highlighted cards do not crowd
     or block neighbours.
-- [ ] **8. Highlight/overflow containment**
+- [x] **8. Highlight/overflow containment**
   - Add enough room around rows/panels so highlighted cards, prices,
     consumables and pack selections do not collide with headings or panel
     borders.

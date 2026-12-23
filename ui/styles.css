@@ -482,3 +482,9 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 
 /* --- Item 7: roomier shop entries --- */
 .shop-shelf .cards, .shop-voucher .cards, .shop-packs .cards { gap: 18px 22px; }
+
+/* --- Item 8: keep highlighted cards and labels inside their own space --- */
+.table-row-title { margin-bottom: 0; }
+.table-row .cards { padding: 12px 8px 10px; }
+.shop-shelf, .shop-voucher, .shop-packs { overflow: visible; }
+.entity-card.selected { transform: translateY(-6px) scale(1.06); }
