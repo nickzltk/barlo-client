@@ -1440,7 +1440,7 @@ function playTopbarHtml(dash) {
       </label>`
     : "";
   const delay = Number(autoplay.auto_delay_ms ?? 1200);
-  const delayControl = playMode === "play"
+  const delayControl = playMode === "play" && autoOn
     ? `<label class="auto-delay" title="Delay between automatic moves">
         <span class="auto-delay-label">Delay</span>
         <input type="range" min="0" max="5000" step="100" value="${esc(delay)}" oninput="barlo.previewAutoDelay(this.value)" onchange="barlo.setAutoDelay(this.value)" />
