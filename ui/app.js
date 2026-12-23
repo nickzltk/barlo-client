@@ -1235,12 +1235,9 @@ function recBoxHtml(rec, dash) {
     const running = !!(S.autoplay && S.autoplay.auto_running);
     const msg = isRoundEvalState(S.state)
       ? S.playMode === "play"
-        ? autoOn
-          ? running
-            ? "Round complete — cashing out…"
-            : "Round complete — press Start auto-play to cash out."
-          : "Round complete — press Play next move to cash out."
-        : "Round complete — press Cash Out in Balatro to continue."
+        ? autoOn && running
+            ? "Round complete - crashing out…"
+            : "Round complete."
       : S.playMode === "play"
         ? S.busy.ask
           ? "Thinking…"
@@ -1947,8 +1944,8 @@ function setupView() {
     }
   }
   html += `<div class="card">
-    <h2>Companion mod</h2>
-    <label class="field-label" for="mod-version">Companion mod version</label>
+    <h2>Lovely</h2>
+    <label class="field-label" for="mod-version">Version</label>
     <select id="mod-version" onchange="barlo.selectModVersion(this.value)">
       <option value="0.2.0" ${selectedVersion === "0.2.0" ? "selected" : ""}>v0.2.0 (Barlo can interact and play the game for you)</option>
       <option value="0.1.0" ${selectedVersion === "0.1.0" ? "selected" : ""}>v0.1.0 (read-only, Barlo can only give advice)</option>
@@ -1956,7 +1953,7 @@ function setupView() {
     ${health && health.issues && health.issues.length ? `<div class="banner warn" style="margin-top:10px">${health.issues.map(esc).join("<br>")}</div>` : ""}
     ${S.installError ? `<div class="banner bad">${esc(S.installError)}</div>` : ""}
     ${report ? `<div class="banner info">${reportText}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). Barlo uses one pinned version (v0.10.0); only the companion mod version is selectable above. If a Lovely install from another mod manager is already present (for example via Steamodded), it is reused untouched; Lovely files installed by Barlo are updated by Barlo.</p>
+    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader). If a Lovely install from another mod manager is already present (for example via Steamodded), it is reused.</p>
     <div class="row">
       <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${installLabel}</button>
       ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
@@ -1980,13 +1977,13 @@ function settingsView() {
     </div>
     <div>
       <div class="card">
-        <h2>Logs</h2>
+        <h2>Logs and dev trace</h2>
         <button class="secondary" data-action="loadLogs" ${S.busy.logs ? "disabled" : ""}>${S.busy.logs ? "Reading…" : "Refresh logs"}</button>
         ${S.logs !== null ? `<pre class="logs">${esc(S.logs || "(empty log)")}</pre>` : ""}
       </div>
       <div class="card">
-        <h2>Developer trace</h2>
-        <p class="sub small" style="margin-top:0">Writes a JSONL trace of settled game states and recommendations for replay/model development (for example in barlo-internal). Off by default.</p>
+        <h2>Game trace logging</h2>
+        <p class="sub small" style="margin-top:0">Writes a JSONL trace of settled game states and recommendations for replay/model development.</p>
         <label class="check-row">
           <input type="checkbox" ${S.devTrace && S.devTrace.enabled ? "checked" : ""} onchange="barlo.toggleDevTrace(this.checked)" />
           <span>Enable developer trace</span>
