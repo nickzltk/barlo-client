@@ -121,7 +121,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Never show a horizontal scrollbar in a recommendation.
   - If both recommendations cannot fit their full order row side by side after
     becoming wider, stack them vertically and allow the wider single-line box.
-- [ ] **11. Confidence gradient direction**
+- [x] **11. Confidence gradient direction**
   - Confidence gradient runs yellow on the left to green on the right.
 - [ ] **12. Confidence bar position**
   - Confidence bar is always pinned to the bottom of each recommendation card,
