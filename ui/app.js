@@ -911,7 +911,6 @@ function recBoxHtml(rec, dash) {
 }
 
 function playFooterHtml(summary) {
-  const cleared = summary.blind_chips > 0 ? Math.min(100, Math.round((summary.chips / summary.blind_chips) * 100)) : 0;
   return `<div class="play-footer">
     <div class="footer-chip"><span class="k">Money</span><span class="v">$${esc(summary.dollars)}</span></div>
     <div class="footer-chip"><span class="k">Hands left</span><span class="v">${esc(summary.hands_left)}</span></div>
@@ -920,7 +919,6 @@ function playFooterHtml(summary) {
     <div class="footer-chip"><span class="k">Blind</span><span class="v">${esc(summary.blind || "—")}</span></div>
     <div class="footer-chip"><span class="k">Stake</span><span class="v">${esc(summary.stake_name || summary.stake)}</span></div>
     <div class="footer-chip"><span class="k">Deck</span><span class="v">${esc(String(summary.deck_key || "").replace("b_", "").replaceAll("_", " "))}</span></div>
-    <div class="footer-meter" title="Blind score progress"><div style="width:${cleared}%"></div></div>
   </div>`;
 }
 

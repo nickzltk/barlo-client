@@ -92,7 +92,7 @@ Work top to bottom; finish and test each task before starting the next.
     area vertically. Give both areas a minimum width that fits empty text.
 - [x] **3. Shop prices**
   - Move prices out of the name's way so they never overlap card names.
-- [ ] **4. Footer meter + confidence colors**
+- [x] **4. Footer meter + confidence colors**
   - Remove the big blind-progress bar at the bottom of the play area.
   - Give recommendation confidence bars the old yellow→green gradient,
     independent of the blue/red recommendation outline.
