@@ -519,3 +519,8 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .jokers-row .entity-title, .consumables-row .entity-title { font-size: 12px; line-height: 1.15; }
 .jokers-row .entity-detail, .consumables-row .entity-detail,
 .jokers-row .entity-card .sub-tag, .consumables-row .entity-card .sub-tag { font-size: 9px; line-height: 1.2; }
+
+/* Final readability tuning for top row compact cards and order tiles */
+.jokers-row .entity-title, .consumables-row .entity-title { padding: 0 2px; }
+.order-slot { min-height: 38px; padding: 7px 12px; }
+.order-slot .slot-label { font-size: 15px; }
