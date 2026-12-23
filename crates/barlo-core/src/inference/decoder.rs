@@ -780,7 +780,7 @@ pub fn decode_action(
         let name = card_label_at(&state.shop, trailing_index(&action_name));
         let i = trailing_index(&action_name);
         if picked.is_empty() {
-            format!("Buy & use #{i} {name}")
+            format!("Buy & use {name}")
         } else {
             format!("Buy & use #{} {name} on {card_list}", i + 1)
         }
