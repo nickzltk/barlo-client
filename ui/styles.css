@@ -497,3 +497,7 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .order-row { overflow: visible; padding-bottom: 0; }
 .rec-cards { align-items: stretch; }
 .rec-card, .recommendation-box:not(.has-alt) .rec-card { flex: 0 1 auto; width: auto; min-width: 300px; max-width: 100%; }
+
+/* --- Item 12: pin confidence to the bottom of each recommendation card --- */
+.rec-card { display: flex; flex-direction: column; }
+.rec-confidence { margin-top: auto; padding-top: 8px; }

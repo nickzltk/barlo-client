@@ -123,7 +123,7 @@ Work top to bottom; finish and test each task before starting the next.
     becoming wider, stack them vertically and allow the wider single-line box.
 - [x] **11. Confidence gradient direction**
   - Confidence gradient runs yellow on the left to green on the right.
-- [ ] **12. Confidence bar position**
+- [x] **12. Confidence bar position**
   - Confidence bar is always pinned to the bottom of each recommendation card,
     not moving with content height.
 - [ ] **13. Dynamic top row for jokers/consumables**
