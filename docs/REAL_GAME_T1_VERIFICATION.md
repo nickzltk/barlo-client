@@ -76,11 +76,15 @@ new model.
   reorders replaced by the best non-reorder action, 207 meaningful reorders
   kept with a non-reorder `alternate_action` (including all 10 pack reorders);
   non-reorder recommendations unchanged (0); errors 0.
-- Play tab + advisor UI (2026-12-22): model dropdown top-left, Ask Barlo +
-  auto-advise switch top-right, table-style board with jokers at top and hand
-  at bottom, ordered/enlarged pick highlights, shop shelves, compact footer
-  (no planet/hand stats), and a minimizable sidebar that keeps the logo.
-  Reorder recommendations show the best non-reorder alternative alongside.
+- Play tab + advisor UI (2026-12-22, refined 2026-12-23): model dropdown
+  top-left, Ask Barlo + Auto switch and ms badge top-right, table-style board
+  with jokers/consumables at top and hand at bottom, in-place hand pick halos,
+  organized shop layout, compact footer (no planet/hand stats), minimizable
+  sidebar keeping the logo. Floating recommendation cards ("Top engine move" /
+  "Second engine move") use blue outlines (dark blue for a dual-move reorder,
+  red for discard), plain confidence + bar, single-line order rows, and
+  refresh icons only after hand/joker order-only changes. Booster/pack labels
+  and hand play/discard labels are shortened.
 
 ### Offline replay result (client, 2026-12-22)
 

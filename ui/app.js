@@ -16,7 +16,8 @@ const S = {
   state: null,
   recommendation: null,
   recKey: null,
-  recRawKey: null,
+  recHandKey: null,
+  recJokerKey: null,
   recFlash: false,
   askError: null,
   modelMenuOpen: false,
@@ -108,13 +109,36 @@ function decisionKey(st) {
       ])
     );
     hand.sort();
+    const jokers = (summary.jokers || []).map((c) =>
+      JSON.stringify([
+        c.kind, c.center, c.label, c.face_down ? 1 : 0, c.debuff ? 1 : 0,
+        c.edition, c.seal, c.enhancement, c.detail || "",
+      ])
+    );
+    jokers.sort();
     summary.hand = hand;
+    summary.jokers = jokers;
     summary.forced = [];
     delete summary.highlighted;
     return JSON.stringify(summary);
   } catch (_) {
     return stateKey(st);
   }
+}
+
+function cardOrderKey(c) {
+  if (!c) return "";
+  return [c.kind, c.center, c.label, c.face_down ? 1 : 0, c.debuff ? 1 : 0, c.edition || "", c.seal || "", c.enhancement || "", c.detail || ""].join("|");
+}
+
+function handOrderKey(st) {
+  const s = st && st.summary;
+  return s ? (s.hand || []).map(cardOrderKey).join(">") : "";
+}
+
+function jokerOrderKey(st) {
+  const s = st && st.summary;
+  return s ? (s.jokers || []).map(cardOrderKey).join(">") : "";
 }
 
 function fmtTime(ts) {
@@ -194,7 +218,8 @@ async function loadState() {
     if (newDecision !== prevDecision) {
       S.recommendation = null;
       S.recKey = null;
-      S.recRawKey = null;
+      S.recHandKey = null;
+      S.recJokerKey = null;
       S.recFlash = false;
       S.askError = null;
       S.lastAutoKey = null;
@@ -428,7 +453,8 @@ const actions = {
   async ask() {
     if (S.busy.ask) return;
     const askedDecision = decisionKey(S.state);
-    const askedRaw = stateKey(S.state);
+    const askedHand = handOrderKey(S.state);
+    const askedJoker = jokerOrderKey(S.state);
     S.busy.ask = true;
     S.askError = null;
     if (!S.deferRenderForAsk) renderIfChanged();
@@ -439,17 +465,20 @@ const actions = {
         // and retry for the new state if auto-advise is on.
         S.recommendation = null;
         S.recKey = null;
-        S.recRawKey = null;
+        S.recHandKey = null;
+        S.recJokerKey = null;
         if (S.autoAsk) S.autoAskRetry = true;
       } else if (res.ok && res.recommendation) {
         S.recommendation = res.recommendation;
         S.recKey = askedDecision;
-        S.recRawKey = askedRaw;
+        S.recHandKey = askedHand;
+        S.recJokerKey = askedJoker;
         S.recFlash = true;
       } else {
         S.recommendation = null;
         S.recKey = null;
-        S.recRawKey = null;
+        S.recHandKey = null;
+        S.recJokerKey = null;
         S.askError = { kind: res.error_kind || "error", message: res.error || "Something went wrong." };
       }
     } catch (e) {
@@ -594,9 +623,7 @@ function playingCardHtml(card, index, opts) {
   const tags = cardSubTags(card);
   const sub = tags.length ? `<span class="sub-tag">${esc(tags[0])}</span>` : "";
   const label = card.kind === "hidden" ? "?" : card.label || card.center || "?";
-  const badge = opts.orderPos ? `<span class="order-badge">${esc(opts.orderPos)}</span>` : "";
-  const from = opts.from && opts.from !== index + 1 ? ` · hand #${opts.from}` : "";
-  return `<div class="${classes.join(" ")}" title="${esc(card.center)}${tags.length ? " · " + esc(tags.join(", ")) : ""}${from}">${badge}${esc(label)}${sub}</div>`;
+  return `<div class="${classes.join(" ")}" title="${esc(card.center)}${tags.length ? " · " + esc(tags.join(", ")) : ""}">${esc(label)}${sub}</div>`;
 }
 
 function entityCardHtml(card, index, opts) {
@@ -639,16 +666,14 @@ function actionHighlightIndices(action) {
 function actionOrderHtml(action) {
   if (!action || !action.order || !action.order.length) return "";
   const isJokers = action.action === "REORDER_JOKERS";
-  if (!isJokers && action.order.length < 2) return "";
-  const title = isJokers ? "Target joker order (slot 1 = leftmost)" : "Card order";
   const slots = action.order
     .map((slot, i) => {
       const moved = slot.from !== i + 1;
-      const from = isJokers && moved ? `<span class="slot-from">from #${esc(slot.from)}</span>` : !isJokers ? `<span class="slot-from">hand #${esc(slot.from)}</span>` : "";
-      return `<div class="order-slot ${moved ? "moved" : ""}"><span class="slot-num">${i + 1}</span><span class="slot-label">${esc(slot.label)}</span>${from}</div>`;
+      const num = isJokers ? `<span class="slot-num">${i + 1}</span>` : "";
+      return `<span class="order-slot ${moved ? "moved" : ""}">${num}<span class="slot-label">${esc(slot.label)}</span></span>`;
     })
     .join("");
-  return `<div class="order-title">${esc(title)}</div><div class="order-row">${slots}</div>`;
+  return `<div class="order-row">${slots}</div>`;
 }
 
 function actionTargetIndex(action, prefixes) {
@@ -673,13 +698,28 @@ function selectedEntityIndex(action, group) {
   return -1;
 }
 
+function actionToneForRec(rec, action, role) {
+  if (action && action.action === "DISCARD") return "discard";
+  if (role === "primary" && action && action.action === "REORDER_JOKERS" && rec && rec.alternate_action) {
+    return "darkblue";
+  }
+  return "blue";
+}
+
 function recActionEntries(rec) {
   const list = [];
-  if (rec && rec.action) list.push({ action: rec.action, tone: "primary" });
+  if (rec && rec.action) {
+    list.push({ action: rec.action, role: "primary", tone: actionToneForRec(rec, rec.action, "primary") });
+  }
   if (rec && rec.alternate_action && rec.alternate_action.action) {
-    list.push({ action: rec.alternate_action.action, tone: "alt" });
+    const a = rec.alternate_action.action;
+    list.push({ action: a, role: "alt", tone: actionToneForRec(rec, a, "alt") });
   }
   return list;
+}
+
+function isHandPlayAction(action) {
+  return !!action && (action.action === "DISCARD" || action.action === "PLAY" || action.action.startsWith("PLAY_"));
 }
 
 function actionEntryForArea(rec, area) {
@@ -712,25 +752,28 @@ function jokersRowHtml(summary, rec) {
   if (reorderAction && reorderAction.order && reorderAction.order.length) {
     const seen = new Set();
     for (const slot of reorderAction.order) {
-      const idx = slot.from - 1;
-      if (jokers[idx] && !seen.has(idx)) {
+      let idx = slot.from - 1;
+      if (!(idx >= 0 && idx < jokers.length && jokers[idx].label === slot.label && !seen.has(idx))) {
+        idx = jokers.findIndex((card, i) => !seen.has(i) && card.label === slot.label);
+      }
+      if (idx >= 0 && idx < jokers.length && !seen.has(idx)) {
         seen.add(idx);
-        slots.push({ card: jokers[idx], from: slot.from });
+        slots.push({ card: jokers[idx], current: idx });
       }
     }
     jokers.forEach((card, i) => {
-      if (!seen.has(i)) slots.push({ card, from: i + 1 });
+      if (!seen.has(i)) slots.push({ card, current: i });
     });
   } else {
-    slots = jokers.map((card, i) => ({ card, from: i + 1 }));
+    slots = jokers.map((card, i) => ({ card, current: i }));
   }
   const sell = selectedEntityFor(rec, "jokers");
   const html = slots
     .map((slot, i) => {
-      const moved = !!reorderAction && slot.from !== i + 1;
-      return entityCardHtml(slot.card, slot.from - 1, {
+      const moved = !!reorderAction && slot.current !== i;
+      return entityCardHtml(slot.card, slot.current, {
         group: "jokers",
-        selected: reorderAction ? moved : sell.index === slot.from - 1,
+        selected: reorderAction ? moved : sell.index === slot.current,
         tone: reorderAction ? reorder.tone : sell.tone,
         orderPos: reorderAction ? i + 1 : null,
       });
@@ -768,7 +811,7 @@ function handRowHtml(summary, rec) {
   const handEntry = actionEntryForArea(rec, "hand");
   const handAction = handEntry && handEntry.action;
   const tone = handEntry && handEntry.tone;
-  let ordered = [];
+  const selected = new Set();
   if (handAction) {
     if (handAction.order && handAction.order.length) {
       const used = new Set();
@@ -779,44 +822,29 @@ function handRowHtml(summary, rec) {
         }
         if (idx >= 0 && idx < hand.length && !used.has(idx)) {
           used.add(idx);
-          ordered.push({ idx });
+          selected.add(idx);
         }
       }
     } else {
-      ordered = actionHighlightIndices(handAction).map((idx) => ({ idx }));
+      for (const idx of actionHighlightIndices(handAction)) {
+        if (idx >= 0 && idx < hand.length) selected.add(idx);
+      }
     }
   }
-  const seen = new Set();
-  ordered = ordered.filter((o) => {
-    if (o.idx < 0 || o.idx >= hand.length || seen.has(o.idx)) return false;
-    seen.add(o.idx);
-    return true;
-  });
-  const selectedHtml = ordered
-    .map((o, pos) =>
-      playingCardHtml(hand[o.idx], o.idx, {
-        selected: true,
-        tone,
-        forced: forced.has(o.idx),
-        orderPos: pos + 1,
-        from: o.idx + 1,
+  const cards = hand
+    .map((card, i) =>
+      playingCardHtml(card, i, {
+        selected: selected.has(i),
+        tone: selected.has(i) ? tone : null,
+        forced: forced.has(i),
       })
     )
     .join("");
-  const remainingHtml = hand
-    .map((card, i) => ({ card, i }))
-    .filter(({ i }) => !seen.has(i))
-    .map(({ card, i }) => playingCardHtml(card, i, { forced: forced.has(i) }))
-    .join("");
-  return `<div class="table-row hand-row"><div class="table-row-title">Your hand <span class="badge">${hand.length}</span></div><div class="hand-cards">${selectedHtml ? `<div class="selected-cards">${selectedHtml}</div>` : ""}${remainingHtml ? `<div class="remaining-cards ${selectedHtml ? "dimmed" : ""}">${remainingHtml}</div>` : ""}</div></div>`;
+  return `<div class="table-row hand-row"><div class="table-row-title">Your hand <span class="badge">${hand.length}</span></div><div class="hand-cards">${cards}</div></div>`;
 }
 
 function tableHintsHtml(summary) {
   const hints = [];
-  if (summary.phase && summary.phase.endsWith("_pack")) {
-    hints.push(`<span class="table-hint gold">${esc(summary.pack_choices)} pick${summary.pack_choices === 1 ? "" : "s"} left</span>`);
-    hints.push(`<span class="table-hint">You can also skip the rest of the pack</span>`);
-  }
   if (summary.forced && summary.forced.length) {
     hints.push(`<span class="table-hint gold">Highlighted hand cards are forced by the boss blind</span>`);
   }
@@ -827,48 +855,49 @@ function tableHintsHtml(summary) {
   return `<div class="table-hints">${hints.join("")}</div>`;
 }
 
+function confidenceHtml(confidence) {
+  const conf = Math.min(100, Math.max(0, Number(confidence || 0) * 100));
+  const label = conf >= 1 ? conf.toFixed(1) + "%" : conf.toFixed(2) + "%";
+  return `<div class="rec-confidence">
+    <span class="rec-conf-text">Confidence ${esc(label)}</span>
+    <span class="conf-track"><span class="conf-fill" style="width:${conf}%"></span></span>
+  </div>`;
+}
+
+function recCardHtml(rec, action, confidence, role, kicker, refresh) {
+  const tone = actionToneForRec(rec, action, role);
+  const refreshBtn = refresh
+    ? `<button type="button" class="rec-refresh" data-action="ask" title="Refresh recommendation" aria-label="Refresh recommendation" ${S.busy.ask ? "disabled" : ""}>↻</button>`
+    : "";
+  return `<div class="rec-card rec-${role} tone-${tone}">
+    <div class="rec-head">
+      <span class="rec-kicker">${esc(kicker)}</span>
+      ${refreshBtn}
+    </div>
+    <div class="rec-main-label">${esc(action.label)}</div>
+    ${actionOrderHtml(action)}
+    ${confidenceHtml(confidence)}
+  </div>`;
+}
+
 function recBoxHtml(rec, dash) {
   if (!rec) {
     const msg = S.busy.ask ? "Thinking…" : "Press Ask Barlo to see what the model would do.";
-    return `<div class="recommendation-box idle"><div class="rec-kicker">Barlo</div><div class="rec-main-label rec-idle-label">${esc(msg)}</div>${askErrorHtml(S.askError)}</div>`;
+    return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div>${askErrorHtml(S.askError)}</div>`;
   }
   const primary = rec.action;
   const alt = rec.alternate_action;
   const flash = !!S.recFlash;
-  const orderChanged = !!(S.recRawKey && stateKey(S.state) && S.recRawKey !== stateKey(S.state));
-  const pct = (v) => {
-    const conf = Math.min(100, Math.max(0, Number(v || 0) * 100));
-    return conf >= 1 ? conf.toFixed(1) + "%" : conf.toFixed(2) + "%";
-  };
-  const primaryHtml = `<div class="rec-card rec-primary">
-    <div class="rec-head">
-      <span class="rec-kicker">Barlo recommends</span>
-      ${flash ? `<span class="rec-new-pill">New</span>` : ""}
-    </div>
-    <div class="rec-main-label">${esc(primary.label)}</div>
-    ${actionOrderHtml(primary)}
-    <div class="rec-meta">
-      <span class="badge">Confidence ${esc(pct(rec.confidence))}</span>
-      <span class="badge">${Number(rec.inference_ms).toFixed(0)} ms</span>
-    </div>
-  </div>`;
+  const handOrderChanged = S.recHandKey != null && handOrderKey(S.state) !== S.recHandKey;
+  const jokerOrderChanged = S.recJokerKey != null && jokerOrderKey(S.state) !== S.recJokerKey;
+  const needsRefresh = (action) =>
+    (isHandPlayAction(action) && handOrderChanged) || (action.action === "REORDER_JOKERS" && jokerOrderChanged);
+  const primaryHtml = recCardHtml(rec, primary, rec.confidence, "primary", "Top engine move", needsRefresh(primary));
   const altHtml = alt
-    ? `<div class="rec-card rec-alt">
-        <div class="rec-head"><span class="rec-kicker alt-kicker">Best alternative</span></div>
-        <div class="alt-label">${esc(alt.action.label)}</div>
-        ${actionOrderHtml(alt.action)}
-        <div class="rec-meta"><span class="badge">Confidence ${esc(pct(alt.confidence))}</span></div>
-      </div>`
-    : "";
-  const hint = orderChanged
-    ? `<span class="rec-order-hint">Hand order changed — kept the last recommendation</span>`
+    ? recCardHtml(rec, alt.action, alt.confidence, "alt", "Second engine move", needsRefresh(alt.action))
     : "";
   return `<div class="recommendation-box ${alt ? "has-alt" : ""} ${flash ? "is-new" : ""}">
     <div class="rec-cards">${primaryHtml}${altHtml}</div>
-    <div class="rec-footer">
-      ${hint}
-      <button type="button" class="rec-refresh" data-action="ask" title="Refresh recommendation (e.g. after reordering cards in hand)" aria-label="Refresh recommendation" ${S.busy.ask ? "disabled" : ""}>↻</button>
-    </div>
     ${askErrorHtml(S.askError)}
   </div>`;
 }
@@ -901,8 +930,8 @@ function shopBoardHtml(summary, rec) {
   return `<div class="shop-layout">
     <div class="shop-top">
       <div class="shop-controls">
-        ${shopControlHtml("Reroll", reroll, rerollTone)}
         ${shopControlHtml("Next Round", "", nextTone)}
+        ${shopControlHtml("Reroll", reroll, rerollTone)}
       </div>
       <div class="shop-shelf">
         ${entityRowHtml("Shop", "shop", summary.shop, rec, { emptyText: "Nothing for sale" })}
@@ -931,8 +960,8 @@ function playTableHtml(summary, rec) {
   if (isShop) {
     html += shopBoardHtml(summary, rec);
   } else if (isPack) {
-    html += entityRowHtml("Pack", "pack", summary.pack, rec);
     html += handRowHtml(summary, rec);
+    html += entityRowHtml("Pack", "pack", summary.pack, rec);
   } else {
     html += handRowHtml(summary, rec);
   }
@@ -943,6 +972,8 @@ function playTableHtml(summary, rec) {
 
 function playTopbarHtml(dash) {
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
+  const ms = S.recommendation ? Math.round(Number(S.recommendation.inference_ms)) : null;
+  const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="badge ask-ms">${ms} ms</span>` : "";
   return `<div class="play-topbar">
     <div class="play-topbar-left">
       ${renderModelSelector(dash)}
@@ -950,6 +981,7 @@ function playTopbarHtml(dash) {
     </div>
     <div class="play-topbar-right">
       <button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${S.autoAsk ? "Auto is on — Barlo updates automatically. Click to refresh manually." : "Ask Barlo for a recommendation"}" ${S.busy.ask ? "disabled" : ""}>${S.busy.ask ? "Thinking…" : "Ask Barlo"}</button>
+      ${msBadge}
       <label class="auto-switch" title="Run inference automatically whenever the game state changes">
         <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -1205,13 +1237,9 @@ function renderModelSelector(dash) {
           .map((o) => {
             const selected = o.modelId === currentId && o.revision === currentRev;
             const title = `${o.display} · revision ${o.revision}${o.sha256 ? ` · sha256 ${o.sha256}` : ""}`;
-            const meta = [o.display !== o.label ? o.display : "", shortRev(o.revision) ? `rev ${shortRev(o.revision)}` : ""].filter(Boolean).join(" · ");
             return `<button type="button" class="model-option ${selected ? "selected" : ""}" role="menuitem" data-action="selectModelOption" data-model="${esc(o.modelId)}" data-revision="${esc(o.revision)}" title="${esc(title)}">
               <span class="model-option-check">${selected ? "✓" : ""}</span>
-              <span class="model-option-copy">
-                <span class="model-option-name">${esc(labelOf(o))}</span>
-                ${meta ? `<span class="model-option-meta">${esc(meta)}</span>` : ""}
-              </span>
+              <span class="model-option-name">${esc(labelOf(o))}</span>
             </button>`;
           })
           .join("")}
@@ -1518,8 +1546,9 @@ function updatePlayTransientUi() {
     btn.disabled = !!S.busy.ask;
     btn.textContent = S.busy.ask ? "Thinking…" : "Ask Barlo";
   }
-  const refresh = document.querySelector(".rec-refresh");
-  if (refresh) refresh.disabled = !!S.busy.ask;
+  document.querySelectorAll(".rec-refresh").forEach((refresh) => {
+    refresh.disabled = !!S.busy.ask;
+  });
   const idle = document.querySelector(".recommendation-box.idle .rec-idle-label");
   if (idle && !S.recommendation) {
     idle.textContent = S.busy.ask ? "Thinking…" : "Press Ask Barlo to see what the model would do.";
@@ -1537,7 +1566,8 @@ function renderIfChanged(force) {
     stateRenderSig(S.state),
     S.recommendation,
     S.recKey,
-    S.recRawKey,
+    S.recHandKey,
+    S.recJokerKey,
     S.askError,
     S.logs,
     downloadsSig,

@@ -290,7 +290,7 @@ mod tests {
             action: "REORDER_JOKERS".into(),
             picks: vec![],
             picked: vec![],
-            label: "Reorder jokers".into(),
+            label: "Reorder jokers to".into(),
             action_type: "other".into(),
             pick_area: "jokers".into(),
             order: order

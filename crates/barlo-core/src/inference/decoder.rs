@@ -130,6 +130,30 @@ pub(crate) fn pretty_key(key: &str) -> String {
         .join(" ")
 }
 
+/// Friendly booster-pack name from its center key (e.g. `p_buffoon_jumbo_1`
+/// -> `Jumbo Buffoon Pack`, `p_spectral_normal_2` -> `Spectral Pack`).
+fn booster_label(center: &str) -> Option<String> {
+    let rest = center.strip_prefix("p_")?;
+    let mut parts = rest.split('_');
+    let kind = match parts.next()? {
+        "arcana" => "Arcana",
+        "celestial" => "Celestial",
+        "standard" => "Standard",
+        "buffoon" => "Buffoon",
+        "spectral" => "Spectral",
+        _ => return None,
+    };
+    let size = match parts.next()? {
+        "normal" => "",
+        "jumbo" => "Jumbo ",
+        "mega" => "Mega ",
+        _ => return None,
+    };
+    // The trailing part is the pack variant number; not shown to the player.
+    parts.next()?;
+    Some(format!("{size}{kind} Pack"))
+}
+
 fn edition_label(v: i64) -> &'static str {
     match v {
         1 => "foil",
@@ -261,10 +285,11 @@ fn decode_card(row: &[f32], slot: Option<usize>) -> Option<Card> {
     let suit_i = round_i(f(row, 3));
     let center = center_key(round_i(f(row, 1)) - 1).unwrap_or("").to_string();
     let face_down = f(row, 7) > 0.5;
+    let label = booster_label(&center).unwrap_or_else(|| pretty_key(&center));
     let mut card = Card {
         kind: String::new(),
         center: center.clone(),
-        label: pretty_key(&center),
+        label,
         face_down,
         debuff: f(row, 6) > 0.5,
         edition: edition_label(round_i(f(row, 4))).to_string(),
@@ -713,12 +738,7 @@ pub fn decode_action(
             String::new()
         };
         let label = format!("{verb} {hand_type}");
-        let label = label.trim().to_string();
-        if card_list.is_empty() {
-            label
-        } else {
-            format!("{label}: {card_list}")
-        }
+        label.trim().to_string()
     } else if action_name.starts_with("SELL_JOKER_") {
         format!(
             "Sell joker: {}",
@@ -770,27 +790,10 @@ pub fn decode_action(
     } else if action_name.starts_with("PICK_") {
         let i = trailing_index(&action_name);
         let name = card_label_at(&state.pack, i);
-        let left = if state.pack_choices > 0 {
-            format!(
-                " ({} pick{} left)",
-                state.pack_choices,
-                if state.pack_choices == 1 { "" } else { "s" }
-            )
-        } else {
-            String::new()
-        };
-        if picked.is_empty() {
-            format!("Pick #{}: {name}{left}", i + 1)
-        } else {
-            format!("Pick #{}: {name} on {card_list}{left}", i + 1)
-        }
+        format!("Pick {name}")
     } else if action_name.starts_with("OPEN_") {
         let i = trailing_index(&action_name);
-        format!(
-            "Open booster #{}: {}",
-            i + 1,
-            card_label_at(&state.boosters, i)
-        )
+        format!("Open {}", card_label_at(&state.boosters, i))
     } else if action_name.starts_with("REDEEM_") {
         let i = trailing_index(&action_name);
         format!("Redeem voucher: {}", card_label_at(&state.vouchers, i))
@@ -805,12 +808,10 @@ pub fn decode_action(
             "REORDER_JOKERS" => {
                 let unchanged = !order.is_empty()
                     && order.iter().enumerate().all(|(i, slot)| slot.from == i + 1);
-                if order.is_empty() {
-                    "Reorder jokers".into()
-                } else if unchanged {
+                if unchanged {
                     "Joker order is already set".into()
                 } else {
-                    "Reorder jokers".into()
+                    "Reorder jokers to".into()
                 }
             }
             _ => action_name.clone(),
@@ -852,6 +853,31 @@ mod tests {
         let bonus = decode_card(&row, Some(0)).expect("bonus card");
         assert_eq!(bonus.label, "9♥");
         assert_eq!(bonus.enhancement.as_deref(), Some("Bonus"));
+    }
+
+    #[test]
+    fn booster_labels_use_friendly_pack_names() {
+        assert_eq!(
+            booster_label("p_spectral_normal_2").as_deref(),
+            Some("Spectral Pack")
+        );
+        assert_eq!(
+            booster_label("p_buffoon_jumbo_1").as_deref(),
+            Some("Jumbo Buffoon Pack")
+        );
+        assert_eq!(
+            booster_label("p_celestial_mega_2").as_deref(),
+            Some("Mega Celestial Pack")
+        );
+        assert_eq!(
+            booster_label("p_arcana_normal_1").as_deref(),
+            Some("Arcana Pack")
+        );
+        assert_eq!(
+            booster_label("p_standard_normal_1").as_deref(),
+            Some("Standard Pack")
+        );
+        assert_eq!(booster_label("j_blueprint"), None);
     }
 
     #[test]

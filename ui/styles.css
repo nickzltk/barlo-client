@@ -325,3 +325,145 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .entity-card.selected.tone-alt { outline-color: var(--alt); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35), 0 0 16px rgba(124, 196, 255, 0.28); }
 .entity-card.tone-alt .order-badge { background: var(--alt); color: #06160f; }
 .entity-card.selected.tone-primary { outline-color: var(--accent); }
+
+/* --- Feedback round: outline colors, floating rec cards, compact order, centering --- */
+:root {
+  --rec-blue: #5aa9ff;
+  --rec-darkblue: #2f5fbf;
+  --rec-discard: #ff6b6b;
+}
+.tone-blue { --tone-color: var(--rec-blue); --tone-soft: rgba(90, 169, 255, 0.18); }
+.tone-darkblue { --tone-color: var(--rec-darkblue); --tone-soft: rgba(47, 95, 191, 0.24); }
+.tone-discard { --tone-color: var(--rec-discard); --tone-soft: rgba(255, 107, 107, 0.18); }
+
+/* Couldn't make an exact unique match? fallback */
+/* Remove outer box around recommendations; each rec card floats separately. */
+.recommendation-box:not(.idle) {
+  width: min(900px, 100%);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+  animation: none;
+}
+.recommendation-box.has-alt { width: min(900px, 100%); }
+.rec-cards {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+}
+.rec-card {
+  flex: 0 1 400px;
+  min-width: 260px;
+  max-width: 430px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 2px solid var(--tone-color, var(--line));
+  background: linear-gradient(180deg, rgba(43, 57, 37, 0.96), rgba(16, 36, 28, 0.98));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--tone-soft, transparent) inset;
+}
+.recommendation-box:not(.has-alt) .rec-card { flex-basis: 520px; max-width: 580px; }
+.rec-card.tone-blue,
+.rec-card.tone-darkblue,
+.rec-card.tone-discard {
+  border-color: var(--tone-color);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--tone-soft) inset;
+}
+.rec-card .rec-kicker { color: var(--tone-color); }
+.rec-card .rec-main-label { font-size: 21px; margin-top: 2px; }
+.rec-card.rec-alt .rec-main-label { font-size: 18px; }
+.rec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+.rec-head .rec-kicker { margin-bottom: 0; }
+.rec-refresh { margin-left: auto; width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; border: 1px solid var(--tone-color, var(--line)); background: var(--tone-soft, rgba(255, 255, 255, 0.05)); color: var(--tone-color, var(--text)); font-size: 14px; line-height: 1; display: grid; place-items: center; padding: 0; }
+.rec-refresh:hover { color: var(--text); transform: rotate(35deg); }
+.rec-footer, .rec-order-hint, .rec-new-pill { display: none; }
+
+/* Confidence: plain text + bar, no badge. */
+.rec-confidence { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.rec-conf-text { font-size: 11px; color: var(--muted); white-space: nowrap; font-weight: 600; }
+.conf-track { flex: 1 1 auto; min-width: 44px; height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.conf-fill { display: block; height: 100%; border-radius: 99px; background: var(--tone-color, var(--rec-blue)); }
+
+/* Order row: single horizontal line of compact labels. */
+.order-row { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 5px; margin: 5px 0 5px; max-width: 100%; overflow-x: auto; padding-bottom: 2px; }
+.order-slot { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; min-width: 0; padding: 3px 7px; border-radius: 8px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.24); white-space: nowrap; flex: 0 0 auto; }
+.order-slot .slot-num { font-size: 9px; font-weight: 800; color: var(--muted); }
+.order-slot .slot-label { font-size: 11px; font-weight: 800; text-align: center; }
+.rec-card .order-slot.moved { border-color: var(--tone-color, var(--rec-blue)); }
+.rec-card .order-slot .slot-num { color: var(--tone-color, var(--rec-blue)); }
+.order-slot .slot-from, .order-title { display: none; }
+
+/* Recommendation colors on cards/items: blue by default, red for discard, dark blue for primary reorder in dual. */
+.playing-card.selected {
+  transform: translateY(-12px) scale(1.12);
+  z-index: 2;
+  outline: 3px solid var(--tone-color, var(--rec-blue));
+  outline-offset: 1px;
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.38);
+}
+.playing-card.selected.tone-blue { outline-color: var(--rec-blue); }
+.playing-card.selected.tone-darkblue { outline-color: var(--rec-darkblue); }
+.playing-card.selected.tone-discard { outline-color: var(--rec-discard); }
+.entity-card {
+  align-items: center;
+  text-align: center;
+  position: relative;
+}
+.entity-title { justify-content: center; width: 100%; text-align: center; padding: 0 8px; }
+.entity-card .cost-badge { position: absolute; top: 5px; right: 5px; padding: 1px 5px; font-size: 10px; }
+.entity-card .sub-tag, .entity-card .entity-detail { text-align: center; display: block; }
+.entity-card.selected {
+  transform: translateY(-8px) scale(1.08);
+  z-index: 2;
+  outline: 3px solid var(--tone-color, var(--rec-blue));
+  outline-offset: 1px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+.entity-card.selected.tone-blue { outline-color: var(--rec-blue); }
+.entity-card.selected.tone-darkblue { outline-color: var(--rec-darkblue); }
+.entity-card.selected.tone-discard { outline-color: var(--rec-discard); }
+.entity-card.tone-blue .order-badge { background: var(--rec-blue); color: #06160f; }
+.entity-card.tone-darkblue .order-badge { background: var(--rec-darkblue); color: #fff; }
+.entity-card.tone-discard .order-badge { background: var(--rec-discard); color: #fff; }
+.shop-control.tone-blue { border-color: var(--rec-blue); box-shadow: 0 0 0 1px rgba(90, 169, 255, 0.2); }
+.shop-control.tone-darkblue { border-color: var(--rec-darkblue); box-shadow: 0 0 0 1px rgba(47, 95, 191, 0.25); }
+.shop-control.tone-discard { border-color: var(--rec-discard); box-shadow: 0 0 0 1px rgba(255, 107, 107, 0.2); }
+
+@keyframes recCardArrive {
+  0% { opacity: 0.3; transform: translateY(6px) scale(0.985); }
+  60% { opacity: 1; transform: translateY(0) scale(1.004); }
+  100% { opacity: 1; transform: none; }
+}
+.recommendation-box.is-new .rec-card { animation: recCardArrive 420ms ease-out; }
+
+/* Hand rack: cards stay in their current position; picked cards pop up in place. */
+.hand-cards { display: flex; align-items: flex-end; justify-content: center; gap: 14px; flex-wrap: wrap; min-height: 138px; padding: 20px 0 6px; }
+.remaining-cards { display: none; }
+
+/* Shop: centered rows, top backdrop, packs side by side. */
+.shop-shelf .table-row .cards, .shop-bottom .table-row .cards { justify-content: center; }
+.shop-packs .cards { flex-wrap: nowrap; justify-content: center; overflow-x: auto; padding-bottom: 2px; }
+.shop-packs .entity-card { flex: 0 0 auto; }
+.shop-voucher .cards { justify-content: center; }
+.phase-shop .table-top {
+  background: radial-gradient(ellipse at 50% 0%, rgba(36, 84, 62, 0.55), rgba(8, 23, 17, 0.5));
+  border: 1px solid rgba(236, 208, 128, 0.16);
+  border-radius: 16px;
+  padding: 12px 14px;
+  box-shadow: inset 0 0 30px rgba(0, 0, 0, 0.25);
+}
+
+/* Model menu: just model names. */
+.model-option { padding: 9px 10px; }
+.model-option-name { font-weight: 750; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-option-meta { display: none; }
+.ask-ms { font-size: 11px; padding: 4px 8px; }
+
+/* Keep meta info at the bottom of the play area (especially blind select). */
+.play-footer { margin-top: auto; }
+.rec-card { flex: 0 0 400px; width: 400px; min-width: 0; max-width: 100%; }
+.recommendation-box:not(.has-alt) .rec-card { flex-basis: 520px; width: 520px; max-width: 100%; }

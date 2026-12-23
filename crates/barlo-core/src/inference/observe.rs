@@ -136,95 +136,144 @@ pub fn decision_fingerprint(input: &PolicyInput) -> String {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let n_verbs = input.specs.len() / 3;
+    let reorder_verb = super::actions::sel_verbs()
+        .iter()
+        .position(|v| v == "REORDER_JOKERS")
+        .unwrap_or(usize::MAX);
+
+    // Work on a copy of the observation words so hand rows and joker rows can
+    // be sorted canonically (order within the hand / joker row does not change
+    // the decision problem; moving cards/jokers still changes the raw state,
+    // which the UI uses to show a refresh button on the relevant rec).
+    let mut words: Vec<u32> = input.obs.iter().map(|v| v.to_bits()).collect();
+
+    let mut hand_perm: Option<Vec<usize>> = None;
+    let mut hand_ctx: Option<Vec<i32>> = None;
     if let Some(hand) = group("hand") {
         let end = hand.offset + hand.rows * hand.cols;
-        let n_verbs = input.specs.len() / 3;
-        // Selection verbs whose eligible bitmask indexes hand slots. The
-        // REORDER_JOKERS verb (index 20) indexes jokers instead.
-        const REORDER_VERB: usize = 20;
-        let mut per_slot_elig = vec![0u32; hand.rows];
-        for v in 0..n_verbs {
-            if v == REORDER_VERB {
-                continue;
-            }
-            let mask = input.specs.get(v * 3 + 2).copied().unwrap_or(0) as u32;
-            for (slot, bits) in per_slot_elig.iter_mut().enumerate() {
-                if (mask >> slot) & 1 != 0 {
-                    *bits |= 1u32 << v;
+        if end <= words.len() {
+            let mut per_slot_elig = vec![0u32; hand.rows];
+            for v in 0..n_verbs {
+                if v == reorder_verb {
+                    continue;
                 }
-            }
-        }
-        let mut pairs: Vec<(Vec<u32>, i32, u32, usize)> = (0..hand.rows)
-            .map(|r| {
-                let start = hand.offset + r * hand.cols;
-                let row = input.obs[start..start + hand.cols]
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect();
-                let ctx = input.hctx.get(r).copied().unwrap_or(0);
-                (row, ctx, per_slot_elig[r], r)
-            })
-            .collect();
-        pairs.sort_unstable();
-        let mut old_to_new = vec![0usize; hand.rows];
-        for (new_idx, (_, _, _, old_idx)) in pairs.iter().enumerate() {
-            old_to_new[*old_idx] = new_idx;
-        }
-
-        for v in &input.obs[..hand.offset] {
-            v.to_bits().hash(&mut hasher);
-        }
-        for (row, _, _, _) in &pairs {
-            row.hash(&mut hasher);
-        }
-        if end <= input.obs.len() {
-            for v in &input.obs[end..] {
-                v.to_bits().hash(&mut hasher);
-            }
-        }
-        for v in &input.sel {
-            v.to_bits().hash(&mut hasher);
-        }
-        input.mask.hash(&mut hasher);
-        for v in 0..n_verbs {
-            input.specs[v * 3].hash(&mut hasher);
-            input.specs[v * 3 + 1].hash(&mut hasher);
-            let mask = input.specs[v * 3 + 2] as u32;
-            let canonical = if v == REORDER_VERB || mask == 0 {
-                mask
-            } else {
-                let mut out = 0u32;
-                for (old_slot, new_slot) in old_to_new.iter().enumerate() {
-                    if (mask >> old_slot) & 1 != 0 {
-                        out |= 1u32 << new_slot;
+                let mask = input.specs.get(v * 3 + 2).copied().unwrap_or(0) as u32;
+                for (slot, bits) in per_slot_elig.iter_mut().enumerate() {
+                    if (mask >> slot) & 1 != 0 {
+                        *bits |= 1u32 << v;
                     }
                 }
-                let beyond = if hand.rows < 32 {
-                    mask & !((1u32 << hand.rows) - 1)
-                } else {
-                    0
-                };
-                out | beyond
-            };
-            canonical.hash(&mut hasher);
+            }
+            let mut pairs: Vec<(Vec<u32>, i32, u32, usize)> = (0..hand.rows)
+                .map(|r| {
+                    let start = hand.offset + r * hand.cols;
+                    let row = words[start..start + hand.cols].to_vec();
+                    let ctx = input.hctx.get(r).copied().unwrap_or(0);
+                    (row, ctx, per_slot_elig[r], r)
+                })
+                .collect();
+            pairs.sort_unstable();
+            let mut perm = vec![0usize; hand.rows];
+            let mut sorted_ctx = Vec::with_capacity(hand.rows);
+            for (new_idx, (row, ctx, _, old_idx)) in pairs.iter().enumerate() {
+                perm[*old_idx] = new_idx;
+                sorted_ctx.push(*ctx);
+                let start = hand.offset + new_idx * hand.cols;
+                words[start..start + hand.cols].copy_from_slice(row);
+            }
+            hand_perm = Some(perm);
+            hand_ctx = Some(sorted_ctx);
         }
-        for (_, ctx, _, _) in &pairs {
-            ctx.hash(&mut hasher);
+    }
+
+    let mut joker_perm: Option<Vec<usize>> = None;
+    if let Some(jokers) = group("jokers") {
+        let end = jokers.offset + jokers.rows * jokers.cols;
+        if end <= words.len() {
+            let mut rows: Vec<(Vec<u32>, usize)> = (0..jokers.rows)
+                .map(|r| {
+                    let start = jokers.offset + r * jokers.cols;
+                    (words[start..start + jokers.cols].to_vec(), r)
+                })
+                .collect();
+            rows.sort_unstable();
+            let mut perm = vec![0usize; jokers.rows];
+            for (new_idx, (row, old_idx)) in rows.iter().enumerate() {
+                perm[*old_idx] = new_idx;
+                let start = jokers.offset + new_idx * jokers.cols;
+                words[start..start + jokers.cols].copy_from_slice(row);
+            }
+            joker_perm = Some(perm);
         }
-        if hand.rows < input.hctx.len() {
+    }
+
+    words.hash(&mut hasher);
+    for v in &input.sel {
+        v.to_bits().hash(&mut hasher);
+    }
+
+    // Canonicalize the legal-action mask for joker-indexed actions.
+    let mut mask = input.mask.clone();
+    if let Some(perm) = &joker_perm {
+        let base = sim::balatro::ACT_SELL_JOKER;
+        for (old_i, &new_i) in perm.iter().enumerate() {
+            if let Some(bit) = input.mask.get(base + old_i)
+                && let Some(dst) = mask.get_mut(base + new_i)
+            {
+                *dst = *bit;
+            }
+        }
+    }
+    mask.hash(&mut hasher);
+
+    // Canonicalize selection specs eligible bitsets for hand/joker slots.
+    let map_bits = |mask: u32, perm: &[usize]| -> u32 {
+        let mut out = 0u32;
+        for (old_slot, &new_slot) in perm.iter().enumerate() {
+            if (mask >> old_slot) & 1 != 0 {
+                out |= 1u32 << new_slot;
+            }
+        }
+        let beyond = if perm.len() < 32 {
+            mask & !((1u32 << perm.len()) - 1)
+        } else {
+            0
+        };
+        out | beyond
+    };
+    for v in 0..n_verbs {
+        input.specs[v * 3].hash(&mut hasher);
+        input.specs[v * 3 + 1].hash(&mut hasher);
+        let raw = input.specs[v * 3 + 2] as u32;
+        let canonical = if raw == 0 {
+            raw
+        } else if v == reorder_verb {
+            if let Some(perm) = &joker_perm {
+                map_bits(raw, perm)
+            } else {
+                raw
+            }
+        } else if let Some(perm) = &hand_perm {
+            map_bits(raw, perm)
+        } else {
+            raw
+        };
+        canonical.hash(&mut hasher);
+    }
+
+    if let Some(ctx) = &hand_ctx {
+        ctx.hash(&mut hasher);
+        if let Some(hand) = group("hand")
+            && hand.rows < input.hctx.len()
+        {
             input.hctx[hand.rows..].hash(&mut hasher);
         }
     } else {
-        for v in &input.obs {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in &input.sel {
-            v.to_bits().hash(&mut hasher);
-        }
-        input.mask.hash(&mut hasher);
-        input.specs.hash(&mut hasher);
         input.hctx.hash(&mut hasher);
     }
-    input.reorder_may_matter.hash(&mut hasher);
+    // `reorder_may_matter` is intentionally not hashed: it is derived from
+    // joker order, and a joker-order-only change must reuse the current
+    // recommendation (with a refresh button on the reorder rec).
     format!("{:016x}", hasher.finish())
 }

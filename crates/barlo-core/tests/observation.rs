@@ -95,9 +95,9 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     assert_eq!(state.pack_choices, 1);
     let pick = action_names().iter().position(|n| n == "PICK_0").unwrap();
     let action = decode_action(pick, &[], &state).unwrap();
-    assert!(action.label.contains("1 pick left"), "{}", action.label);
+    assert_eq!(action.label, format!("Pick {}", state.pack[0].label));
 
-    // Mega pack with two picks left.
+    // Mega pack with two picks left: label stays just "Pick {card}".
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/data/t1/standard_pack_choices2.json");
     let bytes = std::fs::read(&path).expect("read mega pack fixture");
@@ -105,7 +105,7 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     let state = decode_state(&input);
     assert_eq!(state.pack_choices, 2);
     let action = decode_action(pick, &[], &state).unwrap();
-    assert!(action.label.contains("2 picks left"), "{}", action.label);
+    assert_eq!(action.label, format!("Pick {}", state.pack[0].label));
 
     // The Wheel face-down hand renders hidden cards as "?".
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -169,6 +169,27 @@ fn decision_fingerprint_ignores_hand_order() {
         decision_fingerprint(&swapped),
         "swapping hand slots and their eligible bits must not change the decision fingerprint"
     );
+
+    // Joker order is likewise not part of the decision fingerprint.
+    let joker_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/t1/shop_2_jokers.json");
+    let joker_bytes = std::fs::read(&joker_path).expect("read joker fixture");
+    let joker_envelope: serde_json::Value =
+        serde_json::from_slice(&joker_bytes).expect("parse joker dump");
+    let joker_dump = joker_envelope["state"].clone();
+    let original_jokers = observation_from_dump(&joker_dump).expect("observe jokers");
+    let mut moved_jokers = joker_dump.clone();
+    moved_jokers["jokers"]
+        .as_array_mut()
+        .expect("jokers array")
+        .reverse();
+    let reordered_jokers = observation_from_dump(&moved_jokers).expect("observe moved jokers");
+    assert_ne!(original_jokers.obs, reordered_jokers.obs);
+    assert_eq!(
+        decision_fingerprint(&original_jokers),
+        decision_fingerprint(&reordered_jokers),
+        "joker order alone must not change the decision fingerprint"
+    );
 }
 
 #[test]
@@ -201,7 +222,7 @@ fn decoder_renders_friendly_state_and_actions() {
     assert!(play.label.starts_with("Play Flush Five"));
     assert_eq!(play.pick_area, "hand");
     let discard = decode_action(1, &[0], &state).unwrap();
-    assert!(discard.label.starts_with("Discard: "));
+    assert_eq!(discard.label, "Discard");
     assert_eq!(discard.pick_area, "hand");
 
     // REORDER_JOKERS picks are joker positions moved to the front in pick
@@ -239,7 +260,7 @@ fn decoder_renders_friendly_state_and_actions() {
         reorder.picked,
         vec!["#2 Brainstorm", "#1 Blueprint", "#3 Popcorn"]
     );
-    assert_eq!(reorder.label, "Reorder jokers");
+    assert_eq!(reorder.label, "Reorder jokers to");
     assert_eq!(
         reorder.order,
         vec![
@@ -270,7 +291,7 @@ fn decoder_renders_friendly_state_and_actions() {
         joker("G"),
     ];
     let reorder = decode_action(reorder_idx, &[6, 4, 2, 1, 0], &joker_state).unwrap();
-    assert_eq!(reorder.label, "Reorder jokers");
+    assert_eq!(reorder.label, "Reorder jokers to");
     assert_eq!(reorder.picked, vec!["#7 G", "#5 E", "#3 C", "#2 B", "#1 A"]);
     let order: Vec<(usize, &str)> = reorder
         .order
@@ -321,11 +342,7 @@ fn decoder_renders_friendly_state_and_actions() {
     pack_state.pack = vec![joker("Pack Card")];
     pack_state.pack_choices = 1;
     let pack_action = decode_action(pack_idx, &[], &pack_state).unwrap();
-    assert!(
-        pack_action.label.contains("1 pick left"),
-        "{}",
-        pack_action.label
-    );
+    assert_eq!(pack_action.label, "Pick Pack Card");
 
     // Death: ordered picks are source → target.
     let mut death_state = state.clone();
