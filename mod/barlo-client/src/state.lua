@@ -367,6 +367,39 @@ function B.state_table()
   return s
 end
 
+-- Compact signature of the current decision-relevant game state. The client
+-- sends the signature it saw back with an action command; the mod refuses to
+-- execute if the live game no longer matches it.
+function B.state_signature()
+  if not (G and G.GAME) then return "" end
+  local parts = {}
+  local function add(v) parts[#parts + 1] = tostring(v == nil and "" or v) end
+  local function area(area)
+    for _, c in ipairs(area and area.cards or {}) do
+      add(c.sort_id or "")
+      add(c.config and c.config.center_key or "")
+    end
+    add("|")
+  end
+  add(B.vanilla_state_name())
+  add(G.GAME.round_resets and G.GAME.round_resets.ante or "")
+  add(G.GAME.round or "")
+  add(G.GAME.dollars or "")
+  add(G.GAME.chips or "")
+  add(G.GAME.blind and G.GAME.blind.name or "")
+  add(G.GAME.current_round and G.GAME.current_round.hands_left or "")
+  add(G.GAME.current_round and G.GAME.current_round.discards_left or "")
+  add(G.GAME.pack_choices or "")
+  area(G.hand)
+  area(G.jokers)
+  area(G.consumeables)
+  area(G.shop_jokers)
+  area(G.shop_vouchers)
+  area(G.shop_booster)
+  area(G.pack_cards)
+  return table.concat(parts, ",")
+end
+
 function B.state()
   return json.encode(B.state_table())
 end

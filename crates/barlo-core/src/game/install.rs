@@ -18,11 +18,11 @@ use crate::models::download::download_verified;
 use crate::{Error, Result};
 
 pub const MOD_ID: &str = "barlo-client";
-pub const MOD_VERSION: &str = "0.1.1";
+pub const MOD_VERSION: &str = "0.2.0";
 pub const LOVELY_VERSION: &str = "0.10.0";
 const MANIFEST_FILE: &str = "barlo_mod_manifest.json";
 
-const MOD_FILES: [(&str, &str); 6] = [
+const MOD_FILES: [(&str, &str); 7] = [
     (
         "lovely.toml",
         include_str!("../../../../mod/barlo-client/lovely.toml"),
@@ -47,9 +47,14 @@ const MOD_FILES: [(&str, &str); 6] = [
         "src/state.lua",
         include_str!("../../../../mod/barlo-client/src/state.lua"),
     ),
+    (
+        "src/act.lua",
+        include_str!("../../../../mod/barlo-client/src/act.lua"),
+    ),
 ];
 
-const DEFAULT_CONFIG: &str = "{\n  \"enabled\": true,\n  \"poll_ms\": 200\n}\n";
+const DEFAULT_CONFIG: &str =
+    "{\n  \"enabled\": true,\n  \"allow_actions\": false,\n  \"poll_ms\": 200\n}\n";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManifestFile {
@@ -644,7 +649,12 @@ pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathB
         }
     }
     // Remove the state snapshot and lock written by the companion mod.
-    for name in ["barlo_state.json", "barlo_state.lock"] {
+    for name in [
+        "barlo_state.json",
+        "barlo_state.lock",
+        "barlo_cmd.json",
+        "barlo_cmd_ack.json",
+    ] {
         let state_file = paths.save_dir.join(name);
         if state_file.is_file() {
             let _ = std::fs::remove_file(&state_file);
@@ -752,10 +762,66 @@ pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
 }
 
 /// A config file from the app can change the mod's enabled flag / poll rate.
+/// Read the existing companion-mod config, defaulting to the safe values.
+pub fn read_mod_config(save_dir: &Path) -> (bool, bool, u32) {
+    let path = save_dir.join("barlo_config.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let flag = |name: &str, default: bool| -> bool {
+        let needle = format!("\"{name}\"");
+        if let Some(pos) = text.find(&needle) {
+            let rest = &text[pos + needle.len()..];
+            if let Some(colon) = rest.find(':') {
+                let value = rest[colon + 1..].trim_start();
+                if value.starts_with("true") {
+                    return true;
+                }
+                if value.starts_with("false") {
+                    return false;
+                }
+            }
+        }
+        default
+    };
+    let poll = text
+        .find("\"poll_ms\"")
+        .and_then(|pos| {
+            let rest = &text[pos + "\"poll_ms\"".len()..];
+            let colon = rest.find(':')?;
+            let digits: String = rest[colon + 1..]
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<u32>().ok()
+        })
+        .unwrap_or(200)
+        .clamp(50, 60_000);
+    (flag("enabled", true), flag("allow_actions", false), poll)
+}
+
 pub fn write_mod_config(save_dir: &Path, enabled: bool, poll_ms: u32) -> Result<()> {
+    let (_, allow_actions, _) = read_mod_config(save_dir);
+    write_mod_config_full(save_dir, enabled, allow_actions, poll_ms)
+}
+
+pub fn write_mod_config_full(
+    save_dir: &Path,
+    enabled: bool,
+    allow_actions: bool,
+    poll_ms: u32,
+) -> Result<()> {
     let poll = poll_ms.clamp(50, 60_000);
-    let text = format!("{{\n  \"enabled\": {enabled},\n  \"poll_ms\": {poll}\n}}\n");
+    let text = format!(
+        "{{\n  \"enabled\": {enabled},\n  \"allow_actions\": {allow_actions},\n  \"poll_ms\": {poll}\n}}\n"
+    );
     write_atomic(&save_dir.join("barlo_config.json"), text.as_bytes())
+}
+
+/// Enable/disable the mod's action-command capability while preserving the
+/// existing state-watch settings.
+pub fn set_mod_actions_allowed(save_dir: &Path, allow_actions: bool) -> Result<()> {
+    let (enabled, _, poll) = read_mod_config(save_dir);
+    write_mod_config_full(save_dir, enabled, allow_actions, poll)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

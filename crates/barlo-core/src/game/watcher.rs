@@ -31,6 +31,12 @@ pub struct StateEnvelope {
     pub profile: Option<String>,
     #[serde(default)]
     pub game_version: Option<String>,
+    #[serde(default)]
+    pub mod_version: Option<String>,
+    #[serde(default)]
+    pub action_protocol: Option<u32>,
+    #[serde(default)]
+    pub mod_sig: Option<String>,
     pub state: Value,
 }
 
@@ -118,6 +124,18 @@ pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
             ts,
             profile,
             game_version,
+            mod_version: obj
+                .get("mod_version")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            action_protocol: obj
+                .get("action_protocol")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            mod_sig: obj
+                .get("mod_sig")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             state,
         }
     } else {
@@ -141,6 +159,18 @@ pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
                 _ => None,
             }),
             game_version,
+            mod_version: obj
+                .get("mod_version")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            action_protocol: obj
+                .get("action_protocol")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            mod_sig: obj
+                .get("mod_sig")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             state: value,
         }
     };

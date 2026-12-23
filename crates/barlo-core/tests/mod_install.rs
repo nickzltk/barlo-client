@@ -35,7 +35,7 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
     let paths = test_paths(&game_dir, &save_dir);
 
     let report = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
-    assert_eq!(report.mod_version, "0.1.1");
+    assert_eq!(report.mod_version, "0.2.0");
     assert_eq!(report.lovely_version, "0.10.0");
     assert!(!report.lovely_reused);
     assert_eq!(
@@ -48,6 +48,7 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
         "lovely.toml",
         "main.lua",
         "src/state.lua",
+        "src/act.lua",
         "src/json.lua",
         "src/config.lua",
         "mod.json",
@@ -75,6 +76,8 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
     write_mod_config(&save_dir, false, 400).unwrap();
     std::fs::write(save_dir.join("barlo_state.json"), b"{}").unwrap();
     std::fs::write(save_dir.join("barlo_state.lock"), b"1").unwrap();
+    std::fs::write(save_dir.join("barlo_cmd.json"), b"{}").unwrap();
+    std::fs::write(save_dir.join("barlo_cmd_ack.json"), b"{}").unwrap();
     std::fs::create_dir_all(paths.mods_dir.join("lovely/log")).unwrap();
     std::fs::write(paths.mods_dir.join("lovely/log/lovely.log"), b"log").unwrap();
     let changed = uninstall_mod(&paths, &app_data).unwrap();
@@ -84,10 +87,36 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
     assert!(!save_dir.join("barlo_config.json").exists());
     assert!(!save_dir.join("barlo_state.json").exists());
     assert!(!save_dir.join("barlo_state.lock").exists());
+    assert!(!save_dir.join("barlo_cmd.json").exists());
+    assert!(!save_dir.join("barlo_cmd_ack.json").exists());
     assert!(!paths.mods_dir.join("lovely").exists());
     assert!(!paths.mods_dir.exists());
     assert!(!app_data.join("barlo_mod_manifest.json").exists());
     assert!(!mod_health(&paths, &app_data).installed);
+}
+
+#[test]
+fn config_writes_preserve_allow_actions_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let save_dir = dir.path().join("save");
+    std::fs::create_dir_all(&save_dir).unwrap();
+    barlo_core::game::install::write_mod_config_full(&save_dir, true, true, 300).unwrap();
+    let (enabled, allow, poll) = barlo_core::game::install::read_mod_config(&save_dir);
+    assert!(enabled);
+    assert!(allow);
+    assert_eq!(poll, 300);
+    // Updating watch settings keeps the action permission.
+    write_mod_config(&save_dir, false, 450).unwrap();
+    let (enabled, allow, poll) = barlo_core::game::install::read_mod_config(&save_dir);
+    assert!(!enabled);
+    assert!(allow);
+    assert_eq!(poll, 450);
+    // Disabling actions preserves watch settings.
+    barlo_core::game::install::set_mod_actions_allowed(&save_dir, false).unwrap();
+    let (enabled, allow, poll) = barlo_core::game::install::read_mod_config(&save_dir);
+    assert!(!enabled);
+    assert!(!allow);
+    assert_eq!(poll, 450);
 }
 
 #[test]

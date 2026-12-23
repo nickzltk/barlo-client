@@ -7,9 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use barlo_core::autoplay::{
+    ACTION_PROTOCOL_VERSION, ActionAck, ActionCommand, ExpectedState, ReorderMemory, cash_out_move,
+    mod_supports_actions, plan_recommendation,
+};
 use barlo_core::game::install::{
     LOVELY_VERSION, ModHealth, bundled_mod_hash, install_mod, managed_files as list_managed_files,
-    mod_health, uninstall_mod, write_mod_config,
+    mod_health, set_mod_actions_allowed, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
 use barlo_core::game::{
@@ -49,6 +53,9 @@ struct Latest {
     stale: bool,
     fingerprint: String,
     decision_fingerprint: String,
+    mod_version: Option<String>,
+    action_protocol: Option<u32>,
+    mod_sig: Option<String>,
     error: Option<String>,
 }
 
@@ -72,7 +79,70 @@ struct Inner {
     pending_updates: Mutex<Vec<ModelUpdate>>,
     engine: Mutex<Option<CachedEngine>>,
     downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    autoplay: Mutex<AutoplayController>,
     shutdown: AtomicBool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PlayMode {
+    #[default]
+    Ask,
+    Play,
+}
+
+#[derive(Clone, Debug)]
+struct InFlight {
+    id: u64,
+    expected_fingerprint: String,
+    sent_ms: u64,
+    label: String,
+    ack_received: bool,
+    post_state_seen: bool,
+}
+
+struct AutoplayController {
+    mode: PlayMode,
+    auto: bool,
+    status: String,
+    message: Option<String>,
+    in_flight: Option<InFlight>,
+    last_action: Option<String>,
+    last_error: Option<String>,
+    action_count: u64,
+    next_id: u64,
+    reorder_memory: ReorderMemory,
+}
+
+impl Default for AutoplayController {
+    fn default() -> Self {
+        Self {
+            mode: PlayMode::Ask,
+            auto: false,
+            status: "idle".into(),
+            message: None,
+            in_flight: None,
+            last_action: None,
+            last_error: None,
+            action_count: 0,
+            next_id: 1,
+            reorder_memory: ReorderMemory::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct AutoplayStatus {
+    mode: PlayMode,
+    auto: bool,
+    status: String,
+    message: Option<String>,
+    busy: bool,
+    in_flight: bool,
+    can_act: bool,
+    last_action: Option<String>,
+    last_error: Option<String>,
+    action_count: u64,
 }
 
 #[derive(Clone)]
@@ -106,7 +176,7 @@ impl Inner {
             _ => detect_paths(None),
         };
         let store = ModelStore::new(data_dir.join("models"));
-        Ok(Self {
+        let inner = Self {
             data_dir,
             log,
             store,
@@ -121,8 +191,13 @@ impl Inner {
             pending_updates: Mutex::new(Vec::new()),
             engine: Mutex::new(None),
             downloads: Mutex::new(HashMap::new()),
+            autoplay: Mutex::new(AutoplayController::default()),
             shutdown: AtomicBool::new(false),
-        })
+        };
+        if let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) {
+            cleanup_autoplay_files(&paths);
+        }
+        Ok(inner)
     }
 
     fn save_settings(&self) -> Result<(), String> {
@@ -166,6 +241,10 @@ struct StateView {
     stale: bool,
     fingerprint: Option<String>,
     decision_fingerprint: Option<String>,
+    mod_version: Option<String>,
+    action_protocol: Option<u32>,
+    mod_sig: Option<String>,
+    can_act: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -347,6 +426,10 @@ fn state_view(inner: &Inner) -> StateView {
                 stale: l.stale,
                 fingerprint: Some(l.fingerprint),
                 decision_fingerprint: Some(l.decision_fingerprint),
+                can_act: mod_supports_actions(l.mod_version.as_deref(), l.action_protocol),
+                mod_version: l.mod_version,
+                action_protocol: l.action_protocol,
+                mod_sig: l.mod_sig,
             }
         }
         None => StateView {
@@ -361,6 +444,10 @@ fn state_view(inner: &Inner) -> StateView {
             stale: false,
             fingerprint: None,
             decision_fingerprint: None,
+            mod_version: None,
+            action_protocol: None,
+            mod_sig: None,
+            can_act: false,
         },
     }
 }
@@ -370,6 +457,294 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn command_path(paths: &GamePaths) -> PathBuf {
+    paths.save_dir.join("barlo_cmd.json")
+}
+
+fn ack_path(paths: &GamePaths) -> PathBuf {
+    paths.save_dir.join("barlo_cmd_ack.json")
+}
+
+fn cleanup_autoplay_files(paths: &GamePaths) {
+    let _ = std::fs::remove_file(command_path(paths));
+    let _ = std::fs::remove_file(ack_path(paths));
+    if paths.save_dir.join("barlo_config.json").is_file() {
+        let _ = set_mod_actions_allowed(&paths.save_dir, false);
+    }
+}
+
+fn write_json_atomic(path: &std::path::Path, value: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("barlo-tmp");
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn read_ack(paths: &GamePaths) -> Option<ActionAck> {
+    let bytes = std::fs::read(ack_path(paths)).ok()?;
+    serde_json::from_slice::<ActionAck>(&bytes).ok()
+}
+
+fn autoplay_status(inner: &Inner) -> AutoplayStatus {
+    let ctl = match inner.autoplay.lock() {
+        Ok(c) => c,
+        Err(_) => {
+            return AutoplayStatus {
+                mode: PlayMode::Ask,
+                auto: false,
+                status: "stopped".into(),
+                message: Some("Internal autoplay state error.".into()),
+                busy: false,
+                in_flight: false,
+                can_act: false,
+                last_action: None,
+                last_error: Some("autoplay lock poisoned".into()),
+                action_count: 0,
+            };
+        }
+    };
+    let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+    let can_act = latest.as_ref().is_some_and(|l| {
+        mod_supports_actions(l.mod_version.as_deref(), l.action_protocol) && l.mod_sig.is_some()
+    });
+    AutoplayStatus {
+        mode: ctl.mode,
+        auto: ctl.auto,
+        status: ctl.status.clone(),
+        message: ctl.message.clone(),
+        busy: ctl.in_flight.is_some() || ctl.status == "thinking",
+        in_flight: ctl.in_flight.is_some(),
+        can_act,
+        last_action: ctl.last_action.clone(),
+        last_error: ctl.last_error.clone(),
+        action_count: ctl.action_count,
+    }
+}
+
+fn autoplay_fail(inner: &Inner, ctl: &mut AutoplayController, msg: String) {
+    ctl.auto = false;
+    ctl.status = "stopped".into();
+    ctl.message = Some(msg.clone());
+    ctl.last_error = Some(msg.clone());
+    ctl.in_flight = None;
+    inner.log.log("warn", &format!("autoplay stopped: {msg}"));
+}
+
+fn execute_cycle(
+    inner: &Inner,
+    paths: &GamePaths,
+    latest: &Latest,
+    ctl: &mut AutoplayController,
+) -> Result<(), String> {
+    if latest.stale {
+        return Err("Game state is stale — waiting for Balatro to update.".into());
+    }
+    if !mod_supports_actions(latest.mod_version.as_deref(), latest.action_protocol)
+        || latest.mod_sig.is_none()
+    {
+        return Err(
+            "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup."
+                .into(),
+        );
+    }
+    if latest.summary.phase == "game_over" || latest.summary.run_won {
+        return Err("Run complete — no moves to play.".into());
+    }
+
+    let plan = if latest.summary.phase == "round_eval" {
+        cash_out_move(&latest.summary, &latest.input).map_err(|e| e.to_string())?
+    } else {
+        ctl.status = "thinking".into();
+        ctl.message = Some("Thinking…".into());
+        let rec = recommend_for_latest(inner, latest).map_err(|(_, msg)| msg)?;
+        let still_current = inner
+            .latest
+            .lock()
+            .ok()
+            .and_then(|l| l.clone())
+            .is_some_and(|l| l.fingerprint == latest.fingerprint);
+        if !still_current {
+            ctl.status = "idle".into();
+            ctl.message = None;
+            return Ok(());
+        }
+        ctl.reorder_memory.observe(&latest.summary);
+        plan_recommendation(
+            &rec,
+            &latest.summary,
+            &latest.input,
+            &mut ctl.reorder_memory,
+        )
+        .map_err(|e| e.to_string())?
+    };
+
+    let _ = std::fs::remove_file(ack_path(paths));
+    set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
+
+    let id = ctl.next_id;
+    ctl.next_id += 1;
+    let now = now_ms();
+    let command = ActionCommand {
+        protocol: ACTION_PROTOCOL_VERSION,
+        id,
+        ts_ms: now,
+        action: plan.play.clone(),
+        expected: Some(ExpectedState {
+            seq: Some(latest.seq),
+            fingerprint: Some(latest.fingerprint.clone()),
+            mod_sig: latest.mod_sig.clone(),
+            phase: latest.summary.phase.clone(),
+        }),
+        note: Some(plan.action.label.clone()),
+    };
+    write_json_atomic(&command_path(paths), &command)?;
+    let label = plan.action.label.clone();
+    ctl.in_flight = Some(InFlight {
+        id,
+        expected_fingerprint: latest.fingerprint.clone(),
+        sent_ms: now,
+        label: label.clone(),
+        ack_received: false,
+        post_state_seen: false,
+    });
+    ctl.status = "playing".into();
+    ctl.message = Some(format!("Playing {label}"));
+    ctl.last_error = None;
+    inner.log.log(
+        "info",
+        &format!(
+            "autoplay command id={id} action={} picks={:?} label={label}",
+            plan.action.action, plan.action.picks
+        ),
+    );
+    Ok(())
+}
+
+fn autoplay_tick(inner: &Arc<Inner>) {
+    let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) else {
+        return;
+    };
+    let mut ctl = match inner.autoplay.lock() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+
+    if let Some(mut flight) = ctl.in_flight.take() {
+        let now = now_ms();
+        if !flight.ack_received
+            && let Some(ack) = read_ack(&paths)
+            && ack.id == flight.id
+        {
+            let _ = std::fs::remove_file(ack_path(&paths));
+            if ack.ok {
+                flight.ack_received = true;
+            } else {
+                let _ = std::fs::remove_file(command_path(&paths));
+                let msg = ack
+                    .error
+                    .unwrap_or_else(|| "companion mod rejected the action".into());
+                autoplay_fail(inner, &mut ctl, msg);
+                return;
+            }
+        }
+        let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+        if let Some(l) = &latest
+            && l.fingerprint != flight.expected_fingerprint
+        {
+            flight.post_state_seen = true;
+        }
+        if flight.ack_received && flight.post_state_seen {
+            ctl.last_action = Some(flight.label.clone());
+            ctl.action_count += 1;
+            ctl.last_error = None;
+            ctl.status = "idle".into();
+            ctl.message = Some(format!("Played {}", flight.label));
+            inner.log.log(
+                "info",
+                &format!(
+                    "autoplay action complete: {} ({} total)",
+                    flight.label, ctl.action_count
+                ),
+            );
+            return;
+        }
+        if !flight.ack_received && now.saturating_sub(flight.sent_ms) > 5000 {
+            let _ = std::fs::remove_file(command_path(&paths));
+            autoplay_fail(
+                inner,
+                &mut ctl,
+                "Companion mod did not acknowledge the action. Reinstall/update the companion mod in Setup.".into(),
+            );
+            return;
+        }
+        if now.saturating_sub(flight.sent_ms) > 20000 {
+            let _ = std::fs::remove_file(command_path(&paths));
+            autoplay_fail(
+                inner,
+                &mut ctl,
+                "Action timed out waiting for the game state to change.".into(),
+            );
+            return;
+        }
+        ctl.in_flight = Some(flight);
+        return;
+    }
+
+    if ctl.mode != PlayMode::Play {
+        ctl.status = "idle".into();
+        return;
+    }
+    if !ctl.auto {
+        if matches!(ctl.status.as_str(), "thinking" | "playing" | "waiting") {
+            ctl.status = "idle".into();
+        }
+        return;
+    }
+
+    let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+    let Some(latest) = latest else {
+        ctl.status = "waiting".into();
+        ctl.message = Some("Waiting for game state…".into());
+        return;
+    };
+    if latest.stale {
+        autoplay_fail(
+            inner,
+            &mut ctl,
+            "Game state is stale — autoplay stopped.".into(),
+        );
+        return;
+    }
+    if !mod_supports_actions(latest.mod_version.as_deref(), latest.action_protocol)
+        || latest.mod_sig.is_none()
+    {
+        autoplay_fail(
+            inner,
+            &mut ctl,
+            "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup."
+                .into(),
+        );
+        return;
+    }
+    if latest.summary.phase == "game_over" || latest.summary.run_won {
+        autoplay_fail(inner, &mut ctl, "Run complete — autoplay stopped.".into());
+        return;
+    }
+    if let Err(msg) = execute_cycle(inner, &paths, &latest, &mut ctl) {
+        autoplay_fail(inner, &mut ctl, msg);
+    }
+}
+
+fn autoplay_loop(inner: Arc<Inner>) {
+    while !inner.shutdown.load(Ordering::Relaxed) {
+        autoplay_tick(&inner);
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn watcher_loop(inner: Arc<Inner>) {
@@ -458,6 +833,9 @@ fn watcher_loop(inner: Arc<Inner>) {
                                 stale,
                                 fingerprint,
                                 decision_fingerprint,
+                                mod_version: envelope.mod_version.clone(),
+                                action_protocol: envelope.action_protocol,
+                                mod_sig: envelope.mod_sig.clone(),
                                 error: None,
                             };
                             *inner.latest.lock().expect("latest lock") = Some(latest);
@@ -766,6 +1144,14 @@ fn set_game_dir(state: State<'_, AppState>, path: Option<String>) -> Result<Path
     }
     inner.save_settings()?;
     *inner.paths.lock().map_err(|_| "paths lock".to_string())? = Some(paths.clone());
+    cleanup_autoplay_files(&paths);
+    if let Ok(mut ctl) = inner.autoplay.lock() {
+        ctl.in_flight = None;
+        ctl.mode = PlayMode::Ask;
+        ctl.auto = false;
+        ctl.status = "idle".into();
+        ctl.message = None;
+    }
     inner.log.log(
         "info",
         &format!(
@@ -1136,6 +1522,103 @@ fn select_model(
     Ok(())
 }
 
+fn recommend_for_latest(
+    inner: &Inner,
+    latest: &Latest,
+) -> std::result::Result<Recommendation, (String, String)> {
+    let registry = inner.registry.lock().ok().and_then(|r| r.clone());
+    let settings = inner.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    let Some((model_id, revision, display, model_dir)) =
+        effective_selection(&inner.store, &settings, registry.as_ref())
+    else {
+        return Err((
+            "no_model".into(),
+            "No model installed yet. Download one in the Models tab.".into(),
+        ));
+    };
+
+    // Load/cached engine. A model is verified against its ready marker (and
+    // registry entry, when present) before its files are loaded from disk.
+    let engine = {
+        let mut cache = match inner.engine.lock() {
+            Ok(c) => c,
+            Err(_) => {
+                return Err((
+                    "inference_failed".into(),
+                    "Internal engine lock error.".into(),
+                ));
+            }
+        };
+        let key = (model_id.clone(), revision.clone(), model_dir.clone());
+        if let Some(cached) = cache.as_ref()
+            && cached.key == key
+        {
+            cached.engine.clone()
+        } else {
+            let verified =
+                match inner
+                    .store
+                    .verify_ready_revision(&model_id, &revision, registry.as_ref())
+                {
+                    Ok(verified) => verified,
+                    Err(e) => {
+                        inner.log.log(
+                        "warn",
+                        &format!(
+                            "model verification failed before load: {model_id} @ {revision}: {e}"
+                        ),
+                    );
+                        return Err((
+                            "model_load_failed".into(),
+                            format!("Model files failed verification: {e}"),
+                        ));
+                    }
+                };
+            inner.log.log(
+                "info",
+                &format!(
+                    "model verified before load: {} @ {} sha256={} bytes={}",
+                    verified.model_id, verified.revision, verified.sha256, verified.bytes
+                ),
+            );
+            match CandleEngine::load(&verified.path) {
+                Ok(e) => {
+                    let e = Arc::new(e);
+                    *cache = Some(CachedEngine {
+                        key,
+                        engine: e.clone(),
+                    });
+                    e
+                }
+                Err(e) => {
+                    return Err(("model_load_failed".into(), e.to_string()));
+                }
+            }
+        }
+    };
+
+    match engine.recommend(&latest.input, &model_id, &display) {
+        Ok(mut rec) => {
+            rec.state.highlighted = rec
+                .action
+                .picks
+                .iter()
+                .filter(|&&p| p >= 0)
+                .map(|&p| p as usize)
+                .collect();
+            inner.log.log(
+                "info",
+                &format!(
+                    "recommendation: action={} picks={:?} in {:.1} ms",
+                    rec.action.action, rec.action.picks, rec.inference_ms
+                ),
+            );
+            Ok(rec)
+        }
+        Err(e) => Err(("inference_failed".into(), e.to_string())),
+    }
+}
+
 #[tauri::command]
 fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
     let inner = &state.inner;
@@ -1172,118 +1655,143 @@ fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
             }),
         };
     };
-    let registry = inner.registry.lock().ok().and_then(|r| r.clone());
-    let settings = inner.settings.lock().map(|s| s.clone()).unwrap_or_default();
-    let Some((model_id, revision, display, model_dir)) =
-        effective_selection(&inner.store, &settings, registry.as_ref())
-    else {
-        return AskResponse {
+    match recommend_for_latest(inner, &latest) {
+        Ok(rec) => AskResponse {
+            ok: true,
+            recommendation: Some(rec),
+            error_kind: None,
+            error: None,
+        },
+        Err((kind, message)) => AskResponse {
             ok: false,
             recommendation: None,
-            error_kind: Some("no_model".into()),
-            error: Some("No model installed yet. Download one in the Models tab.".into()),
-        };
-    };
-
-    // Load/cached engine. A model is verified against its ready marker (and
-    // registry entry, when present) before its files are loaded from disk.
-    let engine = {
-        let mut cache = match inner.engine.lock() {
-            Ok(c) => c,
-            Err(_) => {
-                return AskResponse {
-                    ok: false,
-                    recommendation: None,
-                    error_kind: Some("inference_failed".into()),
-                    error: Some("Internal engine lock error.".into()),
-                };
-            }
-        };
-        let key = (model_id.clone(), revision.clone(), model_dir.clone());
-        if let Some(cached) = cache.as_ref()
-            && cached.key == key
-        {
-            cached.engine.clone()
-        } else {
-            let verified =
-                match inner
-                    .store
-                    .verify_ready_revision(&model_id, &revision, registry.as_ref())
-                {
-                    Ok(verified) => verified,
-                    Err(e) => {
-                        inner.log.log(
-                        "warn",
-                        &format!(
-                            "model verification failed before load: {model_id} @ {revision}: {e}"
-                        ),
-                    );
-                        return AskResponse {
-                            ok: false,
-                            recommendation: None,
-                            error_kind: Some("model_load_failed".into()),
-                            error: Some(format!("Model files failed verification: {e}")),
-                        };
-                    }
-                };
-            inner.log.log(
-                "info",
-                &format!(
-                    "model verified before load: {} @ {} sha256={} bytes={}",
-                    verified.model_id, verified.revision, verified.sha256, verified.bytes
-                ),
-            );
-            match CandleEngine::load(&verified.path) {
-                Ok(e) => {
-                    let e = Arc::new(e);
-                    *cache = Some(CachedEngine {
-                        key,
-                        engine: e.clone(),
-                    });
-                    e
-                }
-                Err(e) => {
-                    return AskResponse {
-                        ok: false,
-                        recommendation: None,
-                        error_kind: Some("model_load_failed".into()),
-                        error: Some(e.to_string()),
-                    };
-                }
-            }
-        }
-    };
-
-    match engine.recommend(&latest.input, &model_id, &display) {
-        Ok(mut rec) => {
-            rec.state.highlighted = rec
-                .action
-                .picks
-                .iter()
-                .filter(|&&p| p >= 0)
-                .map(|&p| p as usize)
-                .collect();
-            inner.log.log(
-                "info",
-                &format!(
-                    "recommendation: action={} picks={:?} in {:.1} ms",
-                    rec.action.action, rec.action.picks, rec.inference_ms
-                ),
-            );
-            AskResponse {
-                ok: true,
-                recommendation: Some(rec),
-                error_kind: None,
-                error: None,
-            }
-        }
-        Err(e) => AskResponse {
-            ok: false,
-            recommendation: None,
-            error_kind: Some("inference_failed".into()),
-            error: Some(e.to_string()),
+            error_kind: Some(kind),
+            error: Some(message),
         },
     }
+}
+
+#[tauri::command]
+fn get_autoplay_status(state: State<'_, AppState>) -> AutoplayStatus {
+    autoplay_status(&state.inner)
+}
+
+#[tauri::command]
+fn play_move(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
+    let inner = &state.inner;
+    let paths = require_paths(inner)?;
+    let latest = inner
+        .latest
+        .lock()
+        .ok()
+        .and_then(|l| l.clone())
+        .ok_or_else(|| "Waiting for game state…".to_string())?;
+    let mut ctl = inner
+        .autoplay
+        .lock()
+        .map_err(|_| "autoplay lock poisoned".to_string())?;
+    if ctl.in_flight.is_some() {
+        return Err("An action is already in progress.".into());
+    }
+    if ctl.mode != PlayMode::Play {
+        return Err("Switch to Barlo plays first.".into());
+    }
+    if let Err(msg) = execute_cycle(inner, &paths, &latest, &mut ctl) {
+        autoplay_fail(inner, &mut ctl, msg.clone());
+        return Err(msg);
+    }
+    drop(ctl);
+    Ok(autoplay_status(inner))
+}
+
+#[tauri::command]
+fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplayStatus, String> {
+    let inner = &state.inner;
+    let paths = require_paths(inner)?;
+    let new_mode = match mode.as_str() {
+        "ask" => PlayMode::Ask,
+        "play" => PlayMode::Play,
+        other => return Err(format!("unknown play mode {other:?}")),
+    };
+    let mut ctl = inner
+        .autoplay
+        .lock()
+        .map_err(|_| "autoplay lock poisoned".to_string())?;
+    if new_mode == PlayMode::Play {
+        if ctl.mode != PlayMode::Play {
+            let _ = std::fs::remove_file(command_path(&paths));
+            let _ = std::fs::remove_file(ack_path(&paths));
+        }
+        ctl.mode = PlayMode::Play;
+        ctl.status = "idle".into();
+        ctl.message = None;
+        ctl.last_error = None;
+        set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
+        inner.log.log("info", "play mode: Barlo plays");
+    } else {
+        let had_flight = ctl.in_flight.take().is_some();
+        ctl.mode = PlayMode::Ask;
+        ctl.auto = false;
+        ctl.status = "idle".into();
+        ctl.message = None;
+        ctl.last_error = None;
+        let _ = std::fs::remove_file(command_path(&paths));
+        let _ = std::fs::remove_file(ack_path(&paths));
+        set_mod_actions_allowed(&paths.save_dir, false).map_err(|e| e.to_string())?;
+        if had_flight {
+            inner
+                .log
+                .log("warn", "switched to Ask mode while an action was in flight");
+        }
+        inner.log.log("info", "play mode: Ask Barlo");
+    }
+    drop(ctl);
+    Ok(autoplay_status(inner))
+}
+
+#[tauri::command]
+fn set_auto_play(state: State<'_, AppState>, auto: bool) -> Result<AutoplayStatus, String> {
+    let inner = &state.inner;
+    let mut ctl = inner
+        .autoplay
+        .lock()
+        .map_err(|_| "autoplay lock poisoned".to_string())?;
+    if auto && ctl.mode != PlayMode::Play {
+        return Err("Switch to Barlo plays first.".into());
+    }
+    ctl.auto = auto;
+    if auto {
+        ctl.status = "idle".into();
+        ctl.message = None;
+        ctl.last_error = None;
+    } else if ctl.in_flight.is_none() {
+        ctl.status = "idle".into();
+        ctl.message = Some("Auto-play off.".into());
+    }
+    drop(ctl);
+    Ok(autoplay_status(inner))
+}
+
+#[tauri::command]
+fn stop_autoplay(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
+    let inner = &state.inner;
+    let paths = require_paths(inner)?;
+    let mut ctl = inner
+        .autoplay
+        .lock()
+        .map_err(|_| "autoplay lock poisoned".to_string())?;
+    ctl.in_flight = None;
+    ctl.mode = PlayMode::Ask;
+    ctl.auto = false;
+    ctl.status = "stopped".into();
+    ctl.message = Some("Stopped.".into());
+    ctl.last_error = None;
+    let _ = std::fs::remove_file(command_path(&paths));
+    let _ = std::fs::remove_file(ack_path(&paths));
+    set_mod_actions_allowed(&paths.save_dir, false).map_err(|e| e.to_string())?;
+    inner.log.log("info", "autoplay stopped by user");
+    drop(ctl);
+    Ok(autoplay_status(inner))
 }
 
 #[tauri::command]
@@ -1362,6 +1870,8 @@ pub fn run() {
             let handle = app.handle().clone();
             let watcher_inner = inner.clone();
             std::thread::spawn(move || watcher_loop(watcher_inner));
+            let autoplay_inner = inner.clone();
+            std::thread::spawn(move || autoplay_loop(autoplay_inner));
             // Fetch the registry in the background so startup stays instant
             // and offline launches use the cached copy.
             let registry_inner = inner.clone();
@@ -1387,6 +1897,11 @@ pub fn run() {
             delete_model,
             select_model,
             ask_barlo,
+            get_autoplay_status,
+            play_move,
+            set_play_mode,
+            set_auto_play,
+            stop_autoplay,
             open_url,
             set_mod_config,
             get_logs,

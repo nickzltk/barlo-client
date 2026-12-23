@@ -20,6 +20,7 @@ fn companion_mod_lua_files_load() {
         "mod/barlo-client/src/config.lua",
         "mod/barlo-client/src/json.lua",
         "mod/barlo-client/src/state.lua",
+        "mod/barlo-client/src/act.lua",
     ] {
         let status = Command::new("luajit")
             .arg("-e")
@@ -43,10 +44,13 @@ fn companion_mod_lua_files_load() {
       assert(type(B.is_settled) == 'function')
       local cfg = dofile('mod/barlo-client/src/config.lua')
       assert(cfg.enabled == true)
+      assert(cfg.allow_actions == false)
       local json = require('barlo_client_json')
       local enc = json.encode({seq = 1, state = {a = true}})
       assert(enc:find('"seq":1', 1, true))
       assert(enc:find('"state":{"a":true}', 1, true))
+      local dec = json.decode('{"protocol":1,"id":2,"action":{"type":"cash_out"}}')
+      assert(dec.protocol == 1 and dec.id == 2 and dec.action.type == 'cash_out')
       -- state helpers must not crash before a run exists
       assert(B.quiet_now() == false)
       assert(B.is_settled() == false)
@@ -60,6 +64,164 @@ fn companion_mod_lua_files_load() {
     assert!(
         out.status.success(),
         "lua smoke failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn companion_mod_action_module_validates_and_orders_cards() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ok = Command::new("luajit")
+        .arg("-v")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("luajit not installed — skipping Lua action-module test");
+        return;
+    }
+    let script = r#"
+      package.preload['barlo_client_json'] = function()
+        return dofile('mod/barlo-client/src/json.lua')
+      end
+      package.preload['barlo_client_state'] = function()
+        return dofile('mod/barlo-client/src/state.lua')
+      end
+      package.path = 'mod/barlo-client/src/?.lua;' .. package.path
+      local A = dofile('mod/barlo-client/src/act.lua')
+
+      local function card(key, center, sort_id)
+        return {
+          key = key, sort_id = sort_id or 1,
+          config = { center_key = center or key },
+          ability = {},
+          highlighted = false,
+        }
+      end
+      local function area(cards)
+        return {
+          cards = cards,
+          unhighlight_all = function(self)
+            for _, c in ipairs(self.cards) do c.highlighted = false end
+            self.highlighted = {}
+          end,
+          add_to_highlighted = function(self, c)
+            c.highlighted = true
+            self.highlighted = self.highlighted or {}
+            self.highlighted[#self.highlighted + 1] = c
+          end,
+          set_ranks = function(self) self.ranked = true end,
+        }
+      end
+      local calls = {}
+      G = {
+        STATES = {
+          SELECTING_HAND = 1, SHOP = 2, BLIND_SELECT = 3, ROUND_EVAL = 4,
+          TAROT_PACK = 5, PLANET_PACK = 6, SPECTRAL_PACK = 7,
+          STANDARD_PACK = 8, BUFFOON_PACK = 9, GAME_OVER = 10,
+        },
+        STATE = 1,
+        GAME = {
+          round_resets = { ante = 1, blind_choices = { Small = 'bl_small' } },
+          round = 1, dollars = 4, chips = 0, blind_on_deck = 'Small',
+          current_round = { hands_left = 4, discards_left = 3 },
+          blind = { name = 'Small' }, pack_choices = 1,
+        },
+        hand = area({ card('A', 'c_base', 1), card('B', 'c_base', 2), card('C', 'c_base', 3) }),
+        jokers = area({ card('J1', 'j_a', 10), card('J2', 'j_b', 11), card('J3', 'j_c', 12) }),
+        consumeables = area({ card('Death', 'c_death', 20) }),
+        shop_jokers = area({ card('Shop1', 'j_x', 30) }),
+        shop_vouchers = area({ card('Voucher', 'v_x', 31) }),
+        shop_booster = area({ card('Pack', 'p_x', 32) }),
+        pack_cards = area({ card('PackCard', 'j_y', 33) }),
+        P_BLINDS = { bl_small = { name = 'Small' } },
+        blind_select_opts = { small = {} },
+        FUNCS = {},
+      }
+      local function fn(name)
+        return function(...) calls[#calls + 1] = { name = name, args = { ... } }; return true end
+      end
+      for _, name in ipairs({
+        'select_blind', 'skip_blind', 'reroll_boss', 'play_cards_from_highlighted',
+        'discard_cards_from_highlighted', 'use_card', 'sell_card', 'buy_from_shop',
+        'reroll_shop', 'toggle_shop', 'cash_out', 'skip_booster',
+      }) do G.FUNCS[name] = fn(name) end
+
+      -- Ordered play: cards {2,1} must reorder B before A in hand.
+      local prep = A.prepare({ type = 'play', cards = { 2, 1 } })
+      assert(G.hand.cards[1].key == 'B' and G.hand.cards[2].key == 'A')
+      assert(#G.hand.highlighted == 2)
+      assert(prep.needs_settle == true)
+      A.execute(prep)
+      assert(calls[#calls].name == 'play_cards_from_highlighted')
+
+      -- Forced card must be included.
+      G.hand.cards = { card('A', 'c_base', 1), card('B', 'c_base', 2) }
+      G.hand.cards[1].ability.forced_selection = true
+      G.hand = area(G.hand.cards)
+      local ok, err = pcall(A.prepare, { type = 'play', cards = { 2 } })
+      assert(not ok, 'forced card omission should fail')
+      local ok2 = pcall(A.prepare, { type = 'play', cards = { 1, 2 } })
+      assert(ok2)
+
+      -- Death source before target reorders hand and highlights the right pair.
+      G.hand = area({ card('A', 'c_base', 1), card('B', 'c_base', 2), card('C', 'c_base', 3) })
+      local dprep = A.prepare({ type = 'use', index = 1, cards = { 1, 3 } })
+      assert(G.hand.cards[1].key == 'C' and G.hand.cards[2].key == 'A' and G.hand.cards[3].key == 'B')
+      assert(#G.hand.highlighted == 2)
+      A.execute(dprep)
+      assert(calls[#calls].name == 'use_card')
+
+      -- Reorder jokers direct permutation.
+      local rprep = A.prepare({ type = 'reorder_jokers', order = { 3, 1, 2 } })
+      A.execute(rprep)
+      assert(G.jokers.cards[1].key == 'J3' and G.jokers.cards[2].key == 'J1' and G.jokers.cards[3].key == 'J2')
+      local same_ok = pcall(A.prepare, { type = 'reorder_jokers', order = { 1, 2, 3 } })
+      assert(not same_ok)
+
+      -- Phase and bounds fail closed.
+      G.STATE = G.STATES.SHOP
+      assert(not pcall(A.prepare, { type = 'play', cards = { 1 } }))
+      G.STATE = G.STATES.ROUND_EVAL
+      local cprep = A.prepare({ type = 'cash_out' })
+      A.execute(cprep)
+      assert(calls[#calls].name == 'cash_out')
+      assert(not pcall(A.prepare, { type = 'buy', index = 9 }))
+    "#;
+    let out = Command::new("luajit")
+        .arg("-e")
+        .arg(script)
+        .current_dir(&root)
+        .output()
+        .expect("run luajit action test");
+    assert!(
+        out.status.success(),
+        "lua action test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+#[test]
+fn companion_mod_main_protocol_executes_and_acks_commands() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ok = Command::new("luajit")
+        .arg("-v")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("luajit not installed — skipping Lua protocol test");
+        return;
+    }
+    let out = Command::new("luajit")
+        .arg("crates/barlo-core/tests/lua/mod_protocol.lua")
+        .current_dir(&root)
+        .output()
+        .expect("run luajit protocol test");
+    assert!(
+        out.status.success(),
+        "lua protocol test failed: stdout={} stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

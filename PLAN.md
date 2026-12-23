@@ -42,8 +42,10 @@ A **desktop application** that:
 5. is **super non-technical**: download an installer, click, done. No
    terminal, no Python, no Rust, no manual file copying.
 
-**Non-goals for v1.0:** executing actions in the game ("let Barlo play"),
-search/overlays, mobile, training, saving/modifying runs.
+**Non-goals for v1.0 by default:** executing actions automatically (optional
+opt-in **Barlo plays** mode exists behind an explicit switch; see
+`docs/AUTOPLAY_PLAN.md`), search/overlays, mobile, training, saving/modifying
+runs.
 
 ### User story (acceptance target)
 
@@ -532,7 +534,8 @@ the explicit legacy v1 baseline. Golden parity fixtures live at
 1. **No admin rights.** Per-user install dirs; NSIS `RequestExecutionLevel
    user`.
 2. **Writes are limited to:** app data dir (`$APPDATA/barlo-client`),
-   Balatro save dir (the state files + `barlo_config.json`), and — only during explicit mod
+   Balatro save dir (the state files + `barlo_config.json`; in opt-in Barlo
+   plays mode also `barlo_cmd.json`/`barlo_cmd_ack.json`), and — only during explicit mod
    install — the game dir (`Mods/barlo-client/` and the Lovely
    injector files: `winmm.dll` on Windows, `liblovely.dylib`/`liblovely.so`
    elsewhere). Everything else is read-only.
@@ -547,11 +550,16 @@ the explicit legacy v1 baseline. Golden parity fixtures live at
    signature-verified with keys embedded in the app (§5.4.2). No other
    network traffic; no telemetry by default (opt-in anonymous "app version +
    model id" ping only).
-5. **No execution of game actions in v1** (advisor only). A future
-   "apply/auto-play" mode must be off by default and documented.
+5. **Execution of game actions is opt-in only.** Default mode is Ask Barlo
+   (advisor only). Barlo plays must be explicitly selected, defaults off each
+   launch, validates every action against the model action schema and current
+   state, and supports an always-available Stop. See `docs/AUTOPLAY_PLAN.md`.
 6. **Game state never leaves the machine.** Inference is local.
-7. **Mod is read-only:** it writes only its two state files in the save
-   dir; a hash of the mod folder is shown in the app's about box.
+7. **Mod is read-only unless Barlo plays is explicitly active:** normally it
+   writes only its state files in the save dir. With `allow_actions` enabled by
+   the app for Barlo plays, it accepts bounded one-shot whitelisted commands
+   (no arbitrary Lua, no unlock/save/eval/inject helpers) and acks them. A hash
+   of the mod folder is shown in the app's about box.
 8. **Lovely risk disclosure:** Lovely is a DLL loader placed in the game
    dir — exactly what the Balatro modding community uses, but it is still a
    game-folder modification. Pinned official version + checksum; one-line

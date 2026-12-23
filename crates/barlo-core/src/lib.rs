@@ -2,6 +2,7 @@
 //!
 //! The client is deliberately split so the core can be tested without a GUI:
 //!
+//! * [`autoplay`] — action planning/validation and the companion-mod action protocol.
 //! * [`game`] — locating Balatro, installing the read-only companion mod, and
 //!   reading/validating the state file it writes.
 //! * [`inference`] — turning a state dump into AnteZero's 8,282-float
@@ -10,6 +11,7 @@
 //!   per-revision local storage.
 //! * [`logging`] — small rotating file logger.
 
+pub mod autoplay;
 pub mod compat;
 pub mod game;
 pub mod inference;

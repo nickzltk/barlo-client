@@ -20,6 +20,19 @@ const S = {
   recJokerKey: null,
   recFlash: false,
   askError: null,
+  playMode: "ask",
+  autoplay: {
+    mode: "ask",
+    auto: false,
+    status: "idle",
+    message: null,
+    busy: false,
+    in_flight: false,
+    can_act: false,
+    last_action: null,
+    last_error: null,
+    action_count: 0,
+  },
   modelMenuOpen: false,
   deferRenderForAsk: false,
   jokerSeenContext: null,
@@ -209,14 +222,17 @@ function showToast(msg, kind) {
 
 async function loadInitial() {
   try {
-    const [info, dashboard, state] = await Promise.all([
+    const [info, dashboard, state, autoplay] = await Promise.all([
       invoke("get_app_info"),
       invoke("get_dashboard"),
       invoke("get_state"),
+      invoke("get_autoplay_status"),
     ]);
     S.info = info;
     S.dashboard = dashboard;
     S.state = state;
+    S.autoplay = autoplay || S.autoplay;
+    S.playMode = (autoplay && autoplay.mode) || "ask";
     updateJokerSeenMemory(state);
     installEventListeners();
     renderIfChanged();
@@ -257,6 +273,7 @@ async function loadState() {
     }
     let startedAuto = false;
     if (
+      S.playMode === "ask" &&
       S.autoAsk &&
       !S.busy.ask &&
       newDecision &&
@@ -275,6 +292,18 @@ async function loadState() {
     if (!startedAuto && !(S.busy.ask && S.deferRenderForAsk)) renderIfChanged();
   } catch (e) {
     // Ignore polling errors; next poll retries.
+  }
+}
+
+async function loadAutoplayStatus() {
+  try {
+    const before = JSON.stringify([S.playMode, S.autoplay]);
+    const st = await invoke("get_autoplay_status");
+    S.autoplay = st || S.autoplay;
+    S.playMode = (st && st.mode) || "ask";
+    if (JSON.stringify([S.playMode, S.autoplay]) !== before) renderIfChanged();
+  } catch (_) {
+    // Ignore transient polling errors.
   }
 }
 
@@ -483,7 +512,7 @@ const actions = {
     });
   },
   async ask() {
-    if (S.busy.ask) return;
+    if (S.busy.ask || S.playMode === "play") return;
     if (isRoundEvalState(S.state)) return;
     const askedDecision = decisionKey(S.state);
     const askedHand = handOrderKey(S.state);
@@ -525,6 +554,7 @@ const actions = {
       renderIfChanged(force);
       if (
         retry &&
+        S.playMode === "ask" &&
         S.autoAsk &&
         S.state &&
         S.state.status === "ready" &&
@@ -537,7 +567,82 @@ const actions = {
       }
     }
   },
-  toggleAutoAsk(checked) {
+  async setPlayMode(el) {
+    const mode = el.dataset.mode;
+    if (mode === "play" && !(S.state && S.state.can_act)) {
+      showToast("Barlo plays needs companion mod 0.2.0 or newer. Reinstall it in Setup.", "bad");
+      return;
+    }
+    await withBusy("mode", async () => {
+      try {
+        const st = await invoke("set_play_mode", { mode });
+        S.autoplay = st;
+        S.playMode = st.mode || mode;
+        if (S.playMode === "play") {
+          S.recommendation = null;
+          S.recKey = null;
+          S.recHandKey = null;
+          S.recJokerKey = null;
+          S.recFlash = false;
+          S.askError = null;
+          showToast("Barlo plays on. Press Play move or enable Auto.", "good");
+        } else {
+          S.askError = null;
+          showToast("Ask Barlo mode.", "good");
+        }
+        renderIfChanged(true);
+      } catch (e) {
+        showToast(String(e && e.message ? e.message : e), "bad");
+      }
+    });
+  },
+  async playMove() {
+    if (S.playMode !== "play" || S.busy.play) return;
+    await withBusy("play", async () => {
+      try {
+        const st = await invoke("play_move");
+        S.autoplay = st;
+        S.playMode = st.mode || "play";
+        S.askError = null;
+      } catch (e) {
+        const msg = String(e && e.message ? e.message : e);
+        S.askError = { kind: "error", message: msg };
+        showToast("Barlo plays: " + msg, "bad");
+        try {
+          S.autoplay = await invoke("get_autoplay_status");
+          S.playMode = S.autoplay.mode || S.playMode;
+        } catch (_) {
+          // ignore status refresh errors
+        }
+      }
+    });
+  },
+  async stopAutoplay() {
+    try {
+      const st = await invoke("stop_autoplay");
+      S.autoplay = st;
+      S.playMode = st.mode || "ask";
+      S.busy.play = false;
+      S.askError = null;
+      renderIfChanged(true);
+      showToast("Stopped Barlo plays.", "good");
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+    }
+  },
+  async toggleAutoAsk(checked) {
+    if (S.playMode === "play") {
+      try {
+        const st = await invoke("set_auto_play", { auto: !!checked });
+        S.autoplay = st;
+        S.playMode = st.mode || "play";
+        renderIfChanged(true);
+      } catch (e) {
+        showToast(String(e && e.message ? e.message : e), "bad");
+        renderIfChanged(true);
+      }
+      return;
+    }
     S.autoAsk = !!checked;
     try {
       localStorage.setItem("barlo-auto-ask", S.autoAsk ? "1" : "0");
@@ -953,10 +1058,14 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
 function recBoxHtml(rec, dash) {
   if (!rec) {
     const msg = isRoundEvalState(S.state)
-      ? "Round complete — press Cash Out in Balatro to continue."
-      : S.busy.ask
-        ? "Thinking…"
-        : "Press Ask Barlo to see what the model would do.";
+      ? (S.playMode === "play"
+          ? "Round complete — press Play move to cash out."
+          : "Round complete — press Cash Out in Balatro to continue.")
+      : S.playMode === "play"
+        ? "Barlo plays — press Play move or turn on Auto."
+        : S.busy.ask
+          ? "Thinking…"
+          : "Press Ask Barlo to see what the model would do.";
     return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div>${askErrorHtml(S.askError)}</div>`;
   }
   const primary = rec.action;
@@ -1045,27 +1154,75 @@ function playTableHtml(summary, rec) {
   return html;
 }
 
+function autoplayStatusHtml() {
+  if ((S.playMode || "ask") !== "play") return "";
+  const st = S.autoplay || {};
+  const msg =
+    st.last_error ||
+    st.message ||
+    (st.status === "waiting"
+      ? "Waiting for game state…"
+      : st.status === "thinking"
+        ? "Thinking…"
+        : st.status === "playing"
+          ? "Playing move…"
+          : "Ready — press Play move or turn on Auto.");
+  const cls = st.last_error ? "bad" : st.status === "playing" || st.status === "thinking" ? "active" : "idle";
+  const count = st.action_count ? ` · ${st.action_count} move${st.action_count === 1 ? "" : "s"}` : "";
+  return `<div class="autoplay-strip ${esc(cls)}"><span class="dot"></span><span>${esc(msg)}</span>${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}</div>`;
+}
+
 function playTopbarHtml(dash) {
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
+  const playMode = S.playMode || "ask";
+  const autoplay = S.autoplay || {};
+  const canAct = !!(S.state && S.state.can_act);
   const roundEval = isRoundEvalState(S.state);
   const ms = S.recommendation ? Math.round(Number(S.recommendation.inference_ms)) : null;
   const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="badge ask-ms">${ms} ms</span>` : "";
-  const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
-  const askTitle = roundEval
-    ? "Round complete — press Cash Out in Balatro to continue"
-    : S.autoAsk
-      ? "Auto is on — Barlo updates automatically. Click to refresh manually."
-      : "Ask Barlo for a recommendation";
+  const modeSwitch = `<div class="mode-switch" role="group" aria-label="Play mode">
+    <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Ask Barlo</button>
+    <button type="button" class="${playMode === "play" ? "active" : ""}" data-action="setPlayMode" data-mode="play" ${canAct ? "" : "disabled"} title="${canAct ? "Let Barlo execute the recommended move" : "Needs companion mod 0.2.0 or newer — reinstall in Setup"}">Barlo plays</button>
+  </div>`;
+
+  let primaryBtn = "";
+  if (playMode === "play") {
+    const stopVisible = !!(autoplay.auto || autoplay.in_flight || autoplay.busy || S.busy.play);
+    if (stopVisible) {
+      primaryBtn = `<button class="primary ask-btn stop-btn" data-action="stopAutoplay" title="Stop Barlo plays">Stop</button>`;
+    } else {
+      const label = S.busy.play ? "Playing…" : roundEval ? "Cash out" : "Play move";
+      const title = !canAct
+        ? "Reinstall companion mod 0.2.0 or newer in Setup"
+        : roundEval
+          ? "Cash out the round"
+          : "Let Barlo make this move";
+      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${title}" ${!canAct || S.busy.play ? "disabled" : ""}>${label}</button>`;
+    }
+  } else {
+    const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
+    const askTitle = roundEval
+      ? "Round complete — press Cash Out in Balatro to continue"
+      : S.autoAsk
+        ? "Auto is on — Barlo updates automatically. Click to refresh manually."
+        : "Ask Barlo for a recommendation";
+    primaryBtn = `<button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${askTitle}" ${S.busy.ask || roundEval ? "disabled" : ""}>${askLabel}</button>`;
+  }
+  const autoChecked = playMode === "play" ? !!autoplay.auto : !!S.autoAsk;
+  const autoTitle = playMode === "play"
+    ? "Automatically play each next move when the game settles"
+    : "Run inference automatically whenever the game state changes";
   return `<div class="play-topbar">
     <div class="play-topbar-left">
       ${renderModelSelector(dash)}
+      ${modeSwitch}
       ${isMac ? `<button class="secondary launch-btn" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
     </div>
     <div class="play-topbar-right">
-      <button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${askTitle}" ${S.busy.ask || roundEval ? "disabled" : ""}>${askLabel}</button>
+      ${primaryBtn}
       ${msBadge}
-      <label class="auto-switch" title="Run inference automatically whenever the game state changes">
-        <input type="checkbox" ${S.autoAsk ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
+      <label class="auto-switch" title="${autoTitle}">
+        <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span class="switch-track"><span class="switch-thumb"></span></span>
         <span class="switch-label">Auto</span>
       </label>
@@ -1089,6 +1246,10 @@ function playView() {
       ? selectedCard.unavailable_reason
       : null;
   let html = playTopbarHtml(dash);
+  html += autoplayStatusHtml();
+  if (S.playMode === "play" && state && !state.can_act) {
+    html += `<div class="banner warn">Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup.</div>`;
+  }
   if (selectedCompatWarning) {
     html += `<div class="banner warn">${esc(selectedCompatWarning)} Your installed revision stays active and usable.</div>`;
   }
@@ -1590,11 +1751,19 @@ function stateRenderSig(st) {
     version_warning: st.version_warning || null,
     profile: st.profile || null,
     game_version: st.game_version || null,
+    can_act: !!st.can_act,
+    mod_version: st.mod_version || null,
+    action_protocol: st.action_protocol || null,
     summary: st.summary || null,
   };
 }
 
 function updatePlayTransientUi() {
+  if (S.playMode === "play") {
+    const btn = document.querySelector(".play-btn");
+    if (btn) btn.disabled = !!S.busy.play;
+    return;
+  }
   const roundEval = isRoundEvalState(S.state);
   const btn = document.querySelector(".ask-btn");
   if (btn) {
@@ -1631,6 +1800,8 @@ function renderIfChanged(force) {
     S.installError,
     S.modConfig,
     S.autoAsk,
+    S.playMode,
+    S.autoplay,
     S.showPerDeck,
     S.modelInfo,
     S.sidebarCollapsed,
@@ -1671,5 +1842,6 @@ document.addEventListener("click", handleClick);
 window.addEventListener("DOMContentLoaded", () => {
   loadInitial();
   setInterval(loadState, 500);
+  setInterval(loadAutoplayStatus, 300);
   setInterval(loadDashboard, 2500);
 });

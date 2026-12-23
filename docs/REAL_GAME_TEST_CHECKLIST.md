@@ -114,11 +114,19 @@ application can process it.
 - [ ] Verify that the displayed information corresponds to what the player
       can actually see.
 
-## 9. Read-only behaviour
+## 9. Read-only / opt-in action behaviour
 
-- [ ] Verify that Barlo does not execute game actions.
-- [ ] Verify that Barlo does not modify game saves.
+- [ ] Verify that in Ask Barlo mode Barlo does not execute game actions.
+- [ ] Verify that Barlo does not modify game saves by itself (outside normal
+      game actions when Barlo plays is explicitly enabled).
 - [ ] Verify that normal gameplay continues when the application is open.
+- [ ] Verify that Barlo plays is off by default and requires explicit mode
+      selection; Stop is always reachable.
+- [ ] Verify that Barlo plays executes one move per Play move press, and Auto
+      plays one move per settled state; verify shop, packs, reorder, forced
+      card/Death ordering and cash-out.
+- [ ] Verify that an old companion mod (< 0.2.0) disables Barlo plays with a
+      reinstall message.
 
 ## 10. Uninstallation and restoration
 
@@ -185,9 +193,13 @@ Legend: check exactly one of **Pass** or **Fail** per item, and record notes.
 | 8. Face-down cards are not revealed | [ ] | [ ] | |
 | 8. Face-down jokers are not revealed | [ ] | [ ] | |
 | 8. Displayed information matches what the player can see | [ ] | [ ] | |
-| 9. Barlo does not execute game actions | [ ] | [ ] | |
-| 9. Barlo does not modify game saves | [ ] | [ ] | |
+| 9. Ask mode does not execute game actions | [ ] | [ ] | |
+| 9. Barlo does not modify game saves by itself | [ ] | [ ] | |
 | 9. Normal gameplay continues while the application is open | [ ] | [ ] | |
+| 9. Barlo plays off by default; Stop reachable | [ ] | [ ] | |
+| 9. Barlo plays manual/Auto one move per press/state | [ ] | [ ] | |
+| 9. Barlo plays shop/packs/reorder/forced/Death/cash-out | [ ] | [ ] | |
+| 9. Old mod disables Barlo plays with reinstall message | [ ] | [ ] | |
 | 10. Companion mod uninstalls | [ ] | [ ] | |
 | 10. Barlo-created files are removed | [ ] | [ ] | |
 | 10. Original backed-up files are restored | [ ] | [ ] | |

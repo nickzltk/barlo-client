@@ -3,13 +3,14 @@
 Desktop app for the [Barlo](https://github.com/nickzltk/barlo) Balatro AI:
 
 - download and switch between published Barlo models
-- read your running Balatro game (read-only companion mod)
+- read your running Balatro game (advisor-first companion mod; optional opt-in
+  **Barlo plays** mode can execute the recommended move, default off)
 - press **"What would Barlo do?"** for the model's recommended play in plain words
 - lightweight: Tauri 2 + Rust, CPU `candle` inference, no Python/torch needed at runtime
 
-Targets: Windows, macOS, Linux (Tauri app + auto-installed read-only companion
-mod), no terminal, no admin rights, unsigned v1.0 with GUI-only first-launch
-steps (see `PLAN.md` §5.6).
+Targets: Windows, macOS, Linux (Tauri app + auto-installed companion mod), no
+terminal, no admin rights, unsigned v1.0 with GUI-only first-launch steps (see
+`PLAN.md` §5.6).
 
 **Status: building (Phase 0 feasibility complete, Phase 1 MVP in progress).**
 See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and
@@ -62,10 +63,12 @@ mismatched recommendation.
     ready-marker/registry verification before select/load, update tracker
   - path detection (Steam/Proton), Lovely v0.10.0 install with backups/restore,
     companion mod install/health/uninstall, local rotating logs
-- `mod/barlo-client/`: Lovely-only read-only Lua companion mod (no Steamodded).
-  Writes an atomic `barlo_state.json` wrapper at settled decision points.
-  Syntax/smoke checked with LuaJIT; **not yet run inside a real Balatro copy**
-  (Phase 0 item 3 on a machine with the game).
+- `mod/barlo-client/`: Lovely-only Lua companion mod (no Steamodded), read-only
+  in Ask Barlo mode. Writes an atomic `barlo_state.json` wrapper at settled
+  decision points; optional opt-in **Barlo plays** mode accepts bounded one-shot
+  action commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`) after
+  explicit user selection. Syntax/smoke and action-module tests run with LuaJIT;
+  real-game Barlo plays execution is still pending manual verification.
 - `src-tauri/` + `ui/`: Tauri 2 shell and plain HTML/CSS/JS UI with onboarding,
   dashboard + Ask button, recommendation panel with highlighted cards, model
   manager, setup/health, settings/logs, error states, update notifications.
@@ -82,7 +85,8 @@ mismatched recommendation.
   `format` fields and all three models download and load directly from it.
 - Real-game validation of the companion mod (Lovely + Balatro 1.0.1o) still
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
-  `PLAN.md`.
+  `PLAN.md`. Barlo plays (companion mod 0.2.0) has unit/Lua/fake-channel tests
+  but still needs the real-game autoplay checklist (`docs/AUTOPLAY_PLAN.md`).
 - Signed auto-update (Tauri updater + minisign keys) and code signing are
   Phase 2; `scripts/gen_keys.sh` and `scripts/make_release.sh` are ready.
 - Platform installers are built by CI; only Linux `cargo check` was run in the

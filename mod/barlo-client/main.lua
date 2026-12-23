@@ -1,19 +1,27 @@
--- Barlo Client companion mod (Lovely-only, read-only).
+-- Barlo Client companion mod.
 --
 -- Adapted from upstream AnteZero (MIT, commit
--- 4475dadcdebca50653143f1a6d8185f82c69ddc3). On each settled decision point
+-- 4475dadcdebca50653143f1a6d8185f82c69ddc3). At each settled decision point
 -- it writes an atomic JSON snapshot to the Balatro save directory:
 --
 --   barlo_state.lock  -> written first
---   barlo_state.json  -> {"seq", "ts", "profile", "game_version", "state"}
+--   barlo_state.json  -> {"seq", "ts", "profile", "game_version", "state", ...}
 --   lock removed
 --
--- All game hooks are wrapped in pcall; errors are reported once and never
--- propagate into the game.
+-- When the desktop client explicitly enables `allow_actions` in
+-- barlo_config.json, the mod also accepts one-shot action commands from
+-- barlo_cmd.json and writes barlo_cmd_ack.json. All game hooks are wrapped in
+-- pcall; errors are reported once and never propagate into the game.
 
 local config = require("barlo_client_config")
 local B = require("barlo_client_state")
+local A = require("barlo_client_act")
 local json = require("barlo_client_json")
+
+local MOD_VERSION = "0.2.0"
+local ACTION_PROTOCOL = 1
+local COMMAND_MAX_AGE_MS = 5000
+local ACTION_TIMEOUT_SEC = 20
 
 local state = {
   seq = 0,
@@ -22,8 +30,11 @@ local state = {
   last_write = -1000,
   last_config_read = -1000,
   enabled = config.enabled ~= false,
+  allow_actions = false,
   poll_ms = tonumber(config.poll_ms) or 200,
   last_error = nil,
+  last_cmd_id = nil,
+  act = nil,
 }
 
 local function log(msg)
@@ -36,8 +47,7 @@ end
 local function read_config()
   local ok, text = pcall(function()
     if love and love.filesystem and love.filesystem.read then
-      local data = love.filesystem.read("barlo_config.json")
-      return data
+      return love.filesystem.read("barlo_config.json")
     end
   end)
   if ok and type(text) == "string" and #text > 0 then
@@ -47,6 +57,8 @@ local function read_config()
     elseif enabled == "true" then
       state.enabled = true
     end
+    local allow = text:match('"allow_actions"%s*:%s*(%a+)')
+    state.allow_actions = allow == "true"
     local poll = tonumber(text:match('"poll_ms"%s*:%s*(%d+)'))
     if poll and poll >= 50 then state.poll_ms = poll end
   end
@@ -82,6 +94,9 @@ local function write_state(increment_seq)
       ts = now_ms(),
       profile = tostring(G.SETTINGS.profile or ""),
       game_version = game_version(),
+      mod_version = MOD_VERSION,
+      action_protocol = ACTION_PROTOCOL,
+      mod_sig = B.state_signature(),
       state = B.state_table(),
     }
     local encoded = json.encode(payload)
@@ -99,6 +114,150 @@ local function write_state(increment_seq)
     return false, tostring(write_err)
   end
   return true, nil
+end
+
+local function remove_file(name)
+  pcall(function()
+    if love and love.filesystem and love.filesystem.remove then love.filesystem.remove(name) end
+  end)
+end
+
+local function write_ack(cmd, ok, err, settled)
+  local payload = {
+    protocol = ACTION_PROTOCOL,
+    id = (cmd and type(cmd.id) == "number") and cmd.id or 0,
+    ok = ok == true,
+    settled = settled == true,
+    state_seq = state.seq,
+    state_ts = now_ms(),
+  }
+  if err then payload.error = tostring(err) end
+  pcall(function()
+    if love and love.filesystem and love.filesystem.write then
+      love.filesystem.write("barlo_cmd_ack.json", json.encode(payload))
+    end
+  end)
+end
+
+local function read_command_file()
+  local ok, text = pcall(function()
+    if love and love.filesystem and love.filesystem.read then
+      return love.filesystem.read("barlo_cmd.json")
+    end
+  end)
+  if not ok or type(text) ~= "string" or #text == 0 then return nil end
+  local dok, cmd = pcall(json.decode, text)
+  if not dok or type(cmd) ~= "table" then
+    return { __invalid = "invalid command JSON" }
+  end
+  return cmd
+end
+
+local function validate_command(cmd)
+  if cmd.__invalid then return false, cmd.__invalid end
+  if cmd.protocol ~= ACTION_PROTOCOL then
+    return false, "unsupported action protocol " .. tostring(cmd.protocol)
+  end
+  if type(cmd.id) ~= "number" or cmd.id ~= math.floor(cmd.id) then
+    return false, "command id must be an integer"
+  end
+  if cmd.id == state.last_cmd_id then return false, "duplicate command id" end
+  if type(cmd.ts_ms) ~= "number" or math.abs(now_ms() - cmd.ts_ms) > COMMAND_MAX_AGE_MS then
+    return false, "command expired or missing timestamp"
+  end
+  if type(cmd.action) ~= "table" then return false, "command action must be a table" end
+  local exp = cmd.expected
+  if type(exp) == "table" then
+    if exp.mod_sig ~= nil and exp.mod_sig ~= json.null and exp.mod_sig ~= B.state_signature() then
+      return false, "game state changed since the recommendation"
+    end
+    if type(exp.seq) == "number" and exp.seq ~= state.seq then
+      return false, "state sequence changed since the recommendation"
+    end
+    if type(exp.phase) == "string" and #exp.phase > 0 and exp.phase ~= A.phase_name() then
+      return false, "game phase changed since the recommendation"
+    end
+  end
+  return true, nil
+end
+
+local function begin_command(cmd)
+  local valid, why = validate_command(cmd)
+  if not valid then
+    remove_file("barlo_cmd.json")
+    state.last_cmd_id = type(cmd.id) == "number" and cmd.id or state.last_cmd_id
+    write_ack(cmd, false, why, false)
+    return false
+  end
+  local pok, prep_or_err = pcall(A.prepare, cmd.action)
+  if not pok then
+    remove_file("barlo_cmd.json")
+    state.last_cmd_id = cmd.id
+    write_ack(cmd, false, A.error_text(prep_or_err), false)
+    return false
+  end
+  remove_file("barlo_cmd.json")
+  state.last_cmd_id = cmd.id
+  state.act = {
+    cmd = cmd,
+    prep = prep_or_err,
+    phase = prep_or_err.needs_settle and "pre_settle" or "ready",
+    frames = 0,
+    started = love.timer.getTime(),
+  }
+  if prep_or_err.needs_settle then
+    -- Force at least three quiet frames after highlighting/reordering cards
+    -- before pressing the action button.
+    B.quiet = 0
+  end
+  return true
+end
+
+local function step_action(t)
+  local act = state.act
+  if not act then return end
+  if not state.allow_actions then
+    write_ack(act.cmd, false, "actions disabled", false)
+    state.act = nil
+    return
+  end
+  if t - act.started > ACTION_TIMEOUT_SEC then
+    write_ack(act.cmd, false, "action timed out waiting for the game to settle", false)
+    state.act = nil
+    return
+  end
+  if act.phase == "pre_settle" then
+    if B.quiet >= 3 then
+      local ok, err = pcall(A.execute, act.prep)
+      if not ok then
+        write_ack(act.cmd, false, A.error_text(err), false)
+        state.act = nil
+        return
+      end
+      act.phase = "post_settle"
+      act.frames = 0
+    end
+  elseif act.phase == "ready" then
+    local ok, err = pcall(A.execute, act.prep)
+    if not ok then
+      write_ack(act.cmd, false, A.error_text(err), false)
+      state.act = nil
+      return
+    end
+    act.phase = "post_settle"
+    act.frames = 0
+  elseif act.phase == "post_settle" then
+    act.frames = act.frames + 1
+    if act.frames >= 2 and B.quiet >= 3 then
+      local wok, werr = write_state(true)
+      if not wok then
+        write_ack(act.cmd, false, "action ran but state write failed: " .. tostring(werr), true)
+      else
+        write_ack(act.cmd, true, nil, true)
+      end
+      state.act = nil
+    end
+  end
 end
 
 local function update(dt)
@@ -119,9 +278,21 @@ local function update(dt)
       state.settled_written = false
     end
 
+    if state.act then
+      step_action(t)
+      return
+    end
+
     if B.quiet >= 3 then
       local dok, decision = pcall(B.is_decision_state)
       if dok and decision then
+        if state.allow_actions then
+          local cmd = read_command_file()
+          if cmd and begin_command(cmd) then
+            step_action(t)
+            return
+          end
+        end
         local first = not state.settled_written
         if first or (t - state.last_write >= 2.0) then
           state.last_write = t
@@ -144,4 +315,6 @@ end
 return {
   update = update,
   state = state,
+  MOD_VERSION = MOD_VERSION,
+  ACTION_PROTOCOL = ACTION_PROTOCOL,
 }
