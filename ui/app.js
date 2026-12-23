@@ -24,6 +24,7 @@ const S = {
   autoplay: {
     mode: "ask",
     auto: false,
+    auto_running: false,
     status: "idle",
     message: null,
     busy: false,
@@ -36,6 +37,7 @@ const S = {
     history: [],
   },
   historyOpen: false,
+  autoDelayEditing: false,
   modVersionChoice: null,
   devTrace: { enabled: false, path: null },
   modelMenuOpen: false,
@@ -220,9 +222,17 @@ function isRoundEvalState(st) {
   return !!(summary && summary.phase === "round_eval");
 }
 
+function previewActive() {
+  if (S.playMode === "play") {
+    // Manual play always previews; Auto lets the user turn preview off.
+    return !(S.autoplay && S.autoplay.auto) || !!S.preview;
+  }
+  return true;
+}
+
 function autoInferEnabled() {
   if (S.playMode === "play") {
-    return !!S.preview;
+    return previewActive();
   }
   return !!S.autoAsk;
 }
@@ -341,11 +351,16 @@ async function loadState() {
 
 async function loadAutoplayStatus() {
   try {
+    const editing = S.autoDelayEditing;
+    const localDelay = S.autoplay ? S.autoplay.auto_delay_ms : null;
     const before = JSON.stringify([S.playMode, S.autoplay]);
     const st = await invoke("get_autoplay_status");
+    if (st && editing && localDelay !== null && localDelay !== undefined) {
+      st.auto_delay_ms = localDelay;
+    }
     S.autoplay = st || S.autoplay;
     S.playMode = (st && st.mode) || "ask";
-    if (JSON.stringify([S.playMode, S.autoplay]) !== before) renderIfChanged();
+    if (!editing && JSON.stringify([S.playMode, S.autoplay]) !== before) renderIfChanged();
   } catch (_) {
     // Ignore transient polling errors.
   }
@@ -677,8 +692,27 @@ const actions = {
       }
     });
   },
+  async startAutoplay() {
+    if (S.playMode !== "play" || !(S.autoplay && S.autoplay.auto)) return;
+    try {
+      const st = await invoke("start_autoplay");
+      S.autoplay = st || S.autoplay;
+      S.playMode = (st && st.mode) || "play";
+      renderIfChanged(true);
+      maybeAutoInfer();
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+      try {
+        S.autoplay = await invoke("get_autoplay_status");
+        S.playMode = S.autoplay.mode || S.playMode;
+      } catch (_) {
+        // ignore status refresh errors
+      }
+      renderIfChanged(true);
+    }
+  },
   async playMove() {
-    if (S.playMode !== "play" || S.busy.play) return;
+    if (S.playMode !== "play" || (S.autoplay && S.autoplay.auto) || S.busy.play) return;
     await withBusy("play", async () => {
       try {
         const st = await invoke("play_move");
@@ -706,7 +740,7 @@ const actions = {
       S.busy.play = false;
       S.askError = null;
       renderIfChanged(true);
-      showToast("Stopped Barlo plays.", "good");
+      showToast("Stopped auto-play.", "good");
     } catch (e) {
       showToast(String(e && e.message ? e.message : e), "bad");
     }
@@ -728,7 +762,7 @@ const actions = {
         S.autoplay = st;
         S.playMode = st.mode || "play";
         renderIfChanged(true);
-        if (!checked) maybeAutoInfer();
+        maybeAutoInfer();
       } catch (e) {
         showToast(String(e && e.message ? e.message : e), "bad");
         renderIfChanged(true);
@@ -763,20 +797,32 @@ const actions = {
   },
   previewAutoDelay(value) {
     const delayMs = Math.max(0, Math.min(10000, Math.round(Number(value) || 0)));
+    S.autoDelayEditing = true;
     if (S.autoplay) S.autoplay.auto_delay_ms = delayMs;
     const label = document.querySelector(".auto-delay-value");
     if (label) label.textContent = (delayMs / 1000).toFixed(1) + "s";
   },
   async setAutoDelay(value) {
     const delayMs = Math.max(0, Math.min(10000, Math.round(Number(value) || 0)));
+    const requested = delayMs;
     if (S.autoplay) S.autoplay.auto_delay_ms = delayMs;
     try {
       const st = await invoke("set_auto_delay", { delayMs });
+      // A newer drag may have started while this request was in flight.
+      if (S.autoDelayEditing && S.autoplay && S.autoplay.auto_delay_ms !== requested) {
+        return;
+      }
+      S.autoDelayEditing = false;
       S.autoplay = st || S.autoplay;
       S.playMode = (st && st.mode) || S.playMode;
       renderIfChanged(true);
     } catch (e) {
+      if (S.autoDelayEditing && S.autoplay && S.autoplay.auto_delay_ms !== requested) {
+        return;
+      }
+      S.autoDelayEditing = false;
       showToast(String(e && e.message ? e.message : e), "bad");
+      renderIfChanged(true);
     }
   },
   selectModVersion(value) {
@@ -1185,18 +1231,28 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
 
 function recBoxHtml(rec, dash) {
   if (!rec) {
+    const autoOn = !!(S.autoplay && S.autoplay.auto);
+    const running = !!(S.autoplay && S.autoplay.auto_running);
     const msg = isRoundEvalState(S.state)
-      ? (S.playMode === "play"
-          ? "Round complete — press Play next move to cash out."
-          : "Round complete — press Cash Out in Balatro to continue.")
+      ? S.playMode === "play"
+        ? autoOn
+          ? running
+            ? "Round complete — cashing out…"
+            : "Round complete — press Start auto-play to cash out."
+          : "Round complete — press Play next move to cash out."
+        : "Round complete — press Cash Out in Balatro to continue."
       : S.playMode === "play"
-        ? (S.busy.ask
-            ? "Thinking…"
-            : !S.preview
-              ? S.autoplay && S.autoplay.auto
+        ? S.busy.ask
+          ? "Thinking…"
+          : autoOn
+            ? running
+              ? !previewActive()
                 ? "Auto-play is on — Barlo is playing."
-                : "Preview off — press Play next move or turn on Preview."
-              : "Press Play next move or turn on Auto.")
+                : "Auto-play is running…"
+              : "Press Start auto-play."
+            : previewActive()
+              ? "Press Play next move."
+              : "Preview off."
         : S.busy.ask
           ? "Thinking…"
           : "Press Ask Barlo to see what the model would do.";
@@ -1307,7 +1363,9 @@ function autoplayStatusHtml() {
   if (latest) {
     main += `<span class="history-toggle">${esc(latest)}</span>`;
   } else if (!main) {
-    main = `<span>Ready — press Play next move or turn on Auto.</span>`;
+    const autoOn = !!(S.autoplay && S.autoplay.auto);
+    const running = !!(S.autoplay && S.autoplay.auto_running);
+    main = `<span>${running ? "Auto-play running…" : autoOn ? "Ready — press Start auto-play." : "Ready — press Play next move."}</span>`;
   }
   const count = st.action_count ? `${st.action_count} move${st.action_count === 1 ? "" : "s"}` : "";
   const list =
@@ -1342,20 +1400,24 @@ function playTopbarHtml(dash) {
   </div>`
     : "";
 
+  const autoOn = !!autoplay.auto;
+  const autoRunning = !!autoplay.auto_running;
   let primaryBtn = "";
-  let stopBtn = "";
   if (playMode === "play") {
-    const stopVisible = !!(autoplay.auto || autoplay.in_flight || autoplay.busy || S.busy.play);
-    const title = !canAct
-      ? "Reinstall companion mod 0.2.0 or newer in Setup"
-      : roundEval
-        ? "Cash out the round"
-        : autoplay.auto
-          ? "Turn off Auto to play one move at a time"
+    if (autoOn && autoRunning) {
+      primaryBtn = `<button class="primary ask-btn stop-btn" data-action="stopAutoplay" title="Stop auto-play (stays in Barlo plays)">STOP</button>`;
+    } else if (autoOn) {
+      const title = !canAct
+        ? "Reinstall companion mod 0.2.0 or newer in Setup"
+        : "Start Auto-play";
+      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="startAutoplay" title="${title}" ${!canAct || S.busy.play ? "disabled" : ""}>Start auto-play</button>`;
+    } else {
+      const title = !canAct
+        ? "Reinstall companion mod 0.2.0 or newer in Setup"
+        : roundEval
+          ? "Cash out the round"
           : "Let Barlo make this move";
-    primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${title}" ${!canAct || S.busy.play || autoplay.auto ? "disabled" : ""}>Play next move</button>`;
-    if (stopVisible) {
-      stopBtn = `<button class="secondary stop-btn" data-action="stopAutoplay" title="Stop Barlo plays">Stop</button>`;
+      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${title}" ${!canAct || S.busy.play ? "disabled" : ""}>Play next move</button>`;
     }
   } else {
     const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
@@ -1370,8 +1432,8 @@ function playTopbarHtml(dash) {
   const autoTitle = playMode === "play"
     ? "Automatically play each next move when the game settles"
     : "Run inference automatically whenever the game state changes";
-  const previewSwitch = playMode === "play"
-    ? `<label class="auto-switch" title="Run inference and show the recommendation before playing the move">
+  const previewSwitch = playMode === "play" && autoOn
+    ? `<label class="auto-switch" title="Show the recommendation before Auto plays each move">
         <input type="checkbox" ${S.preview ? "checked" : ""} onchange="barlo.togglePreview(this.checked)" />
         <span class="switch-track"><span class="switch-thumb"></span></span>
         <span class="switch-label">Preview</span>
@@ -1393,7 +1455,6 @@ function playTopbarHtml(dash) {
     </div>
     <div class="play-topbar-right">
       ${primaryBtn}
-      ${stopBtn}
       ${msBadge}
       ${previewSwitch}
       <label class="auto-switch" title="${autoTitle}">
@@ -1454,7 +1515,7 @@ function playView() {
   }
 
   const recCurrent = rec && S.recKey === decisionKey(state);
-  const showRec = !(S.playMode === "play" && !S.preview);
+  const showRec = S.playMode !== "play" || previewActive();
   html += playTableHtml(summary, recCurrent && showRec ? rec : null);
   return html;
 }
@@ -1972,7 +2033,7 @@ function updatePlayTransientUi() {
   if (S.playMode === "play") {
     const btn = document.querySelector(".play-btn");
     if (btn) {
-      btn.disabled = !(S.state && S.state.can_act) || !!S.busy.play || !!(S.autoplay && S.autoplay.auto);
+      btn.disabled = !(S.state && S.state.can_act) || !!S.busy.play;
     }
     return;
   }
@@ -1992,6 +2053,8 @@ function updatePlayTransientUi() {
 }
 
 function renderIfChanged(force) {
+  // Never replace the Play view while the delay slider is being dragged.
+  if (S.autoDelayEditing && !force) return;
   renderSidebar();
   renderUpdates();
   const downloadsSig = JSON.stringify(S.downloads);

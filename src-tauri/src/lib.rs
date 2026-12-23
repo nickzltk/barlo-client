@@ -133,7 +133,10 @@ struct HistoryEntry {
 
 struct AutoplayController {
     mode: PlayMode,
+    /// Auto switch is armed (does not start playing by itself).
     auto: bool,
+    /// Auto-play loop is actively playing moves.
+    auto_running: bool,
     status: String,
     message: Option<String>,
     in_flight: Option<InFlight>,
@@ -152,6 +155,7 @@ impl Default for AutoplayController {
         Self {
             mode: PlayMode::Ask,
             auto: false,
+            auto_running: false,
             status: "idle".into(),
             message: None,
             in_flight: None,
@@ -171,6 +175,7 @@ impl Default for AutoplayController {
 struct AutoplayStatus {
     mode: PlayMode,
     auto: bool,
+    auto_running: bool,
     status: String,
     message: Option<String>,
     busy: bool,
@@ -591,6 +596,7 @@ fn autoplay_status(inner: &Inner) -> AutoplayStatus {
             return AutoplayStatus {
                 mode: PlayMode::Ask,
                 auto: false,
+                auto_running: false,
                 status: "stopped".into(),
                 message: Some("Internal autoplay state error.".into()),
                 busy: false,
@@ -611,6 +617,7 @@ fn autoplay_status(inner: &Inner) -> AutoplayStatus {
     AutoplayStatus {
         mode: ctl.mode,
         auto: ctl.auto,
+        auto_running: ctl.auto_running,
         status: ctl.status.clone(),
         message: ctl.message.clone(),
         busy: ctl.in_flight.is_some() || ctl.status == "thinking",
@@ -717,7 +724,7 @@ fn record_move_complete(inner: &Inner, ctl: &mut AutoplayController, label: &str
     ctl.last_error = None;
     ctl.status = "idle".into();
     ctl.message = Some(label.to_string());
-    ctl.next_auto_at = if ctl.auto {
+    ctl.next_auto_at = if ctl.auto && ctl.auto_running {
         Some(now + ctl.auto_delay_ms)
     } else {
         None
@@ -733,6 +740,7 @@ fn record_move_complete(inner: &Inner, ctl: &mut AutoplayController, label: &str
 
 fn autoplay_fail(inner: &Inner, ctl: &mut AutoplayController, msg: String) {
     ctl.auto = false;
+    ctl.auto_running = false;
     ctl.status = "stopped".into();
     ctl.message = Some(msg.clone());
     ctl.last_error = Some(msg.clone());
@@ -884,7 +892,11 @@ fn autoplay_tick(inner: &Arc<Inner>) {
                     ctl.status = "idle".into();
                     ctl.message = Some("Game changed — replanning…".into());
                     ctl.last_error = None;
-                    ctl.next_auto_at = if ctl.auto { Some(now + 200) } else { None };
+                    ctl.next_auto_at = if ctl.auto && ctl.auto_running {
+                        Some(now + 200)
+                    } else {
+                        None
+                    };
                     inner.log.log(
                         "info",
                         &format!("autoplay command id={} skipped: {msg}", flight.id),
@@ -975,10 +987,11 @@ fn autoplay_tick(inner: &Arc<Inner>) {
 
     if ctl.mode != PlayMode::Play {
         ctl.next_auto_at = None;
+        ctl.auto_running = false;
         ctl.status = "idle".into();
         return;
     }
-    if !ctl.auto {
+    if !ctl.auto || !ctl.auto_running {
         ctl.next_auto_at = None;
         if matches!(ctl.status.as_str(), "thinking" | "playing" | "waiting") {
             ctl.status = "idle".into();
@@ -1461,6 +1474,7 @@ fn set_game_dir(state: State<'_, AppState>, path: Option<String>) -> Result<Path
         ctl.in_flight = None;
         ctl.mode = PlayMode::Ask;
         ctl.auto = false;
+        ctl.auto_running = false;
         ctl.status = "idle".into();
         ctl.message = None;
         ctl.next_auto_at = None;
@@ -1502,6 +1516,7 @@ fn install_companion_mod(
         ctl.in_flight = None;
         ctl.mode = PlayMode::Ask;
         ctl.auto = false;
+        ctl.auto_running = false;
         ctl.status = "idle".into();
         ctl.message = None;
         ctl.last_error = None;
@@ -2085,6 +2100,7 @@ fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplaySta
             let _ = std::fs::remove_file(ack_path(&paths));
         }
         ctl.mode = PlayMode::Play;
+        ctl.auto_running = false;
         ctl.status = "idle".into();
         ctl.message = None;
         ctl.last_error = None;
@@ -2095,6 +2111,7 @@ fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplaySta
         let had_flight = ctl.in_flight.take().is_some();
         ctl.mode = PlayMode::Ask;
         ctl.auto = false;
+        ctl.auto_running = false;
         ctl.status = "idle".into();
         ctl.message = None;
         ctl.last_error = None;
@@ -2130,20 +2147,62 @@ fn set_auto_play(state: State<'_, AppState>, auto: bool) -> Result<AutoplayStatu
         if let Some(msg) = action_capability_error(latest.as_ref()) {
             return Err(msg);
         }
-    }
-    ctl.auto = auto;
-    if auto {
-        ctl.status = "idle".into();
-        ctl.message = None;
-        ctl.last_error = None;
-        ctl.next_auto_at = Some(now_ms());
-    } else {
-        ctl.next_auto_at = None;
-        if ctl.in_flight.is_none() {
+        ctl.auto = true;
+        if !ctl.auto_running {
             ctl.status = "idle".into();
             ctl.message = None;
+            ctl.last_error = None;
+            ctl.next_auto_at = None;
+        }
+    } else {
+        ctl.auto = false;
+        ctl.auto_running = false;
+        ctl.next_auto_at = None;
+        let had_flight = ctl.in_flight.take().is_some();
+        if let Ok(paths) = require_paths(inner) {
+            let _ = std::fs::remove_file(command_path(&paths));
+            let _ = std::fs::remove_file(ack_path(&paths));
+        }
+        ctl.status = "idle".into();
+        ctl.message = None;
+        if had_flight {
+            inner
+                .log
+                .log("warn", "auto-play turned off while an action was in flight");
         }
     }
+    drop(ctl);
+    Ok(autoplay_status(inner))
+}
+
+#[tauri::command]
+fn start_autoplay(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
+    let inner = &state.inner;
+    let paths = require_paths(inner)?;
+    ensure_installed_actions(inner, &paths)?;
+    let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+    if let Some(msg) = action_capability_error(latest.as_ref()) {
+        return Err(msg);
+    }
+    let mut ctl = inner
+        .autoplay
+        .lock()
+        .map_err(|_| "autoplay lock poisoned".to_string())?;
+    if ctl.mode != PlayMode::Play {
+        return Err("Switch to Barlo plays first.".into());
+    }
+    if !ctl.auto {
+        return Err("Turn on Auto first.".into());
+    }
+    if ctl.in_flight.is_some() {
+        return Err("An action is already in progress.".into());
+    }
+    ctl.auto_running = true;
+    ctl.status = "idle".into();
+    ctl.message = None;
+    ctl.last_error = None;
+    ctl.next_auto_at = Some(now_ms() + ctl.auto_delay_ms);
+    inner.log.log("info", "auto-play started by user");
     drop(ctl);
     Ok(autoplay_status(inner))
 }
@@ -2157,16 +2216,18 @@ fn stop_autoplay(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
         .lock()
         .map_err(|_| "autoplay lock poisoned".to_string())?;
     ctl.in_flight = None;
-    ctl.mode = PlayMode::Ask;
-    ctl.auto = false;
+    ctl.auto_running = false;
     ctl.status = "stopped".into();
     ctl.message = Some("Stopped.".into());
     ctl.last_error = None;
     ctl.next_auto_at = None;
     let _ = std::fs::remove_file(command_path(&paths));
     let _ = std::fs::remove_file(ack_path(&paths));
-    set_mod_actions_allowed(&paths.save_dir, false).map_err(|e| e.to_string())?;
-    inner.log.log("info", "autoplay stopped by user");
+    // Stay in Barlo plays mode; manual Play next move remains available.
+    if ctl.mode == PlayMode::Play {
+        set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
+    }
+    inner.log.log("info", "auto-play stopped by user");
     drop(ctl);
     Ok(autoplay_status(inner))
 }
@@ -2233,7 +2294,7 @@ fn set_auto_delay(state: State<'_, AppState>, delay_ms: u64) -> Result<AutoplayS
             .lock()
             .map_err(|_| "autoplay lock poisoned".to_string())?;
         ctl.auto_delay_ms = delay_ms;
-        if ctl.auto && ctl.in_flight.is_none() {
+        if ctl.auto && ctl.auto_running && ctl.in_flight.is_none() {
             ctl.next_auto_at = Some(now_ms() + delay_ms);
         }
     }
@@ -2341,6 +2402,7 @@ pub fn run() {
             play_move,
             set_play_mode,
             set_auto_play,
+            start_autoplay,
             stop_autoplay,
             set_auto_delay,
             get_dev_trace,
