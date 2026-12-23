@@ -501,3 +501,21 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 /* --- Item 12: pin confidence to the bottom of each recommendation card --- */
 .rec-card { display: flex; flex-direction: column; }
 .rec-confidence { margin-top: auto; padding-top: 8px; }
+
+/* --- Item 13: dynamic top row for jokers + consumables --- */
+.table-top { gap: 10px 20px; }
+.table-top .table-row { flex: 0 0 auto; max-width: 100%; }
+.table-top .table-row .cards { max-width: 100%; }
+.jokers-row .cards, .consumables-row .cards { gap: 7px; }
+.jokers-row .entity-card, .consumables-row .entity-card {
+  flex: 0 0 86px;
+  width: 86px;
+  min-width: 0;
+  max-width: 86px;
+  padding: 8px 5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.jokers-row .entity-title, .consumables-row .entity-title { font-size: 12px; line-height: 1.15; }
+.jokers-row .entity-detail, .consumables-row .entity-detail,
+.jokers-row .entity-card .sub-tag, .consumables-row .entity-card .sub-tag { font-size: 9px; line-height: 1.2; }

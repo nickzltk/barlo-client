@@ -126,7 +126,7 @@ Work top to bottom; finish and test each task before starting the next.
 - [x] **12. Confidence bar position**
   - Confidence bar is always pinned to the bottom of each recommendation card,
     not moving with content height.
-- [ ] **13. Dynamic top row for jokers/consumables**
+- [x] **13. Dynamic top row for jokers/consumables**
   - Fit at least 10 joker/consumable items in the top area; if both rows do not
     fit side by side, move consumables below jokers; if jokers still overflow
     the full row, wrap them to the next row dynamically.
