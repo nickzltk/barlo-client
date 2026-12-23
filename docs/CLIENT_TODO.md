@@ -84,7 +84,7 @@ Work top to bottom; finish and test each task before starting the next.
   - Remove the backdrop from the jokers/consumables top row.
   - Add a backdrop to the shop shelf panel (the "Shop" row), matching the
     voucher/booster-pack panels.
-- [ ] **2. Booster/voucher dynamic layout**
+- [x] **2. Booster/voucher dynamic layout**
   - Break booster-pack names onto one word per line (e.g. `Jumbo / Celestial / Pack`).
   - Dynamically size voucher vs booster-pack panels to their contents (voucher
     usually smaller, more content gets more space); keep the areas side by side.

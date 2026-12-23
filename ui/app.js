@@ -626,6 +626,14 @@ function playingCardHtml(card, index, opts) {
   return `<div class="${classes.join(" ")}" title="${esc(card.center)}${tags.length ? " · " + esc(tags.join(", ")) : ""}">${esc(label)}${sub}</div>`;
 }
 
+function entityLabelHtml(card, group) {
+  const label = card.label || card.center || "card";
+  if (group === "boosters") {
+    return label.split(/\s+/).map(esc).join("<br>");
+  }
+  return esc(label);
+}
+
 function entityCardHtml(card, index, opts) {
   opts = opts || {};
   const classes = ["entity-card"];
@@ -646,7 +654,7 @@ function entityCardHtml(card, index, opts) {
   const cost = showCost ? `<span class="cost-badge">$${esc(card.cost)}</span>` : "";
   const badge = opts.orderPos ? `<span class="order-badge">${esc(opts.orderPos)}</span>` : "";
   const tip = [card.center, card.detail, metaText].filter(Boolean).join(" · ");
-  return `<div class="${classes.join(" ")}" title="${esc(tip)}">${badge}<div class="entity-title">${esc(card.label || card.center || "card")}${cost}</div>${detail}${metaText ? `<span class="sub-tag">${esc(metaText)}</span>` : ""}</div>`;
+  return `<div class="${classes.join(" ")}" title="${esc(tip)}">${badge}<div class="entity-title">${entityLabelHtml(card, opts.group)}</div>${detail}${metaText ? `<span class="sub-tag">${esc(metaText)}</span>` : ""}${cost}</div>`;
 }
 
 function actionPickArea(action) {
@@ -927,6 +935,8 @@ function shopBoardHtml(summary, rec) {
   const rerollTone = actionToneFor(rec, ["REROLL"]);
   const nextTone = actionToneFor(rec, ["END_SHOP"]);
   const reroll = summary.reroll_cost !== undefined && summary.reroll_cost !== null ? `$${summary.reroll_cost}` : "";
+  const voucherUnits = Math.max(1, (summary.vouchers || []).length);
+  const packUnits = Math.max(1, (summary.boosters || []).length);
   return `<div class="shop-layout">
     <div class="shop-top">
       <div class="shop-controls">
@@ -937,7 +947,7 @@ function shopBoardHtml(summary, rec) {
         ${entityRowHtml("Shop", "shop", summary.shop, rec, { emptyText: "Nothing for sale" })}
       </div>
     </div>
-    <div class="shop-bottom">
+    <div class="shop-bottom" style="grid-template-columns:minmax(150px, ${voucherUnits}fr) minmax(190px, ${packUnits}fr)">
       <div class="shop-voucher">${entityRowHtml("Voucher", "vouchers", summary.vouchers, rec, { emptyText: "No voucher" })}</div>
       <div class="shop-packs">${entityRowHtml("Booster packs", "boosters", summary.boosters, rec, { emptyText: "No packs" })}</div>
     </div>

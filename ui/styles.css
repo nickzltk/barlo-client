@@ -461,3 +461,10 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .play-footer { margin-top: auto; }
 .rec-card { flex: 0 0 400px; width: 400px; min-width: 0; max-width: 100%; }
 .recommendation-box:not(.has-alt) .rec-card { flex-basis: 520px; width: 520px; max-width: 100%; }
+
+/* --- Item 2: dynamic voucher / booster panels and multi-line booster names --- */
+.shop-bottom { grid-template-columns: minmax(150px, 1fr) minmax(190px, 2fr); align-items: start; }
+.shop-voucher, .shop-packs { min-width: 0; }
+.shop-voucher .cards, .shop-packs .cards { flex-wrap: wrap; overflow: visible; justify-content: center; align-content: flex-start; gap: 14px 12px; }
+.shop-packs .entity-card, .shop-voucher .entity-card { flex: 0 0 auto; max-width: 160px; }
+.entity-card.group-boosters .entity-title { line-height: 1.15; }
