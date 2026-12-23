@@ -426,7 +426,8 @@ fn state_view(inner: &Inner) -> StateView {
                 stale: l.stale,
                 fingerprint: Some(l.fingerprint),
                 decision_fingerprint: Some(l.decision_fingerprint),
-                can_act: mod_supports_actions(l.mod_version.as_deref(), l.action_protocol),
+                can_act: mod_supports_actions(l.mod_version.as_deref(), l.action_protocol)
+                    && l.mod_sig.is_some(),
                 mod_version: l.mod_version,
                 action_protocol: l.action_protocol,
                 mod_sig: l.mod_sig,
@@ -526,6 +527,25 @@ fn autoplay_status(inner: &Inner) -> AutoplayStatus {
     }
 }
 
+fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
+    let Some(l) = latest else {
+        return Some("Waiting for game state…".into());
+    };
+    if mod_supports_actions(l.mod_version.as_deref(), l.action_protocol) && l.mod_sig.is_some() {
+        return None;
+    }
+    if l.mod_version.is_none() || l.action_protocol.is_none() {
+        return Some(
+            "Balatro is still running an older companion helper. Restart Balatro (or launch it through Lovely) so companion mod 0.2.0 loads, then try Barlo plays."
+                .into(),
+        );
+    }
+    Some(
+        "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then restart Balatro."
+            .into(),
+    )
+}
+
 fn autoplay_fail(inner: &Inner, ctl: &mut AutoplayController, msg: String) {
     ctl.auto = false;
     ctl.status = "stopped".into();
@@ -544,13 +564,8 @@ fn execute_cycle(
     if latest.stale {
         return Err("Game state is stale — waiting for Balatro to update.".into());
     }
-    if !mod_supports_actions(latest.mod_version.as_deref(), latest.action_protocol)
-        || latest.mod_sig.is_none()
-    {
-        return Err(
-            "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup."
-                .into(),
-        );
+    if let Some(msg) = action_capability_error(Some(latest)) {
+        return Err(msg);
     }
     if latest.summary.phase == "game_over" || latest.summary.run_won {
         return Err("Run complete — no moves to play.".into());
@@ -720,15 +735,8 @@ fn autoplay_tick(inner: &Arc<Inner>) {
         );
         return;
     }
-    if !mod_supports_actions(latest.mod_version.as_deref(), latest.action_protocol)
-        || latest.mod_sig.is_none()
-    {
-        autoplay_fail(
-            inner,
-            &mut ctl,
-            "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup."
-                .into(),
-        );
+    if let Some(msg) = action_capability_error(Some(&latest)) {
+        autoplay_fail(inner, &mut ctl, msg);
         return;
     }
     if latest.summary.phase == "game_over" || latest.summary.run_won {
@@ -1713,6 +1721,12 @@ fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplaySta
         "play" => PlayMode::Play,
         other => return Err(format!("unknown play mode {other:?}")),
     };
+    if new_mode == PlayMode::Play {
+        let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+        if let Some(msg) = action_capability_error(latest.as_ref()) {
+            return Err(msg);
+        }
+    }
     let mut ctl = inner
         .autoplay
         .lock()
@@ -1758,6 +1772,12 @@ fn set_auto_play(state: State<'_, AppState>, auto: bool) -> Result<AutoplayStatu
         .map_err(|_| "autoplay lock poisoned".to_string())?;
     if auto && ctl.mode != PlayMode::Play {
         return Err("Switch to Barlo plays first.".into());
+    }
+    if auto {
+        let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+        if let Some(msg) = action_capability_error(latest.as_ref()) {
+            return Err(msg);
+        }
     }
     ctl.auto = auto;
     if auto {

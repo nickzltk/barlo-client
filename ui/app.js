@@ -570,7 +570,8 @@ const actions = {
   async setPlayMode(el) {
     const mode = el.dataset.mode;
     if (mode === "play" && !(S.state && S.state.can_act)) {
-      showToast("Barlo plays needs companion mod 0.2.0 or newer. Reinstall it in Setup.", "bad");
+      showToast(actionCapabilityNotice(S.state), "bad");
+      renderIfChanged(true);
       return;
     }
     await withBusy("mode", async () => {
@@ -1172,6 +1173,15 @@ function autoplayStatusHtml() {
   return `<div class="autoplay-strip ${esc(cls)}"><span class="dot"></span><span>${esc(msg)}</span>${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}</div>`;
 }
 
+function actionCapabilityNotice(state) {
+  if (!state) return "Start a run in Balatro and reach a decision point to use Barlo plays.";
+  if (state.can_act) return "";
+  if (!state.mod_version || !state.action_protocol) {
+    return "Balatro is still running an older companion helper. Restart Balatro (or launch it through Lovely) so companion mod 0.2.0 loads, then try Barlo plays.";
+  }
+  return "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then restart Balatro.";
+}
+
 function playTopbarHtml(dash) {
   const isMac = dash.paths && (dash.paths.platform === "mac_os" || dash.paths.platform === "macos");
   const playMode = S.playMode || "ask";
@@ -1182,7 +1192,7 @@ function playTopbarHtml(dash) {
   const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="badge ask-ms">${ms} ms</span>` : "";
   const modeSwitch = `<div class="mode-switch" role="group" aria-label="Play mode">
     <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Ask Barlo</button>
-    <button type="button" class="${playMode === "play" ? "active" : ""}" data-action="setPlayMode" data-mode="play" ${canAct ? "" : "disabled"} title="${canAct ? "Let Barlo execute the recommended move" : "Needs companion mod 0.2.0 or newer — reinstall in Setup"}">Barlo plays</button>
+    <button type="button" class="${playMode === "play" ? "active" : ""}${canAct ? "" : " needs-mod"}" data-action="setPlayMode" data-mode="play" title="${canAct ? "Let Barlo execute the recommended move" : esc(actionCapabilityNotice(S.state))}">Barlo plays</button>
   </div>`;
 
   let primaryBtn = "";
@@ -1247,8 +1257,8 @@ function playView() {
       : null;
   let html = playTopbarHtml(dash);
   html += autoplayStatusHtml();
-  if (S.playMode === "play" && state && !state.can_act) {
-    html += `<div class="banner warn">Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup.</div>`;
+  if (state && state.summary && !state.can_act) {
+    html += `<div class="banner warn">${esc(actionCapabilityNotice(state))}</div>`;
   }
   if (selectedCompatWarning) {
     html += `<div class="banner warn">${esc(selectedCompatWarning)} Your installed revision stays active and usable.</div>`;

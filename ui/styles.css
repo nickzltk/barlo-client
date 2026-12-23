@@ -535,3 +535,5 @@ label.radio { display: flex; align-items: center; gap: 7px; color: var(--muted);
 .autoplay-strip.bad { border-color: rgba(255, 123, 114, 0.4); color: #ffc7c2; }
 .autoplay-strip.bad .dot { background: var(--danger); }
 .autoplay-count { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.mode-switch button.needs-mod { color: #f0c674; border-color: rgba(236, 208, 128, 0.28); }
+.mode-switch button.needs-mod:hover { color: #ffe3a1; background: rgba(236, 208, 128, 0.08); }
