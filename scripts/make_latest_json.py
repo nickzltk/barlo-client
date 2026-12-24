@@ -37,7 +37,10 @@ def _find_artifacts(dist: Path, suffixes: Tuple[str, ...]) -> List[Path]:
     found = [
         p
         for p in sorted(dist.iterdir())
-        if p.is_file() and any(p.name.endswith(suffix) for suffix in suffixes)
+        if p.is_file()
+        and any(p.name.endswith(suffix) for suffix in suffixes)
+        # Tauri's Linux AppImage bundler leaves helper tools alongside the app.
+        and not p.name.lower().startswith("linuxdeploy")
     ]
     return found
 

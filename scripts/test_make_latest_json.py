@@ -81,6 +81,22 @@ class MakeLatestJsonTests(unittest.TestCase):
             with self.assertRaises(ml.ManifestError):
                 ml.build_manifest(Path(tmp), "1.0.0")
 
+    def test_ignores_linuxdeploy_helper_appimages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            app = "Barlo Client_1.0.0_amd64.AppImage"
+            (dist / app).write_bytes(b"app")
+            (dist / f"{app}.sig").write_text("app-sig\n")
+            for helper in [
+                "linuxdeploy-07333c6-x86_64.AppImage",
+                "linuxdeploy-plugin-appimage.AppImage",
+            ]:
+                (dist / helper).write_bytes(b"tool")
+            manifest = ml.build_manifest(dist, "1.0.0")
+            entry = manifest["platforms"]["linux-x86_64-appimage"]
+            self.assertIn("Barlo%20Client_1.0.0_amd64.AppImage", entry["url"])
+            self.assertEqual(entry["signature"], "app-sig")
+
     def test_duplicate_artifact_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)

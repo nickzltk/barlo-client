@@ -69,6 +69,7 @@ jobs:
         run: |
           mkdir -p dist
           find target -path '*release/bundle/*' -type f \
+            ! -name 'linuxdeploy*' \
             \( -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.deb' -o -name '*.deb.sig' \) \
             -exec cp {} dist/ \;
           # Sign the .deb ourselves if the bundler did not emit a signature.

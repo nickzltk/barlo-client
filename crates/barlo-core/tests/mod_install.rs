@@ -911,12 +911,22 @@ fn reinstall_preserves_created_save_config_ownership() {
     let paths = test_paths(&game_dir, &save_dir);
 
     install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
-    assert!(load_manifest(&app_data).unwrap().unwrap().created_save_config);
+    assert!(
+        load_manifest(&app_data)
+            .unwrap()
+            .unwrap()
+            .created_save_config
+    );
     assert!(save_dir.join("barlo_config.json").is_file());
 
     // A reinstall/upgrade must not forget that Barlo created the save config.
     install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
-    assert!(load_manifest(&app_data).unwrap().unwrap().created_save_config);
+    assert!(
+        load_manifest(&app_data)
+            .unwrap()
+            .unwrap()
+            .created_save_config
+    );
     uninstall_mod(&paths, &app_data).unwrap();
     assert!(!save_dir.join("barlo_config.json").exists());
 }

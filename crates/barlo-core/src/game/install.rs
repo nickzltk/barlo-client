@@ -616,9 +616,7 @@ fn install_mod_inner(
         manifest.files.push(prior.clone());
     }
     let cfg_save = paths.save_dir.join("barlo_config.json");
-    let prior_created_save_config = previous
-        .as_ref()
-        .is_some_and(|m| m.created_save_config);
+    let prior_created_save_config = previous.as_ref().is_some_and(|m| m.created_save_config);
     if !cfg_save.exists() {
         write_atomic(&cfg_save, DEFAULT_CONFIG.as_bytes())?;
         manifest.created_save_config = true;
