@@ -899,3 +899,24 @@ fn cleanup_all_failure_preserves_manifest_and_data_dir() {
     assert!(report.data_dir_removed);
     assert!(!data2.exists());
 }
+
+#[test]
+fn reinstall_preserves_created_save_config_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    assert!(load_manifest(&app_data).unwrap().unwrap().created_save_config);
+    assert!(save_dir.join("barlo_config.json").is_file());
+
+    // A reinstall/upgrade must not forget that Barlo created the save config.
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    assert!(load_manifest(&app_data).unwrap().unwrap().created_save_config);
+    uninstall_mod(&paths, &app_data).unwrap();
+    assert!(!save_dir.join("barlo_config.json").exists());
+}
