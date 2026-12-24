@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,10 +12,11 @@ use barlo_core::autoplay::{
     mod_supports_actions, plan_recommendation,
 };
 use barlo_core::game::install::{
-    InstallReport, LOVELY_VERSION, MOD_VERSION, ModHealth, apply_lovely_console_setting,
-    bundled_mod_hash, helper_setup_check, install_mod_version, load_manifest,
-    managed_files as list_managed_files, mod_files_for, mod_health, mod_version_supports_actions,
-    save_steam_launch_options, set_mod_actions_allowed, uninstall_mod, write_mod_config,
+    CleanupReport, InstallReport, LOVELY_VERSION, MOD_VERSION, ModHealth,
+    apply_lovely_console_setting, bundled_mod_hash, cleanup_all as cleanup_installation,
+    helper_setup_check, install_mod_version, load_manifest, managed_files as list_managed_files,
+    mod_files_for, mod_health, mod_version_supports_actions, save_steam_launch_options,
+    set_mod_actions_allowed, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
 use barlo_core::game::steam_launch::steam_process_running;
@@ -34,6 +35,9 @@ use barlo_core::models::{
 use barlo_core::{CLIENT_VERSION, SUPPORTED_GAME_VERSION};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
+
+const APP_IDENTIFIER: &str = "com.nickzltk.barlo-client";
 
 fn default_auto_delay_ms() -> u64 {
     1200
@@ -62,6 +66,12 @@ struct Settings {
     /// Explicit uninstall opts out of automatic Client Bridge Mod reinstall.
     #[serde(default)]
     helper_auto_suppressed: bool,
+    /// Check GitHub Releases for a newer Barlo Client on startup.
+    #[serde(default = "default_true")]
+    auto_check_updates: bool,
+    /// Version the user pressed "Later" on, so the banner stays hidden.
+    #[serde(default)]
+    dismissed_update_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -74,8 +84,50 @@ impl Default for Settings {
             dev_trace: false,
             hide_lovely_console: true,
             helper_auto_suppressed: false,
+            auto_check_updates: true,
+            dismissed_update_version: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct AppUpdateInfo {
+    version: String,
+    current_version: String,
+    notes: Option<String>,
+    date: Option<String>,
+    target: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct UpdateProgress {
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct AppUpdateStatus {
+    current_version: String,
+    auto_check: bool,
+    checking: bool,
+    installing: bool,
+    available: Option<AppUpdateInfo>,
+    dismissed_version: Option<String>,
+    installed_version: Option<String>,
+    error: Option<String>,
+    progress: Option<UpdateProgress>,
+    last_checked_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AppUpdateRuntime {
+    checking: bool,
+    installing: bool,
+    available: Option<AppUpdateInfo>,
+    installed_version: Option<String>,
+    error: Option<String>,
+    progress: Option<UpdateProgress>,
+    last_checked_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -132,6 +184,7 @@ struct Inner {
     shutdown: AtomicBool,
     lovely_console_apply_pending: AtomicBool,
     helper_setup: Mutex<HelperSetupRuntime>,
+    app_update: Mutex<AppUpdateRuntime>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,10 +286,14 @@ fn app_data_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|_| dirs_fallback())
 }
 
+fn default_app_data_dir() -> PathBuf {
+    dirs_fallback()
+}
+
 fn dirs_fallback() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("barlo-client")
+        .join(APP_IDENTIFIER)
 }
 
 impl Inner {
@@ -282,6 +339,7 @@ impl Inner {
             shutdown: AtomicBool::new(false),
             lovely_console_apply_pending: AtomicBool::new(false),
             helper_setup: Mutex::new(HelperSetupRuntime::default()),
+            app_update: Mutex::new(AppUpdateRuntime::default()),
         };
         if let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) {
             cleanup_autoplay_files(&paths);
@@ -541,6 +599,198 @@ fn helper_setup_status(inner: &Inner) -> HelperSetupStatus {
     }
 }
 
+fn app_update_status(inner: &Inner) -> AppUpdateStatus {
+    let runtime = inner
+        .app_update
+        .lock()
+        .ok()
+        .map(|rt| rt.clone())
+        .unwrap_or_default();
+    let settings = inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    AppUpdateStatus {
+        current_version: CLIENT_VERSION.to_string(),
+        auto_check: settings.auto_check_updates,
+        checking: runtime.checking,
+        installing: runtime.installing,
+        available: runtime.available,
+        dismissed_version: settings.dismissed_update_version,
+        installed_version: runtime.installed_version,
+        error: runtime.error,
+        progress: runtime.progress,
+        last_checked_ms: runtime.last_checked_ms,
+    }
+}
+
+fn app_update_info(update: &tauri_plugin_updater::Update) -> AppUpdateInfo {
+    AppUpdateInfo {
+        version: update.version.clone(),
+        current_version: update.current_version.clone(),
+        notes: update.body.clone(),
+        date: update.date.map(|d| d.to_string()),
+        target: update.target.clone(),
+    }
+}
+
+async fn check_app_update_inner(
+    app: &AppHandle,
+    inner: &Arc<Inner>,
+    record_error: bool,
+) -> AppUpdateStatus {
+    let proceed = match inner.app_update.lock() {
+        Ok(mut rt) => {
+            if rt.checking || rt.installing {
+                false
+            } else {
+                rt.checking = true;
+                rt.error = None;
+                true
+            }
+        }
+        Err(_) => false,
+    };
+    if !proceed {
+        return app_update_status(inner);
+    }
+    let result = async {
+        let updater = app
+            .updater_builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
+        updater.check().await.map_err(|e| e.to_string())
+    }
+    .await;
+    let mut rt = match inner.app_update.lock() {
+        Ok(guard) => guard,
+        Err(_) => return app_update_status(inner),
+    };
+    rt.checking = false;
+    rt.last_checked_ms = Some(now_ms());
+    let log = match result {
+        Ok(Some(update)) => {
+            let info = app_update_info(&update);
+            let log = format!(
+                "app update available: {} -> {}",
+                info.current_version, info.version
+            );
+            rt.available = Some(info);
+            rt.error = None;
+            Some(("info", log))
+        }
+        Ok(None) => {
+            rt.available = None;
+            rt.error = None;
+            Some((
+                "info",
+                format!("app update check: up to date (v{CLIENT_VERSION})"),
+            ))
+        }
+        Err(error) => {
+            if record_error {
+                rt.error = Some(error.clone());
+            }
+            Some(("warn", format!("app update check failed: {error}")))
+        }
+    };
+    drop(rt);
+    if let Some((level, message)) = log {
+        inner.log.log(level, &message);
+    }
+    app_update_status(inner)
+}
+
+fn read_saved_game_dir(data_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let raw = value.get("game_dir")?.as_str()?.trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
+/// Headless cleanup used by `barlo-client --uninstall-cleanup`.
+pub fn run_uninstall_cleanup() -> Result<CleanupReport, String> {
+    let data_dir = default_app_data_dir();
+    let paths = read_saved_game_dir(&data_dir)
+        .and_then(|p| detect_paths(Some(p.as_path())))
+        .or_else(|| detect_paths(None));
+    cleanup_installation(paths.as_ref(), &data_dir).map_err(|e| e.to_string())
+}
+
+fn cleanup_all_inner(inner: &Arc<Inner>) -> Result<CleanupReport, String> {
+    {
+        let rt = inner
+            .helper_setup
+            .lock()
+            .map_err(|_| "setup lock poisoned".to_string())?;
+        if rt.running {
+            return Err(
+                "Client Bridge Mod setup is in progress. Wait for it to finish, then try again."
+                    .into(),
+            );
+        }
+    }
+    if inner
+        .downloads
+        .lock()
+        .map(|d| !d.is_empty())
+        .unwrap_or(false)
+    {
+        return Err(
+            "A model download is in progress. Cancel it or wait for it to finish, then try again."
+                .into(),
+        );
+    }
+    {
+        let update = inner
+            .app_update
+            .lock()
+            .map_err(|_| "update lock poisoned".to_string())?;
+        if update.installing {
+            return Err(
+                "A Barlo Client update is being installed. Wait for it to finish, then try again."
+                    .into(),
+            );
+        }
+    }
+    let paths = inner.paths.lock().ok().and_then(|p| p.clone());
+    inner.log.log("info", "cleanup_all requested");
+    inner.shutdown.store(true, Ordering::Relaxed);
+    if let Ok(mut engine) = inner.engine.lock() {
+        *engine = None;
+    }
+    if let Ok(mut trace) = inner.trace.lock() {
+        *trace = None;
+    }
+    if let Ok(mut latest) = inner.latest.lock() {
+        *latest = None;
+    }
+    if let Ok(mut status) = inner.watch_status.lock() {
+        *status = "missing".into();
+    }
+    match cleanup_installation(paths.as_ref(), &inner.data_dir) {
+        Ok(report) => {
+            // Do not log after deleting the data dir: writing the log would
+            // recreate logs/ inside it.
+            Ok(report)
+        }
+        Err(error) => {
+            inner.shutdown.store(false, Ordering::Relaxed);
+            inner
+                .log
+                .log("warn", &format!("cleanup_all failed: {error}"));
+            Err(error.to_string())
+        }
+    }
+}
+
 fn apply_current_lovely_console_setting(inner: &Inner) -> Result<Vec<String>, String> {
     let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) else {
         return Ok(Vec::new());
@@ -710,6 +960,7 @@ struct Dashboard {
     paths: Option<GamePaths>,
     mod_health: Option<ModHealth>,
     helper_setup: HelperSetupStatus,
+    app_update: AppUpdateStatus,
     managed_files: Vec<ManagedFileView>,
     watch_status: String,
     watch_error: Option<String>,
@@ -1749,6 +2000,7 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
         paths,
         mod_health: health,
         helper_setup: helper_setup_status(inner),
+        app_update: app_update_status(inner),
         managed_files,
         watch_status: inner
             .watch_status
@@ -2994,6 +3246,188 @@ fn set_hide_lovely_console(
 }
 
 #[tauri::command]
+async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    manual: Option<bool>,
+) -> Result<AppUpdateStatus, String> {
+    let inner = state.inner.clone();
+    Ok(check_app_update_inner(&app, &inner, manual.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppUpdateStatus, String> {
+    let inner = state.inner.clone();
+    if inner
+        .downloads
+        .lock()
+        .map(|d| !d.is_empty())
+        .unwrap_or(false)
+    {
+        return Err(
+            "A model download is in progress. Wait for it to finish, then install the update."
+                .into(),
+        );
+    }
+    if inner
+        .helper_setup
+        .lock()
+        .map(|rt| rt.running)
+        .unwrap_or(false)
+    {
+        return Err(
+            "Client Bridge Mod setup is in progress. Wait for it to finish, then install the update."
+                .into(),
+        );
+    }
+    {
+        let mut rt = inner
+            .app_update
+            .lock()
+            .map_err(|_| "update lock poisoned".to_string())?;
+        if rt.installing {
+            return Err("An update is already being installed.".into());
+        }
+        if rt.checking {
+            return Err("An update check is already running.".into());
+        }
+        rt.installing = true;
+        rt.error = None;
+        rt.progress = Some(UpdateProgress {
+            downloaded: 0,
+            total: None,
+        });
+    }
+    let result: Result<String, String> = async {
+        let updater = app
+            .updater_builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+            return Err("No update is available.".to_string());
+        };
+        let version = update.version.clone();
+        inner.log.log(
+            "info",
+            &format!(
+                "app update install starting: {} -> {}",
+                update.current_version, version
+            ),
+        );
+        let progress_inner = inner.clone();
+        let progress_app = app.clone();
+        let mut downloaded = 0u64;
+        let mut last_emit = 0u64;
+        update
+            .download_and_install(
+                move |chunk_len, total| {
+                    downloaded = downloaded.saturating_add(chunk_len as u64);
+                    if let Ok(mut rt) = progress_inner.app_update.lock() {
+                        rt.progress = Some(UpdateProgress { downloaded, total });
+                    }
+                    if downloaded.saturating_sub(last_emit) >= 256 * 1024
+                        || total == Some(downloaded)
+                    {
+                        last_emit = downloaded;
+                        let _ = progress_app
+                            .emit("app-update-progress", UpdateProgress { downloaded, total });
+                    }
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(version)
+    }
+    .await;
+    let mut rt = inner
+        .app_update
+        .lock()
+        .map_err(|_| "update lock poisoned".to_string())?;
+    rt.installing = false;
+    rt.progress = None;
+    match result {
+        Ok(version) => {
+            rt.installed_version = Some(version.clone());
+            rt.available = None;
+            rt.error = None;
+            rt.last_checked_ms = Some(now_ms());
+            drop(rt);
+            inner
+                .log
+                .log("info", &format!("app update installed: v{version}"));
+            Ok(app_update_status(&inner))
+        }
+        Err(error) => {
+            rt.error = Some(error.clone());
+            drop(rt);
+            inner
+                .log
+                .log("warn", &format!("app update install failed: {error}"));
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+fn dismiss_app_update(state: State<'_, AppState>) -> Result<AppUpdateStatus, String> {
+    let inner = &state.inner;
+    let version = inner
+        .app_update
+        .lock()
+        .ok()
+        .and_then(|rt| rt.available.as_ref().map(|u| u.version.clone()));
+    if let Some(version) = version {
+        {
+            let mut settings = inner
+                .settings
+                .lock()
+                .map_err(|_| "settings lock poisoned".to_string())?;
+            settings.dismissed_update_version = Some(version);
+        }
+        inner.save_settings()?;
+        if let Ok(mut rt) = inner.app_update.lock() {
+            rt.available = None;
+        }
+    }
+    Ok(app_update_status(inner))
+}
+
+#[tauri::command]
+fn set_auto_check_updates(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<AppUpdateStatus, String> {
+    let inner = &state.inner;
+    {
+        let mut settings = inner
+            .settings
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        settings.auto_check_updates = enabled;
+    }
+    inner.save_settings()?;
+    Ok(app_update_status(inner))
+}
+
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
+async fn cleanup_all(state: State<'_, AppState>) -> Result<CleanupReport, String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || cleanup_all_inner(&inner))
+        .await
+        .map_err(|e| format!("cleanup task failed: {e}"))?
+}
+
+#[tauri::command]
 fn get_logs(state: State<'_, AppState>) -> String {
     state.inner.log.read_all()
 }
@@ -3012,6 +3446,7 @@ fn quit_app(app: AppHandle, state: State<'_, AppState>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app_data_dir(app.handle());
             let inner = Arc::new(
@@ -3025,6 +3460,19 @@ pub fn run() {
             // Auto-install/upgrade the Client Bridge Mod + Lovely once Balatro
             // has been found; no user install choice.
             maybe_start_helper_setup(&inner);
+            let update_app = app.handle().clone();
+            let update_inner = inner.clone();
+            tauri::async_runtime::spawn(async move {
+                let auto_check = update_inner
+                    .settings
+                    .lock()
+                    .ok()
+                    .map(|s| s.auto_check_updates)
+                    .unwrap_or(true);
+                if auto_check {
+                    let _ = check_app_update_inner(&update_app, &update_inner, false).await;
+                }
+            });
             let app_state = AppState {
                 inner: inner.clone(),
             };
@@ -3073,6 +3521,12 @@ pub fn run() {
             set_hide_lovely_console,
             open_url,
             set_mod_config,
+            check_app_update,
+            install_app_update,
+            dismiss_app_update,
+            set_auto_check_updates,
+            restart_app,
+            cleanup_all,
             get_logs,
             quit_app
         ])
@@ -3119,5 +3573,37 @@ mod tests {
         assert!(msg.contains("Close Balatro"));
         let (kind, _) = classify_helper_setup_error("some unexpected failure", &[]);
         assert_eq!(kind, "other");
+    }
+
+    #[test]
+    fn settings_update_fields_have_safe_defaults() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.auto_check_updates);
+        assert!(old.dismissed_update_version.is_none());
+        let parsed: Settings = serde_json::from_str(
+            r#"{"auto_check_updates": false, "dismissed_update_version": "1.2.0"}"#,
+        )
+        .unwrap();
+        assert!(!parsed.auto_check_updates);
+        assert_eq!(parsed.dismissed_update_version.as_deref(), Some("1.2.0"));
+    }
+
+    #[test]
+    fn read_saved_game_dir_handles_missing_and_present_values() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_saved_game_dir(dir.path()), None);
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"game_dir": "  /games/Balatro  "}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_saved_game_dir(dir.path()),
+            Some(PathBuf::from("/games/Balatro"))
+        );
+        std::fs::write(dir.path().join("settings.json"), r#"{"game_dir": ""}"#).unwrap();
+        assert_eq!(read_saved_game_dir(dir.path()), None);
+        std::fs::write(dir.path().join("settings.json"), "not json").unwrap();
+        assert_eq!(read_saved_game_dir(dir.path()), None);
     }
 }

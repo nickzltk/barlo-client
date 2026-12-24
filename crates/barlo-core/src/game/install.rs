@@ -208,6 +208,14 @@ pub struct ModHealth {
     pub issues: Vec<String>,
 }
 
+/// Result of removing the Client Bridge Mod/Lovely and the app data dir.
+#[derive(Clone, Debug, Serialize)]
+pub struct CleanupReport {
+    pub mod_paths: Vec<PathBuf>,
+    pub data_dir: PathBuf,
+    pub data_dir_removed: bool,
+}
+
 /// Outcome of checking whether the bundled companion mod + Lovely still need
 /// to be installed/upgraded for a game folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -910,6 +918,33 @@ pub fn uninstall_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<Vec<PathB
     }
     let _ = std::fs::remove_file(manifest_path(app_data_dir));
     Ok(changed)
+}
+
+/// Remove the Client Bridge Mod/Lovely changes (restoring backups, never
+/// touching external Lovely/Steamodded or unrelated mods) and then delete the
+/// app data dir. If mod cleanup fails, the manifest/data dir are preserved so
+/// the user can retry.
+pub fn cleanup_all(paths: Option<&GamePaths>, app_data_dir: &Path) -> Result<CleanupReport> {
+    let mod_paths = match paths {
+        Some(paths) => uninstall_mod(paths, app_data_dir)?,
+        None => {
+            if load_manifest(app_data_dir).ok().flatten().is_some() {
+                return Err(Error::ModInstall(
+                    "the Balatro game folder could not be found, so the Client Bridge Mod files were left in place; set the game folder and retry"
+                        .into(),
+                ));
+            }
+            Vec::new()
+        }
+    };
+    if app_data_dir.exists() {
+        std::fs::remove_dir_all(app_data_dir)?;
+    }
+    Ok(CleanupReport {
+        mod_paths,
+        data_dir: app_data_dir.to_path_buf(),
+        data_dir_removed: !app_data_dir.exists(),
+    })
 }
 
 pub fn mod_hash(paths: &GamePaths) -> Result<String> {

@@ -46,6 +46,7 @@ const S = {
   tab: "play",
   logs: null,
   downloads: {},
+  appUpdateProgress: null,
   busy: {},
   installReport: null,
   manualPath: "",
@@ -501,6 +502,11 @@ function installEventListeners() {
     tauri.event.listen("download-progress", (event) => {
       const p = event.payload;
       S.downloads[p.model_id] = { downloaded: p.downloaded, total: p.total };
+      renderIfChanged();
+    });
+    tauri.event.listen("app-update-progress", (event) => {
+      const p = event.payload;
+      S.appUpdateProgress = { downloaded: p.downloaded, total: p.total };
       renderIfChanged();
     });
   }
@@ -1023,6 +1029,117 @@ const actions = {
     const id = el.dataset.model;
     S.modelInfo = S.modelInfo === id ? null : id;
     renderIfChanged(true);
+  },
+  async checkAppUpdate() {
+    await withBusy("updateCheck", async () => {
+      try {
+        const st = await invoke("check_app_update", { manual: true });
+        S.dashboard = await invoke("get_dashboard");
+        if (st && st.error) {
+          showToast("Update check failed: " + st.error, "bad");
+        } else if (st && st.available) {
+          showToast(`Barlo Client v${st.available.version} is available.`, "good");
+        } else {
+          showToast("Barlo Client is up to date.", "good");
+        }
+      } catch (e) {
+        showToast("Update check failed: " + String(e && e.message ? e.message : e), "bad");
+      }
+    });
+  },
+  async installAppUpdate() {
+    if (S.busy.updateInstall) return;
+    S.busy.updateInstall = true;
+    S.appUpdateProgress = { downloaded: 0, total: null };
+    renderIfChanged(true);
+    try {
+      const st = await invoke("install_app_update");
+      S.appUpdateProgress = null;
+      S.dashboard = await invoke("get_dashboard");
+      if (st && st.installed_version) {
+        showToast(`Update v${st.installed_version} installed. Restart Barlo to use it.`, "good");
+      }
+    } catch (e) {
+      S.appUpdateProgress = null;
+      showToast("Update failed: " + String(e && e.message ? e.message : e), "bad");
+      try {
+        S.dashboard = await invoke("get_dashboard");
+      } catch (_) {
+        // keep previous status
+      }
+    } finally {
+      S.busy.updateInstall = false;
+      S.appUpdateProgress = null;
+      renderIfChanged(true);
+    }
+  },
+  async dismissAppUpdate() {
+    try {
+      await invoke("dismiss_app_update");
+      S.dashboard = await invoke("get_dashboard");
+      renderIfChanged(true);
+    } catch (e) {
+      showToast("Could not dismiss update: " + String(e && e.message ? e.message : e), "bad");
+    }
+  },
+  async toggleAutoCheckUpdates(checked) {
+    try {
+      await invoke("set_auto_check_updates", { enabled: !!checked });
+      S.dashboard = await invoke("get_dashboard");
+      showToast(
+        checked ? "Barlo Client will check for updates on startup." : "Startup update checks are off.",
+        "good"
+      );
+      renderIfChanged(true);
+    } catch (e) {
+      showToast("Could not save update setting: " + String(e && e.message ? e.message : e), "bad");
+      renderIfChanged(true);
+    }
+  },
+  async restartApp() {
+    try {
+      await invoke("restart_app");
+    } catch (e) {
+      showToast("Could not restart Barlo: " + String(e && e.message ? e.message : e), "bad");
+    }
+  },
+  async cleanupAll() {
+    const dash = S.dashboard || {};
+    const paths = dash.paths;
+    const dataDir = (S.info && S.info.data_dir) || "the Barlo app data folder";
+    const lines = [
+      `- ${dataDir} (downloaded models, settings, logs, registry cache, mod manifest, Lovely cache)`,
+      paths
+        ? `- Client Bridge Mod and Lovely files in ${paths.game_dir} (backups restored; saves and unrelated mods are untouched)`
+        : "- Client Bridge Mod and Lovely files (backups restored; saves and unrelated mods are untouched)",
+    ];
+    const ok = window.confirm(
+      "Remove all Barlo data and the Client Bridge Mod?\n\nThis will remove:\n" +
+        lines.join("\n") +
+        "\n\nBarlo will close after cleanup. You can then uninstall the Barlo Client app normally."
+    );
+    if (!ok) return;
+    await withBusy("cleanup", async () => {
+      try {
+        const report = await invoke("cleanup_all");
+        const modCount = report && report.mod_paths ? report.mod_paths.length : 0;
+        window.alert(
+          `Barlo data removed.\n\nRemoved ${modCount} Client Bridge Mod/Lovely path(s) and the app data folder. You can now uninstall Barlo Client.`
+        );
+        try {
+          await invoke("quit_app");
+        } catch (_) {
+          window.close();
+        }
+      } catch (e) {
+        showToast("Cleanup failed: " + String(e && e.message ? e.message : e), "bad");
+        try {
+          S.dashboard = await invoke("get_dashboard");
+        } catch (_) {
+          // keep previous dashboard
+        }
+      }
+    });
   },
   async quit() {
     try {
@@ -1762,14 +1879,55 @@ function renderSidebar() {
 
 }
 
+function appUpdateBannerHtml() {
+  const au = (S.dashboard && S.dashboard.app_update) || null;
+  if (!au) return "";
+  const progress = S.appUpdateProgress || au.progress;
+  if (au.installed_version) {
+    return `<div class="update-banner">
+      <div>
+        <div class="title">Barlo Client v${esc(au.installed_version)} installed</div>
+        <div class="small muted">Restart Barlo to use the new version.</div>
+      </div>
+      <div class="row"><button class="primary" data-action="restartApp">Restart Barlo</button></div>
+    </div>`;
+  }
+  if (au.installing) {
+    const total = progress && progress.total ? Number(progress.total) : 0;
+    const done = progress && progress.downloaded ? Number(progress.downloaded) : 0;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const suffix = total ? " / " + fmtBytes(total) + ` (${pct}%)` : "";
+    return `<div class="update-banner">
+      <div style="flex:1;min-width:200px">
+        <div class="title">Downloading Barlo Client update${au.available ? " v" + esc(au.available.version) : ""}…</div>
+        <div class="progress" style="margin-top:8px"><div style="width:${pct}%"></div></div>
+        <div class="small muted">${esc(fmtBytes(done))}${esc(suffix)}</div>
+      </div>
+    </div>`;
+  }
+  const avail = au.available;
+  if (!avail) return "";
+  if (au.dismissed_version && au.dismissed_version === avail.version) return "";
+  const notes = avail.notes ? `<div class="small muted">${esc(String(avail.notes).slice(0, 240))}</div>` : "";
+  return `<div class="update-banner">
+    <div>
+      <div class="title">Barlo Client v${esc(avail.version)} is available</div>
+      <div class="small muted">You have v${esc(avail.current_version)}. The update is signed and installs in place.</div>
+      ${notes}
+    </div>
+    <div class="row">
+      <button class="primary" data-action="installAppUpdate" ${S.busy.updateInstall ? "disabled" : ""}>Download &amp; install</button>
+      <button class="ghost" data-action="dismissAppUpdate">Later</button>
+    </div>
+  </div>`;
+}
+
 function renderUpdates() {
   const root = document.getElementById("update-root");
   const updates = (S.dashboard && S.dashboard.pending_updates) || [];
-  const html = !updates.length
-    ? ""
-    : updates
-        .map(
-          (u) => `
+  const modelBanners = updates
+    .map(
+      (u) => `
       <div class="update-banner">
         <div>
           <div class="title">New model available: ${esc(u.display_name)}</div>
@@ -1780,8 +1938,9 @@ function renderUpdates() {
           <button class="ghost" data-action="dismissUpdate" data-model="${esc(u.model_id)}">Later</button>
         </div>
       </div>`
-        )
-        .join("");
+    )
+    .join("");
+  const html = appUpdateBannerHtml() + modelBanners;
   if (root.dataset.html !== html) {
     root.innerHTML = html;
     root.dataset.html = html;
@@ -2096,7 +2255,7 @@ function helperSetupSetupCardHtml(dash) {
     <div class="row" style="margin-top:12px">
       <button class="primary" data-action="installMod" ${installing || S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : esc(installLabel)}</button>
       ${isMac && ready ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
-      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall || installing ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
+      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall || installing ? "disabled" : ""}>Uninstall Client Bridge Mod &amp; restore backups</button>` : ""}
     </div>
     <details style="margin-top:12px">
       <summary>Details & advanced</summary>
@@ -2161,10 +2320,55 @@ function settingsView() {
   const dash = S.dashboard;
   const report = (dash && dash.helper_setup && dash.helper_setup.report) || S.installReport;
   const enc = report ? JSON.stringify(report, null, 2) : "";
+  const au = (dash && dash.app_update) || {};
+  const updateError = au.error ? `<div class="banner bad" style="margin-top:10px">${esc(au.error)}</div>` : "";
+  const updateAvailable =
+    au.available && !au.installed_version
+      ? `<div class="banner info" style="margin-top:10px">New version v${esc(au.available.version)} is available${au.available.notes ? ": " + esc(String(au.available.notes).slice(0, 240)) : "."}</div>`
+      : "";
+  const updateInstalled = au.installed_version
+    ? `<div class="banner info" style="margin-top:10px">Update v${esc(au.installed_version)} installed. Restart Barlo to use it.</div>`
+    : "";
+  const updateProgress =
+    au.installing && (S.appUpdateProgress || au.progress)
+      ? (() => {
+          const p = S.appUpdateProgress || au.progress;
+          const total = p.total ? Number(p.total) : 0;
+          const done = p.downloaded ? Number(p.downloaded) : 0;
+          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+          return `<div class="progress" style="margin-top:10px"><div style="width:${pct}%"></div></div>
+            <div class="small muted" style="margin-top:6px">${esc(fmtBytes(done))}${total ? " / " + esc(fmtBytes(total)) + ` (${pct}%)` : ""}</div>`;
+        })()
+      : "";
+  const lastChecked = au.last_checked_ms ? ` · last checked ${esc(fmtTime(au.last_checked_ms))}` : "";
   let html = `<div class="page-head"><div><h1>Settings</h1></div></div>`;
   html += `<div class="card">
+    <h2>Updates</h2>
+    <div class="small muted">Barlo Client v${esc((info && info.version) || au.current_version || "")}${lastChecked}</div>
+    ${updateAvailable}${updateInstalled}${updateError}${updateProgress}
+    <div class="row" style="margin-top:12px">
+      <button class="secondary" data-action="checkAppUpdate" ${au.checking || au.installing || S.busy.updateCheck ? "disabled" : ""}>${au.checking || S.busy.updateCheck ? "Checking…" : "Check for updates"}</button>
+      ${
+        au.installed_version
+          ? `<button class="primary" data-action="restartApp">Restart Barlo</button>`
+          : au.available
+            ? `<button class="primary" data-action="installAppUpdate" ${au.installing || S.busy.updateInstall ? "disabled" : ""}>${au.installing || S.busy.updateInstall ? "Downloading…" : "Download & install"}</button>`
+            : ""
+      }
+    </div>
+    <label class="check-row tiny-check" style="margin-top:10px" title="Checks GitHub Releases quietly when Barlo Client starts.">
+      <input type="checkbox" ${au.auto_check !== false ? "checked" : ""} onchange="barlo.toggleAutoCheckUpdates(this.checked)" />
+      <span>Check for updates on startup</span>
+    </label>
+  </div>
+  <div class="card">
     <h2>Privacy</h2>
-    <p class="sub small" style="margin:0">The only stuff connected online is downloading models. The AI model is entirely local after that, running on your computer.</p>
+    <p class="sub small" style="margin:0">The only stuff connected online is downloading models and checking for app updates. The AI model is entirely local after that, running on your computer.</p>
+  </div>
+  <div class="card">
+    <h2>Remove Barlo data</h2>
+    <p class="sub small" style="margin-top:0">Uninstalls the Client Bridge Mod and Lovely changes from Balatro (restoring backups) and removes downloaded models, settings, logs and caches. Saves and unrelated mods are never touched.</p>
+    <button class="danger" data-action="cleanupAll" ${S.busy.cleanup ? "disabled" : ""}>${S.busy.cleanup ? "Removing…" : "Remove all Barlo data & Client Bridge Mod"}</button>
   </div>
   <div class="card">
     <h2>Logs</h2>
@@ -2240,6 +2444,7 @@ function renderIfChanged(force) {
   renderSidebar();
   renderUpdates();
   const downloadsSig = JSON.stringify(S.downloads);
+  const appUpdateSig = JSON.stringify(S.appUpdateProgress);
   const busyForView = S.tab === "play" ? null : S.busy;
   const sig = JSON.stringify([
     S.tab,
@@ -2251,6 +2456,7 @@ function renderIfChanged(force) {
     S.recJokerKey,
     S.logs,
     downloadsSig,
+    appUpdateSig,
     busyForView,
     S.installReport,
     S.modConfig,
@@ -2312,7 +2518,14 @@ window.addEventListener("DOMContentLoaded", () => {
   setInterval(loadAutoplayStatus, 300);
   setInterval(loadDashboard, 2500);
   setInterval(() => {
-    const hs = S.dashboard && S.dashboard.helper_setup;
-    if (hs && (hs.phase === "installing" || hs.phase === "idle")) loadDashboard();
+    const dash = S.dashboard;
+    const hs = dash && dash.helper_setup;
+    const au = dash && dash.app_update;
+    if (
+      (hs && (hs.phase === "installing" || hs.phase === "idle")) ||
+      (au && (au.checking || au.installing))
+    ) {
+      loadDashboard();
+    }
   }, 500);
 });

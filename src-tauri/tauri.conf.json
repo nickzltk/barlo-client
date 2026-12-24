@@ -27,7 +27,7 @@
     "targets": "all",
     "category": "Utility",
     "shortDescription": "Balatro AI advisor powered by Barlo",
-    "longDescription": "Download Barlo models, read your running Balatro game and ask 'What would Barlo do?' — all locally.",
+    "longDescription": "Download Barlo models, read your running Balatro game and ask 'What would Barlo do?' \u2014 all locally.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,7 +37,27 @@
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    },
+    "createUpdaterArtifacts": true,
+    "linux": {
+      "deb": {
+        "preRemoveScript": "./linux/prerm.sh",
+        "postRemoveScript": "./linux/postrm.sh"
+      }
+    }
+  },
+  "mainBinaryName": "barlo-client",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY4MTI0NzExQjAyQjlFMDcKUldRSG5pdXdFVWNTYUR0MlB5QmJuRUhGbHNuc29BVTB1VHpPaHMxYzQxK0JVRU9HTU02K0F6dG0K",
+      "endpoints": [
+        "https://github.com/nickzltk/barlo-client/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

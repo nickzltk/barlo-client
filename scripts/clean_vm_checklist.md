@@ -45,6 +45,13 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
       SHA-256/revision verification completes and the model becomes selected.
 - [ ] Confirm no model/settings files are required to be edited by hand.
 
+### A.2b Auto-update
+
+- [ ] Verify Settings → Updates shows current version, **Check for updates**,
+      and **Check for updates on startup**; test banner/Later/progress.
+- [ ] Verify a tampered/invalid update signature is refused and nothing is
+      installed; verify a real vN → vN+1 update installs/restarts.
+
 ### A.3 Automatic Client Bridge Mod setup
 
 - [ ] Confirm that once Balatro is detected on first launch, Lovely 0.10.0 +
@@ -76,7 +83,7 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 
 ### A.5 Uninstall and restore
 
-- [ ] Click **Uninstall & restore backups** and confirm.
+- [ ] Click **Uninstall Client Bridge Mod & restore backups** and confirm.
 - [ ] Relaunch the app and confirm the Client Bridge Mod stays uninstalled
       (no automatic reinstall) until **Set up Client Bridge Mod** / Repair is
       pressed.
@@ -92,10 +99,17 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 
 ### A.6 App data and zero residue
 
-- [ ] Quit the app; uninstall it via Windows Settings (or the in-app cleanup
-      if available).
-- [ ] Verify `%APPDATA%\com.nickzltk.barlo-client` (or the app-data folder
-      shown in Settings) is removed or removable with no locked files.
+- [ ] Verify Settings → Updates shows current version, **Check for updates**,
+      and **Check for updates on startup**; test banner/Later/progress.
+- [ ] Verify a tampered/invalid update signature is refused and nothing is
+      installed; verify a real vN → vN+1 update installs/restarts.
+- [ ] (Fresh snapshot) Confirm Settings → **Remove all Barlo data & Client
+      Bridge Mod** removes the mod + `%APPDATA%\com.nickzltk.barlo-client` and
+      quits.
+- [ ] Reinstall the app, quit it, then uninstall it via Windows Settings;
+      confirm the NSIS pre-uninstall hook runs `--uninstall-cleanup` and leaves
+      no app data/mod residue (fallback `%APPDATA%\com.nickzltk.barlo-client`
+      removed).
 - [ ] Verify no `Mods\barlo-client`, Lovely injector leftovers, state files, or
       Barlo config remain in the game/save folders.
 - [ ] Snapshot/record any residue with paths and screenshots.
@@ -132,6 +146,8 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 
 ### B.4 Uninstall and zero residue
 
+- [ ] Verify Settings → Updates (check button + banner/tamper refusal/real update).
+- [ ] Verify Settings → **Remove all Barlo data & Client Bridge Mod** removes mod + app data and quits.
 - [ ] Uninstall the Client Bridge Mod; verify Barlo-installed `liblovely.dylib`,
       `run_lovely_macos.sh`, `Mods/barlo-client`, state files and Barlo config
       are removed, and relaunching the app does not auto-reinstall it.
@@ -154,6 +170,10 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
       verify the mod loads.
 - [ ] Uninstall removes/restores the Wine override, mod files, state files,
       config and Lovely runtime files, and preserves unrelated mods.
+- [ ] Verify the `.deb` `prerm`/`postrm` scripts do NOT clean on upgrade
+      (`apt install ./newer.deb`) but do clean `~/.local/share/com.nickzltk.barlo-client`
+      and the Client Bridge Mod on `apt remove`/`purge`; verify AppImage users
+      can use Settings → Remove all Barlo data and delete the AppImage.
 - [ ] Record the actual Linux distro/Proton version if rerun.
 
 ## Results

@@ -45,9 +45,8 @@ Do not document or use a terminal/PowerShell workaround.
 - [ ] Verify that model download progress is displayed.
 - [ ] Verify that an installed model can be selected.
 
-**Important:** the public Barlo registry currently lacks the required
-safetensors fields. Do not claim that public model downloads work until this
-dependency is resolved in the separate `nickzltk/barlo` repository.
+**Important:** verify the signed public Barlo registry still serves the
+required safetensors fields before claiming public model downloads work.
 
 ### A.4 Client Bridge Mod (automatic setup)
 
@@ -63,12 +62,17 @@ dependency is resolved in the separate `nickzltk/barlo` repository.
 - [ ] Verify that model status is displayed.
 - [ ] Verify that Settings opens.
 - [ ] Verify that logs can be viewed.
+- [ ] Verify Settings → Updates shows current version, **Check for updates**, and **Check for updates on startup**.
+- [ ] Verify a newer published release shows the update banner (Download & install / Later); Later hides it until a newer version.
+- [ ] Verify a tampered/invalid update signature is refused and nothing is installed; verify a real vN → vN+1 update installs/restarts.
 
 ### A.6 Uninstallation
 
-- [ ] Verify that the application can uninstall the Client Bridge Mod.
+- [ ] Verify that the application can uninstall the Client Bridge Mod (Setup → **Uninstall Client Bridge Mod & restore backups**).
 - [ ] Verify that original files are restored.
 - [ ] Verify that an explicit uninstall stays uninstalled after relaunching the app (no automatic reinstall) until Repair/Set up is pressed.
+- [ ] Verify Settings → **Remove all Barlo data & Client Bridge Mod** lists removed paths, restores backups, deletes the app data dir and quits.
+- [ ] Verify uninstalling Barlo via Windows Settings runs `--uninstall-cleanup` (NSIS pre-uninstall hook) and leaves no app data/mod residue (fallback `%APPDATA%\com.nickzltk.barlo-client` removed).
 - [ ] Verify that application data can be removed as intended.
 - [ ] Verify that no unrelated game files are deleted.
 
@@ -84,7 +88,7 @@ dependency is resolved in the separate `nickzltk/barlo` repository.
 | A.1 Fresh installation | [ ] | [ ] | |
 | A.2 First launch | [ ] | [ ] | |
 | A.3 Model management | [ ] | [ ] | |
-| A.4 Companion mod | [ ] | [ ] | |
+| A.4 Client Bridge Mod | [ ] | [ ] | |
 | A.5 Main application | [ ] | [ ] | |
 | A.6 Uninstallation | [ ] | [ ] | |
 
@@ -125,6 +129,13 @@ Do not document or use a terminal workaround (for example, no
 - [ ] Verify that the user can proceed without manually editing
       configuration files.
 
+### B.2b App auto-update
+
+- [ ] Verify Settings → Updates shows the current version, **Check for updates**, and **Check for updates on startup**.
+- [ ] Verify a newer published release shows the update banner with Download & install / Later; Later hides it until a newer version.
+- [ ] Verify a tampered/invalid update signature is refused with a clear error and nothing is installed.
+- [ ] Verify a real update from vN to vN+1 installs and restarts on Windows/Linux.
+
 ### B.3 Model management
 
 - [ ] Verify that installed models are displayed.
@@ -142,6 +153,7 @@ dependency is resolved in the separate `nickzltk/barlo` repository.
 - [ ] Verify that success shows a "restart Balatro" notice and Setup reports the Client Bridge Mod ready/health.
 - [ ] Verify that failures show an actionable card with Retry and Details.
 - [ ] Verify that uninstall stays uninstalled after relaunch until Repair/Set up is pressed.
+- [ ] Verify Settings → **Remove all Barlo data & Client Bridge Mod** works and removes app data.
 
 macOS Lovely launch-script requirement: Lovely on macOS requires launching
 Balatro via `run_lovely_macos.sh`, not through Steam (see
@@ -161,6 +173,7 @@ present and understandable.
 - [ ] Verify that the application can uninstall the Client Bridge Mod.
 - [ ] Verify that original files are restored.
 - [ ] Verify that an explicit uninstall stays uninstalled after relaunching the app (no automatic reinstall) until Repair/Set up is pressed.
+- [ ] Verify Settings → **Remove all Barlo data & Client Bridge Mod** removes app data and quits.
 - [ ] Verify that application data can be removed as intended.
 - [ ] Verify that no unrelated game files are deleted.
 
@@ -176,7 +189,7 @@ present and understandable.
 | B.1 Fresh installation | [ ] | [ ] | |
 | B.2 First launch | [ ] | [ ] | |
 | B.3 Model management | [ ] | [ ] | |
-| B.4 Companion mod | [ ] | [ ] | |
+| B.4 Client Bridge Mod | [ ] | [ ] | |
 | B.5 Main application | [ ] | [ ] | |
 | B.6 Uninstallation | [ ] | [ ] | |
 

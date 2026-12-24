@@ -396,6 +396,11 @@ download/updates.
 
 ### 5.6 Auto-update + releases
 
+_Status (2026-12-24): Tauri updater wired in the client, `latest.json`
+generation + release signing implemented in `release.yml` /
+`scripts/make_latest_json.py`; real release/update verification pending. See
+`docs/AUTO_UPDATE_CLEANUP_PLAN.md`._
+
 - Tauri updater plugin; update metadata JSON generated per release; binaries
   signed with a **minisign/ed25519 key kept in CI secrets** (generate
   offline: `scripts/gen_keys.sh`, private key never committed).
@@ -414,6 +419,11 @@ download/updates.
   inference corpus) → sign → upload assets + updater manifest.
 
 ### 5.7 Uninstall and data cleanup (technical plan)
+
+_Status (2026-12-24): implemented — core `cleanup_all`, in-app cleanup
+command + Settings button, headless `--uninstall-cleanup`, NSIS pre-uninstall
+hook, Linux `.deb` prerm/postrm scripts; real OS-uninstall verification
+pending. See `docs/AUTO_UPDATE_CLEANUP_PLAN.md`._
 
 Requirement (§14): uninstalling Barlo removes the app binaries, the app data
 dir (all downloaded model weights, settings, logs, registry cache, model

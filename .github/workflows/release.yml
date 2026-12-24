@@ -1,8 +1,10 @@
 name: Release installers
 
-# Builds unsigned per-user installers for Windows, macOS and Linux on a v* tag
-# (and on manual dispatch). Code signing / updater signing are Phase 2; see
-# PLAN.md §5.6. Unsigned builds ship SHA-256 checksums + GitHub attestations.
+# Builds signed-updater, unsigned-OS per-user installers for Windows + Linux
+# on a v* tag (and on manual dispatch). OS code signing is deferred; updater
+# artifacts are signed with TAURI_SIGNING_PRIVATE_KEY and latest.json is
+# generated for the Tauri updater. See PLAN.md §5.6 and
+# docs/AUTO_UPDATE_CLEANUP_PLAN.md.
 on:
   push:
     tags: ["v*"]
@@ -25,8 +27,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux system dependencies
@@ -44,19 +44,53 @@ jobs:
           node-version: "20"
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
+      - name: Require updater signing key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            echo "Missing GitHub secret TAURI_SIGNING_PRIVATE_KEY (run scripts/gen_keys.sh and add the private key content to repository secrets)." >&2
+            exit 1
+          fi
       - name: Build installers
-        run: tauri build --target ${{ matrix.target }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            tauri build --target ${{ matrix.target }} --bundles nsis
+          else
+            tauri build --target ${{ matrix.target }} --bundles appimage,deb
+          fi
       - name: Collect artifacts + checksums
         shell: bash
         run: |
           mkdir -p dist
-          find target -path '*release/bundle/*' -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \) -exec cp {} dist/ \;
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/${{ matrix.target }}/release/bundle/nsis/*.exe dist/ 2>/dev/null || true
+          find target -path '*release/bundle/*' -type f \
+            \( -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.deb' -o -name '*.deb.sig' \) \
+            -exec cp {} dist/ \;
+          # Sign the .deb ourselves if the bundler did not emit a signature.
+          if [ "$RUNNER_OS" = "Linux" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            shopt -s nullglob
+            for deb in dist/*.deb; do
+              if [ ! -f "$deb.sig" ]; then
+                tauri signer sign --app-version "$VERSION" "$deb"
+              fi
+            done
+            shopt -u nullglob
           fi
           cd dist
-          for f in *; do sha256sum "$f" > "$f.sha256" || shasum -a 256 "$f" > "$f.sha256"; done
+          for f in *; do
+            case "$f" in *.sig|*.sha256) continue ;; esac
+            sha256sum "$f" > "$f.sha256" || shasum -a 256 "$f" > "$f.sha256"
+          done
           ls -la
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -72,10 +106,22 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+      - name: Generate updater manifest (latest.json)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 scripts/make_latest_json.py \
+            --dist artifacts \
+            --version "$VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --repo "${{ github.repository }}" \
+            --notes "Barlo Client $GITHUB_REF_NAME" \
+            --out artifacts/latest.json
+          cat artifacts/latest.json
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

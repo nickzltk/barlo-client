@@ -801,3 +801,101 @@ fn helper_setup_check_reuses_external_lovely_with_steamodded() {
     assert!(check.current_version);
     assert!(check.conflict_files.is_empty());
 }
+
+#[test]
+fn cleanup_all_removes_mod_and_data_dir_but_preserves_unrelated_files() {
+    use barlo_core::game::install::cleanup_all;
+
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    std::fs::create_dir_all(paths.mods_dir.join("OtherMod")).unwrap();
+    std::fs::write(paths.mods_dir.join("OtherMod/main.lua"), b"-- keep").unwrap();
+    std::fs::write(save_dir.join("profile.save"), b"keep saves").unwrap();
+    std::fs::create_dir_all(app_data.join("models/barlo-green/rev")).unwrap();
+    std::fs::write(
+        app_data.join("models/barlo-green/rev/model.safetensors"),
+        b"w",
+    )
+    .unwrap();
+    std::fs::write(app_data.join("settings.json"), b"{}").unwrap();
+
+    let report = cleanup_all(Some(&paths), &app_data).unwrap();
+    assert!(!report.mod_paths.is_empty());
+    assert!(report.data_dir_removed);
+    assert!(!app_data.exists());
+    assert!(!paths.mods_dir.join("barlo-client").exists());
+    assert!(!game_dir.join("winmm.dll").exists());
+    assert!(!save_dir.join("barlo_config.json").exists());
+    assert!(paths.mods_dir.join("OtherMod/main.lua").is_file());
+    assert_eq!(
+        std::fs::read(save_dir.join("profile.save")).unwrap(),
+        b"keep saves"
+    );
+}
+
+#[test]
+fn cleanup_all_preserves_external_lovely_and_steamodded() {
+    use barlo_core::game::install::cleanup_all;
+
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    std::fs::write(game_dir.join("winmm.dll"), b"OLD LOVELY v1").unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+    std::fs::create_dir_all(paths.mods_dir.join("Steamodded")).unwrap();
+    std::fs::write(paths.mods_dir.join("Steamodded/keep.lua"), b"-- keep").unwrap();
+
+    install_mod(&paths, &app_data).unwrap();
+    let report = cleanup_all(Some(&paths), &app_data).unwrap();
+    assert!(report.data_dir_removed);
+    assert!(!app_data.exists());
+    assert!(!paths.mods_dir.join("barlo-client").exists());
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"OLD LOVELY v1"
+    );
+    assert!(paths.mods_dir.join("Steamodded/keep.lua").is_file());
+}
+
+#[test]
+fn cleanup_all_failure_preserves_manifest_and_data_dir() {
+    use barlo_core::game::install::cleanup_all;
+
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    let manifest_path = app_data.join("barlo_mod_manifest.json");
+    assert!(manifest_path.is_file());
+
+    // Without game paths the mod cannot be cleaned safely: keep manifest/data.
+    let err = cleanup_all(None, &app_data).unwrap_err();
+    assert!(err.to_string().contains("game folder"), "{err}");
+    assert!(manifest_path.is_file());
+    assert!(app_data.is_dir());
+    assert!(paths.mods_dir.join("barlo-client").exists());
+
+    // With no manifest and no paths, only the data dir is removed.
+    let dir2 = tempfile::tempdir().unwrap();
+    let data2 = dir2.path().join("appdata");
+    std::fs::create_dir_all(data2.join("logs")).unwrap();
+    std::fs::write(data2.join("logs/barlo-client.log"), b"log").unwrap();
+    let report = cleanup_all(None, &data2).unwrap();
+    assert!(report.mod_paths.is_empty());
+    assert!(report.data_dir_removed);
+    assert!(!data2.exists());
+}

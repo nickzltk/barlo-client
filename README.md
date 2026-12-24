@@ -78,7 +78,9 @@ mismatched recommendation.
   `barlo-internal`; off by default.
 - `src-tauri/` + `ui/`: Tauri 2 shell and plain HTML/CSS/JS UI with onboarding,
   dashboard + Ask button, recommendation panel with highlighted cards, model
-  manager, setup/health, settings/logs, error states, update notifications.
+  manager, setup/health, settings/logs, error states, update notifications,
+  signed in-app auto-updates (Tauri updater + `latest.json`), and clean
+  in-app/OS-uninstall cleanup.
 - `.github/workflows/`: CI (fmt, clippy, tests, Tauri check), blocking parity
   gate, unsigned installer release workflow.
 
@@ -94,8 +96,13 @@ mismatched recommendation.
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
   `PLAN.md`. Barlo plays (Client Bridge Mod 0.2.0) has unit/Lua/fake-channel tests
   but still needs the real-game autoplay checklist (`docs/AUTOPLAY_PLAN.md`).
-- Signed auto-update (Tauri updater + minisign keys) and code signing are
-  Phase 2; `scripts/gen_keys.sh` and `scripts/make_release.sh` are ready.
+- Auto-update code/release workflow is implemented (`tauri-plugin-updater`,
+  `plugins.updater`, signed updater artifacts + generated `latest.json`,
+  Settings/banner UI). One-time setup: keep the generated private key
+  `~/.tauri/barlo-updater.key` in GitHub secret `TAURI_SIGNING_PRIVATE_KEY`
+  (public key is already in `tauri.conf.json`); verify a real vN → vN+1 update
+  before release. OS code signing is still deferred (unsigned build warnings
+  remain).
 - Platform installers are built by CI; only Linux `cargo check` was run in the
   initial build environment.
 

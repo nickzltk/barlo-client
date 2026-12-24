@@ -34,8 +34,22 @@ fi
 
 echo "Wrote checksums to $DIST."
 echo "Release version: $VERSION"
+
+shopt -s nullglob
+sigs=("$DIST"/*.sig)
+shopt -u nullglob
+if [ ${#sigs[@]} -gt 0 ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$ROOT/scripts/make_latest_json.py" \
+    --dist "$DIST" \
+    --version "${VERSION#v}" \
+    --tag "$VERSION" \
+    --out "$DIST/latest.json"
+else
+  echo
+  echo "Updater note: no *.sig files found in $DIST, so latest.json was not generated."
+  echo "Set TAURI_SIGNING_PRIVATE_KEY and build with 'tauri build' (see release.yml)"
+  echo "to produce signed updater artifacts before publishing."
+fi
 echo
-echo "Updater note (PLAN §5.6): signed auto-updates are Phase 2. To sign updates,"
-echo "configure TAURI_SIGNING_PRIVATE_KEY in CI and Tauri's updater plugin before"
-echo "publishing latest.json. Never ship a 'disable Gatekeeper/SmartScreen via"
-echo "terminal' workaround — unsigned v1.0 uses GUI-only first-launch steps."
+echo "Never ship a 'disable Gatekeeper/SmartScreen via terminal' workaround —"
+echo "unsigned first-launch uses GUI-only steps."
