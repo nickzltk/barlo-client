@@ -15,9 +15,9 @@ class MakeLatestJsonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
             for name in [
-                "Barlo Client_1.2.3_x64-setup.exe",
-                "Barlo Client_1.2.3_amd64.AppImage",
-                "Barlo Client_1.2.3_amd64.deb",
+                "Barlo_Client_1.2.3_x64-setup.exe",
+                "Barlo_Client_1.2.3_amd64.AppImage",
+                "Barlo_Client_1.2.3_amd64.deb",
             ]:
                 (dist / name).write_bytes(b"artifact")
                 Path(str(dist / name) + ".sig").write_text(f"sig-{name}\n")
@@ -52,11 +52,11 @@ class MakeLatestJsonTests(unittest.TestCase):
                 platforms["linux-x86_64-appimage"],
             )
             win = platforms["windows-x86_64"]
-            self.assertIn("Barlo%20Client_1.2.3_x64-setup.exe", win["url"])
+            self.assertIn("Barlo_Client_1.2.3_x64-setup.exe", win["url"])
             self.assertTrue(win["url"].startswith(
                 "https://github.com/nickzltk/barlo-client/releases/download/v1.2.3/"
             ))
-            self.assertTrue(win["signature"].startswith("sig-Barlo Client"))
+            self.assertTrue(win["signature"].startswith("sig-Barlo_Client"))
             self.assertIn("linux-x86_64-deb", platforms)
             self.assertTrue(
                 platforms["linux-x86_64-deb"]["url"].endswith(".deb")
@@ -65,15 +65,15 @@ class MakeLatestJsonTests(unittest.TestCase):
     def test_missing_signature_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
-            (dist / "Barlo Client_1.0.0_x64-setup.exe").write_bytes(b"x")
+            (dist / "Barlo_Client_1.0.0_x64-setup.exe").write_bytes(b"x")
             with self.assertRaises(ml.ManifestError):
                 ml.build_manifest(dist, "1.0.0")
 
     def test_empty_signature_and_no_artifacts_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
-            (dist / "Barlo Client_1.0.0_amd64.AppImage").write_bytes(b"x")
-            Path(str(dist / "Barlo Client_1.0.0_amd64.AppImage") + ".sig").write_text(" \n")
+            (dist / "Barlo_Client_1.0.0_amd64.AppImage").write_bytes(b"x")
+            Path(str(dist / "Barlo_Client_1.0.0_amd64.AppImage") + ".sig").write_text(" \n")
             with self.assertRaises(ml.ManifestError):
                 ml.build_manifest(dist, "1.0.0")
 
@@ -84,7 +84,7 @@ class MakeLatestJsonTests(unittest.TestCase):
     def test_ignores_linuxdeploy_helper_appimages(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
-            app = "Barlo Client_1.0.0_amd64.AppImage"
+            app = "Barlo_Client_1.0.0_amd64.AppImage"
             (dist / app).write_bytes(b"app")
             (dist / f"{app}.sig").write_text("app-sig\n")
             for helper in [
@@ -94,8 +94,17 @@ class MakeLatestJsonTests(unittest.TestCase):
                 (dist / helper).write_bytes(b"tool")
             manifest = ml.build_manifest(dist, "1.0.0")
             entry = manifest["platforms"]["linux-x86_64-appimage"]
-            self.assertIn("Barlo%20Client_1.0.0_amd64.AppImage", entry["url"])
+            self.assertIn("Barlo_Client_1.0.0_amd64.AppImage", entry["url"])
             self.assertEqual(entry["signature"], "app-sig")
+
+    def test_rejects_whitespace_in_artifact_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            app = "Barlo Client_1.0.0_amd64.AppImage"
+            (dist / app).write_bytes(b"app")
+            (dist / f"{app}.sig").write_text("app-sig\n")
+            with self.assertRaises(ml.ManifestError):
+                ml.build_manifest(dist, "1.0.0")
 
     def test_duplicate_artifact_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

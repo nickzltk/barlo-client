@@ -23,6 +23,18 @@ if [ ${#files[@]} -eq 0 ]; then
   exit 1
 fi
 
+# Normalize spaces (GitHub release upload rewrites them) before checksums and
+# latest.json generation.
+for f in "$DIST"/*; do
+  base="$(basename "$f")"
+  case "$base" in
+    *" "*)
+      new="${base// /_}"
+      mv -- "$f" "$DIST/$new"
+      ;;
+  esac
+done
+
 ( cd "$DIST" && for f in *; do
     case "$f" in *.sha256|SHA256SUMS|latest.json) continue;; esac
     if command -v sha256sum >/dev/null 2>&1; then

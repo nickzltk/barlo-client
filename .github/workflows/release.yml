@@ -84,6 +84,16 @@ jobs:
             shopt -u nullglob
           fi
           cd dist
+          # GitHub release upload rewrites spaces in asset names; normalize
+          # before checksums/signing so latest.json URLs match exactly.
+          for f in *; do
+            case "$f" in
+              *" "*)
+                new="${f// /_}"
+                mv -- "$f" "$new"
+                ;;
+            esac
+          done
           for f in *; do
             case "$f" in *.sig|*.sha256) continue ;; esac
             sha256sum "$f" > "$f.sha256" || shasum -a 256 "$f" > "$f.sha256"

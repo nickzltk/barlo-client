@@ -56,6 +56,11 @@ def _pick_single(dist: Path, suffixes: Tuple[str, ...], label: str) -> Optional[
 
 
 def _entry(path: Path, dist: Path, repo: str, tag: str) -> Dict[str, str]:
+    if any(ch.isspace() for ch in path.name):
+        raise ManifestError(
+            f"artifact filename contains whitespace ({path.name!r}); "
+            "rename artifacts (GitHub upload rewrites spaces) before generating latest.json"
+        )
     sig = _sig_path(path)
     if not sig.is_file():
         raise ManifestError(
