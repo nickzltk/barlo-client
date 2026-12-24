@@ -242,7 +242,7 @@ function metaStateText(summary) {
 
 function metaBoxHtml(summary) {
   if (!summary) {
-    return `<aside class="meta-box"><div class="meta-title">Run</div><div class="meta-empty">No game state</div></aside>`;
+    return `<aside class="meta-box"><div class="meta-empty">No game state</div></aside>`;
   }
   const deck = String(summary.deck_key || "").replace(/^b_/, "").replaceAll("_", " ");
   const deckLabel = deck ? deck.replace(/\b\w/g, (c) => c.toUpperCase()) : "—";
@@ -250,7 +250,6 @@ function metaBoxHtml(summary) {
     ["Ante", summary.ante],
     ["Round", summary.round],
     ["State", metaStateText(summary)],
-    ["Blind", summary.blind || "—"],
     ["Score", `${Math.round(summary.chips)} / ${Math.round(summary.blind_chips)}`],
     ["Money", `$${summary.dollars}`],
     ["Hands", summary.hands_left],
@@ -1750,11 +1749,11 @@ function playTopbarHtml(dash) {
     </div>
     <div class="play-topbar-right">
       ${primaryBtn}
-      ${previewSwitch}
       <label class="toggle-inline" title="${autoTitle}">
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span>Auto</span>
       </label>
+      ${previewSwitch}
       ${delayControl}
     </div>
   </div>`;
@@ -1778,7 +1777,7 @@ function helperSetupInfo(dash) {
 }
 
 const CLIENT_BRIDGE_MOD_LINE =
-  "Client Bridge Mod is a small mod that lets Barlo Client see the current state of the game, and play for you when you ask it to, using Lovely.";
+  "In order for the Barlo Client to read your game and play for you, it needs the Client Bridge Mod, a small mod that lets the Barlo Client read and interact with the game. It uses Lovely, the standard Balatro mod loader. If you already have Lovely (e.g. if you already have other mods through Steamodded), your existing Lovely install will be reused.";
 
 function helperSetupCardHtml(dash) {
   const hs = helperSetupInfo(dash);
@@ -2258,7 +2257,7 @@ function helperSetupSetupCardHtml(dash) {
   const installLabel = installing
     ? "Setting up…"
     : ready
-      ? "Repair / reinstall Client Bridge Mod"
+      ? "Repair / reinstall"
       : hs.phase === "suppressed" || hs.phase === "idle"
         ? "Set up Client Bridge Mod"
         : "Retry setup";
@@ -2270,7 +2269,7 @@ function helperSetupSetupCardHtml(dash) {
     failed || hs.phase === "suppressed"
       ? failed
         ? `<div class="banner bad" style="margin-top:12px">${esc(hs.message || "Couldn't set up the Client Bridge Mod.")}</div>`
-        : `<div class="banner info" style="margin-top:12px">The Client Bridge Mod is uninstalled. Barlo needs it to read your game.</div>`
+        : `<div class="banner info" style="margin-top:12px">The Client Bridge Mod is uninstalled. Barlo Client needs it to read your game.</div>`
       : "";
   return `<div class="card">
     <div class="row spread">
@@ -2285,18 +2284,17 @@ function helperSetupSetupCardHtml(dash) {
     <div class="row" style="margin-top:12px">
       <button class="primary" data-action="installMod" ${installing || S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : esc(installLabel)}</button>
       ${isMac && ready ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
-      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall || installing ? "disabled" : ""}>Uninstall Client Bridge Mod &amp; restore backups</button>` : ""}
+      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall || installing ? "disabled" : ""}>Uninstall &amp; restore backups</button>` : ""}
     </div>
     <details style="margin-top:12px">
       <summary>Details & advanced</summary>
       <div class="small muted" style="margin-top:8px;line-height:1.7">
         <div>Client Bridge Mod: ${health && health.installed ? "v" + esc(health.mod_version || "0.2.0") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
-        <div>Lovely is an open-source Lua injector placed in the game folder (the standard Balatro mod loader).</div>
         ${hs.error ? `<div class="mono" style="word-break:break-word">Last error: ${esc(hs.error)}</div>` : ""}
       </div>
       <label class="check-row tiny-check" style="margin-top:10px" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
         <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
-        <span>Hide Lovely console on Balatro startup</span>
+        <span>Hide Lovely console on Balatro startup (adds --disable-console to Steam launch options)</span>
       </label>
     </details>
   </div>`;
@@ -2398,15 +2396,6 @@ function setupView() {
     ${S.devTrace && S.devTrace.path ? `<div class="mono small muted" style="margin-top:8px;word-break:break-all">${esc(S.devTrace.path)}</div>` : ""}
   </div>
   <div class="card">
-    <h2>Privacy</h2>
-    <p class="sub small" style="margin:0">Network use is limited to model downloads and app update checks. Inference is entirely local.</p>
-  </div>
-  <div class="card">
-    <h2>Remove Barlo data</h2>
-    <p class="sub small" style="margin-top:0">Uninstalls the Client Bridge Mod and Lovely changes (restoring backups) and removes downloaded models, settings, logs and caches. Saves and unrelated mods are never touched.</p>
-    <button class="danger" data-action="cleanupAll" ${S.busy.cleanup ? "disabled" : ""}>${S.busy.cleanup ? "Removing…" : "Remove all Barlo data & Client Bridge Mod"}</button>
-  </div>
-  <div class="card">
     <h2>About</h2>
     ${info ? `
       <div class="small muted" style="line-height:1.7">
@@ -2421,6 +2410,11 @@ function setupView() {
   if (enc) html += `<details style="margin-top:12px"><summary>Last install report</summary><pre class="logs">${esc(enc)}</pre></details>`;
   return html;
 }
+// <div class="card">
+//   <h2>Remove Barlo data</h2>
+//   <p class="sub small" style="margin-top:0">Uninstalls the Client Bridge Mod and Lovely changes (restoring backups) and removes downloaded models, settings, logs and caches. Saves and unrelated mods are never touched.</p>
+//   <button class="danger" data-action="cleanupAll" ${S.busy.cleanup ? "disabled" : ""}>${S.busy.cleanup ? "Removing…" : "Remove all Barlo data & Client Bridge Mod"}</button>
+// </div>
 
 function stateRenderSig(st) {
   if (!st) return null;
