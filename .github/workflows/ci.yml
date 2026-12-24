@@ -36,6 +36,8 @@ jobs:
       - name: Unit & integration tests
         if: runner.os != 'Linux'
         run: cargo test -p barlo-core --verbose
+      - name: Tauri backend unit tests
+        run: cargo test -p barlo-client --lib
       - name: Check Tauri shell builds
         run: cargo check -p barlo-client
       - name: JS syntax check

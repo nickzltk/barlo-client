@@ -592,8 +592,9 @@ const actions = {
   async installMod() {
     await withBusy("install", async () => {
       try {
-        const version = "0.2.0";
-        S.installReport = await invoke("install_companion_mod", { version });
+        // null lets the backend use its bundled MOD_VERSION; never hardcode the
+        // mod version in the UI (it would go stale on a mod upgrade).
+        S.installReport = await invoke("install_companion_mod", { version: null });
         S.dashboard = await invoke("get_dashboard");
         try {
           S.autoplay = await invoke("get_autoplay_status");
@@ -1035,7 +1036,11 @@ const actions = {
       try {
         const st = await invoke("check_app_update", { manual: true });
         S.dashboard = await invoke("get_dashboard");
-        if (st && st.error) {
+        if (st && st.installed_version) {
+          showToast("Update installed. Restart Barlo to use it.", "good");
+        } else if (st && st.checking) {
+          showToast("Checking for updates…");
+        } else if (st && st.error) {
           showToast("Update check failed: " + st.error, "bad");
         } else if (st && st.available) {
           showToast(`Barlo Client v${st.available.version} is available.`, "good");
@@ -1745,7 +1750,7 @@ const CLIENT_BRIDGE_MOD_LINE =
 function helperSetupCardHtml(dash) {
   const hs = helperSetupInfo(dash);
   const paths = dash.paths;
-  const installing = hs.phase === "installing" || hs.phase === "idle";
+  const installing = hs.phase === "installing";
   if (installing) {
     return `
       <div class="card">
@@ -2209,7 +2214,7 @@ function helperSetupSetupCardHtml(dash) {
   const hs = helperSetupInfo(dash);
   const hasBarloFiles = !!(health && (health.mod_dir_present || (health.lovely_present && !health.lovely_external)));
   const isMac = paths.platform === "mac_os" || paths.platform === "macos";
-  const installing = hs.phase === "installing" || hs.phase === "idle";
+  const installing = hs.phase === "installing";
   const ready = hs.phase === "ready";
   const failed = hs.phase === "error";
   const report = hs.report || S.installReport;
@@ -2229,7 +2234,7 @@ function helperSetupSetupCardHtml(dash) {
     ? "Setting up…"
     : ready
       ? "Repair / reinstall Client Bridge Mod"
-      : hs.phase === "suppressed"
+      : hs.phase === "suppressed" || hs.phase === "idle"
         ? "Set up Client Bridge Mod"
         : "Retry setup";
   const existingLovelyNote =
@@ -2285,7 +2290,7 @@ function setupView() {
   const phaseBadge =
     hs.phase === "ready"
       ? `<span class="badge good">Ready ✓</span>`
-      : hs.phase === "installing" || hs.phase === "idle"
+      : hs.phase === "installing"
         ? `<span class="badge gold">Setting up…</span>`
         : hs.phase === "error"
           ? `<span class="badge bad">Needs attention</span>`
@@ -2522,8 +2527,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const hs = dash && dash.helper_setup;
     const au = dash && dash.app_update;
     if (
-      (hs && (hs.phase === "installing" || hs.phase === "idle")) ||
-      (au && (au.checking || au.installing))
+      (hs && hs.phase === "installing") ||
+      (au && (au.checking || au.installing)) ||
+      S.busy.updateInstall
     ) {
       loadDashboard();
     }

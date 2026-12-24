@@ -111,6 +111,16 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Verify tag matches app version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CONF_VERSION="$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")"
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$TAG_VERSION" != "$CONF_VERSION" ] || [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "Tag v$TAG_VERSION does not match Cargo.toml ($CARGO_VERSION) / tauri.conf.json ($CONF_VERSION). Bump both versions before tagging." >&2
+            exit 1
+          fi
+          echo "Tag v$TAG_VERSION matches app version."
       - name: Generate updater manifest (latest.json)
         run: |
           VERSION="${GITHUB_REF_NAME#v}"

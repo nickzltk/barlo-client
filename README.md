@@ -9,9 +9,10 @@ Desktop app for the [Barlo](https://github.com/nickzltk/barlo) Balatro AI:
 - press **"What would Barlo do?"** for the model's recommended play in plain words
 - lightweight: Tauri 2 + Rust, CPU `candle` inference, no Python/torch needed at runtime
 
-Targets: Windows, macOS, Linux (Tauri app + automatically installed Client Bridge Mod/Lovely), no
-terminal, no admin rights, unsigned v1.0 with GUI-only first-launch steps (see
-`PLAN.md` §5.6).
+Targets: Windows and Linux for now (Tauri app + automatically installed Client
+Bridge Mod/Lovely; macOS code exists but is unverified and not in the release
+matrix yet), no terminal, no admin rights, unsigned v1.0 with GUI-only
+first-launch steps (see `PLAN.md` §5.6).
 
 **Status: building (Phase 0 feasibility complete, Phase 1 MVP in progress).**
 See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the precise checklist and

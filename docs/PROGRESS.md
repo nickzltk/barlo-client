@@ -95,10 +95,9 @@ Not planned now (PLAN §10).
   + doc comment). Keep that patch minimal when re-pinning upstream.
 - `scripts/export_inference.py` now lives in the public `barlo` repo alongside
   `scripts/publish_model.py`, `scripts/sign_registry.py` and
-  `models/registry.json.minisig`. The live registry still has v1 entries until
-  the next publish run adds `safetensors_*`, `model_json_*`, `format`, and
-  `min_client_version`; the client rejects unsigned registries, so the signed
-  `registry.json.minisig` must be pushed with the registry.
+  `models/registry.json.minisig`. The live registry carries the v1.1
+  `safetensors_*` / `model_json_*` / `format` / `min_client_version` fields;
+  keep `registry.json` and `registry.json.minisig` in sync when publishing.
 - Golden fixture in `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl` is a 43-state smoke
   corpus (~1.9 MB). The full 960-state corpus was generated and verified
   locally; publish it as a pinned release asset for CI when the release exists.

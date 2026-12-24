@@ -643,7 +643,7 @@ async fn check_app_update_inner(
 ) -> AppUpdateStatus {
     let proceed = match inner.app_update.lock() {
         Ok(mut rt) => {
-            if rt.checking || rt.installing {
+            if rt.checking || rt.installing || rt.installed_version.is_some() {
                 false
             } else {
                 rt.checking = true;
