@@ -1531,10 +1531,11 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
   const tone = actionToneForRec(rec, action, role);
   const refreshBtn = refresh
     ? `<button type="button" class="rec-refresh" data-action="ask" title="Refresh recommendation" aria-label="Refresh recommendation" ${S.busy.ask ? "disabled" : ""}>↻</button>`
-    : "";
+		: "";
+  // <span class="rec-kicker">${esc(kicker)}</span>
   return `<div class="rec-card rec-${role} tone-${tone}">
     <div class="rec-head">
-      <span class="rec-kicker">${esc(kicker)}</span>
+
       ${refreshBtn}
     </div>
     <div class="rec-main-label">${esc(action.label)}</div>
