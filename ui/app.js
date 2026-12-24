@@ -218,6 +218,52 @@ function phaseName(p) {
   return map[p] || p || "Unknown";
 }
 
+function metaStateText(summary) {
+  const phase = summary.phase || "";
+  const blind = String(summary.blind || "").trim();
+  const lower = blind.toLowerCase();
+  if (phase === "shop") return "In shop";
+  if (phase === "blind_select") return blind ? `Selecting blind (${blind})` : "Selecting blind";
+  if (phase === "round_eval") return "Round complete";
+  if (phase === "game_over") return "Game over";
+  if (phase === "tarot_pack") return "In Arcana pack";
+  if (phase === "planet_pack") return "In Celestial pack";
+  if (phase === "spectral_pack") return "In Spectral pack";
+  if (phase === "standard_pack") return "In Standard pack";
+  if (phase === "buffoon_pack") return "In Buffoon pack";
+  if (phase === "selecting_hand") {
+    if (summary.is_boss) return blind ? `In boss blind (${blind})` : "In boss blind";
+    if (lower.includes("small")) return "In small blind";
+    if (lower.includes("big")) return "In big blind";
+    return blind ? `In ${lower}` : "In blind";
+  }
+  return phaseName(phase);
+}
+
+function metaBoxHtml(summary) {
+  if (!summary) {
+    return `<aside class="meta-box"><div class="meta-title">Run</div><div class="meta-empty">No game state</div></aside>`;
+  }
+  const deck = String(summary.deck_key || "").replace(/^b_/, "").replaceAll("_", " ");
+  const deckLabel = deck ? deck.replace(/\b\w/g, (c) => c.toUpperCase()) : "—";
+  const rows = [
+    ["Ante", summary.ante],
+    ["Round", summary.round],
+    ["State", metaStateText(summary)],
+    ["Blind", summary.blind || "—"],
+    ["Score", `${Math.round(summary.chips)} / ${Math.round(summary.blind_chips)}`],
+    ["Money", `$${summary.dollars}`],
+    ["Hands", summary.hands_left],
+    ["Discards", summary.discards_left],
+    ["Stake", summary.stake_name || summary.stake || "—"],
+    ["Deck", deckLabel],
+  ];
+  const body = rows
+    .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`)
+    .join("");
+  return `<aside class="meta-box"><div class="meta-title">Run</div><table class="meta-table"><tbody>${body}</tbody></table></aside>`;
+}
+
 function isRoundEvalState(st) {
   const summary = st && st.summary;
   return !!(summary && summary.phase === "round_eval");
@@ -1182,8 +1228,16 @@ function cardSubTags(card) {
   if (card.debuff) tags.push("debuffed");
   if (card.eternal) tags.push("eternal");
   if (card.rental) tags.push("rental");
-  if (card.perishable > 0) tags.push("perishable " + card.perishable);
+  if (card.perishable > 0) tags.push("perishable " + Math.max(0, card.perishable - 1));
   if (card.detail) tags.push(card.detail);
+  return tags;
+}
+
+function jokerStatusTags(card) {
+  const tags = [];
+  if (card.eternal) tags.push("eternal");
+  if (card.rental) tags.push("rental");
+  if (card.perishable > 0) tags.push("perishable " + Math.max(0, card.perishable - 1));
   return tags;
 }
 
@@ -1216,20 +1270,25 @@ function entityCardHtml(card, index, opts) {
   if (opts.group) classes.push("group-" + opts.group);
   if (opts.selected) classes.push("selected");
   if (opts.tone) classes.push("tone-" + opts.tone);
+  const isJoker = opts.group === "jokers" || String(card.center || "").startsWith("j_");
   const meta = [];
-  if (card.edition) meta.push(card.edition);
-  if (card.seal) meta.push(card.seal + " seal");
-  if (card.enhancement) meta.push(card.enhancement);
-  if (card.debuff) meta.push("debuffed");
-  if (card.eternal) meta.push("eternal");
-  if (card.rental) meta.push("rental");
-  if (card.perishable > 0) meta.push("perishable " + card.perishable);
-  const detail = card.detail ? `<span class="entity-detail">${esc(card.detail)}</span>` : "";
+  if (isJoker) {
+    meta.push(...jokerStatusTags(card));
+  } else {
+    if (card.edition) meta.push(card.edition);
+    if (card.seal) meta.push(card.seal + " seal");
+    if (card.enhancement) meta.push(card.enhancement);
+    if (card.debuff) meta.push("debuffed");
+    if (card.eternal) meta.push("eternal");
+    if (card.rental) meta.push("rental");
+    if (card.perishable > 0) meta.push("perishable " + Math.max(0, card.perishable - 1));
+  }
+  const detail = !isJoker && card.detail ? `<span class="entity-detail">${esc(card.detail)}</span>` : "";
   const metaText = meta.join(" · ");
   const showCost = opts.showCost && card.cost !== undefined && card.cost !== null;
   const cost = showCost ? `<span class="cost-badge">$${esc(card.cost)}</span>` : "";
   const badge = opts.orderPos ? `<span class="order-badge">${esc(opts.orderPos)}</span>` : "";
-  const tip = [card.center, card.detail, metaText].filter(Boolean).join(" · ");
+  const tip = [card.center, ...meta].filter(Boolean).join(" · ");
   return `<div class="${classes.join(" ")}" title="${esc(tip)}">${badge}<div class="entity-title">${entityLabelHtml(card, opts.group)}</div>${detail}${metaText ? `<span class="sub-tag">${esc(metaText)}</span>` : ""}${cost}</div>`;
 }
 
@@ -1476,16 +1535,12 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
   const refreshBtn = refresh
     ? `<button type="button" class="rec-refresh" data-action="ask" title="Refresh recommendation" aria-label="Refresh recommendation" ${S.busy.ask ? "disabled" : ""}>↻</button>`
     : "";
-  const orderHint = isHandPlayAction(action)
-    ? `<div class="order-guidance">${action.action === "DISCARD" ? "Recommended to discard in this order" : "Recommended to play in this order"}</div>`
-    : "";
   return `<div class="rec-card rec-${role} tone-${tone}">
     <div class="rec-head">
       <span class="rec-kicker">${esc(kicker)}</span>
       ${refreshBtn}
     </div>
     <div class="rec-main-label">${esc(action.label)}</div>
-    ${orderHint}
     ${actionOrderHtml(action)}
     ${confidenceHtml(confidence)}
   </div>`;
@@ -1499,52 +1554,39 @@ function recBoxHtml(rec, dash) {
       ? S.playMode === "play"
         ? autoOn
           ? running
-            ? "Round complete — cashing out…"
-            : "Round complete — press Start auto-play to cash out."
-          : "Round complete — press Play next move to cash out."
-        : "Round complete — press Cash Out in Balatro to continue."
+            ? "Cashing out…"
+            : "Round complete — press Start auto-play."
+          : "Round complete — press Play next move."
+        : "Round complete — cash out in Balatro."
       : S.playMode === "play"
         ? S.busy.ask
           ? "Thinking…"
           : autoOn
             ? running
-              ? !previewActive()
-                ? "Auto-play is on — Barlo is playing."
-                : "Auto-play is running…"
+              ? previewActive()
+                ? "Auto-play is running…"
+                : "Auto-play is on."
               : "Press Start auto-play."
             : previewActive()
               ? "Press Play next move."
               : "Preview off."
         : S.busy.ask
           ? "Thinking…"
-          : "Press Ask Barlo to see what the model would do.";
+          : "Press Ask Barlo.";
     return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div></div>`;
   }
   const primary = rec.action;
   const alt = rec.alternate_action;
-  const flash = !!S.recFlash;
   const handOrderChanged = S.recHandKey != null && handOrderKey(S.state) !== S.recHandKey;
   const jokerOrderChanged = S.recJokerKey != null && jokerOrderKey(S.state) !== S.recJokerKey;
   const needsRefresh = (action) =>
     (isHandPlayAction(action) && handOrderChanged) || (action.action === "REORDER_JOKERS" && jokerOrderChanged);
-  const primaryHtml = recCardHtml(rec, primary, rec.confidence, "primary", "Top engine move", needsRefresh(primary));
+  const primaryHtml = recCardHtml(rec, primary, rec.confidence, "primary", "Recommended", needsRefresh(primary));
   const altHtml = alt
-    ? recCardHtml(rec, alt.action, alt.confidence, "alt", "Second engine move", needsRefresh(alt.action))
+    ? recCardHtml(rec, alt.action, alt.confidence, "alt", "Alternative", needsRefresh(alt.action))
     : "";
-  return `<div class="recommendation-box ${alt ? "has-alt" : ""} ${flash ? "is-new" : ""}">
+  return `<div class="recommendation-box ${alt ? "has-alt" : ""}">
     <div class="rec-cards">${primaryHtml}${altHtml}</div>
-  </div>`;
-}
-
-function playFooterHtml(summary) {
-  return `<div class="play-footer">
-    <div class="footer-chip"><span class="k">Money</span><span class="v">$${esc(summary.dollars)}</span></div>
-    <div class="footer-chip"><span class="k">Hands left</span><span class="v">${esc(summary.hands_left)}</span></div>
-    <div class="footer-chip"><span class="k">Discards</span><span class="v">${esc(summary.discards_left)}</span></div>
-    <div class="footer-chip"><span class="k">Score</span><span class="v">${Math.round(summary.chips)} / ${Math.round(summary.blind_chips)}</span></div>
-    <div class="footer-chip"><span class="k">Blind</span><span class="v">${esc(summary.blind || "—")}</span></div>
-    <div class="footer-chip"><span class="k">Stake</span><span class="v">${esc(summary.stake_name || summary.stake)}</span></div>
-    <div class="footer-chip"><span class="k">Deck</span><span class="v">${esc(String(summary.deck_key || "").replace("b_", "").replaceAll("_", " "))}</span></div>
   </div>`;
 }
 
@@ -1559,8 +1601,6 @@ function shopBoardHtml(summary, rec) {
   const rerollTone = actionToneFor(rec, ["REROLL"]);
   const nextTone = actionToneFor(rec, ["END_SHOP"]);
   const reroll = summary.reroll_cost !== undefined && summary.reroll_cost !== null ? `$${summary.reroll_cost}` : "";
-  const voucherUnits = Math.max(1, (summary.vouchers || []).length);
-  const packUnits = Math.max(1, (summary.boosters || []).length);
   return `<div class="shop-layout">
     <div class="shop-top">
       <div class="shop-controls">
@@ -1571,38 +1611,50 @@ function shopBoardHtml(summary, rec) {
         ${entityRowHtml("Shop", "shop", summary.shop, rec, { emptyText: "Nothing for sale" })}
       </div>
     </div>
-    <div class="shop-bottom" style="grid-template-columns:minmax(150px, ${voucherUnits}fr) minmax(190px, ${packUnits}fr)">
+    <div class="shop-bottom">
       <div class="shop-voucher">${entityRowHtml("Voucher", "vouchers", summary.vouchers, rec, { emptyText: "No voucher" })}</div>
       <div class="shop-packs">${entityRowHtml("Booster packs", "boosters", summary.boosters, rec, { emptyText: "No packs" })}</div>
     </div>
   </div>`;
 }
 
-function playTableHtml(summary, rec) {
-  const visible = visibleRecommendation(rec, summary);
+function playAreaBodyHtml(summary, visible) {
   const phase = summary.phase || "";
-  const isShop = phase === "shop";
-  const isPack = phase.endsWith("_pack");
-  let html = `<div class="game-table phase-${esc(phase)}">`;
-  html += `<div class="table-top">
-    ${jokersRowHtml(summary, visible)}
-    ${entityRowHtml("Consumables", "consumables", summary.consumables, visible)}
-  </div>`;
-  html += `<div class="table-gap">
-    ${tableHintsHtml(summary)}
-    ${recBoxHtml(visible, S.dashboard)}
-  </div>`;
-  if (isShop) {
-    html += shopBoardHtml(summary, visible);
-  } else if (isPack) {
-    html += handRowHtml(summary, visible);
-    html += entityRowHtml("Pack", "pack", summary.pack, visible);
-  } else {
-    html += handRowHtml(summary, visible);
+  if (phase === "shop") return shopBoardHtml(summary, visible);
+  if (phase.endsWith("_pack")) {
+    return `<div class="pack-layout">
+      ${entityRowHtml("Pack", "pack", summary.pack, visible)}
+      ${handRowHtml(summary, visible)}
+    </div>`;
   }
-  html += playFooterHtml(summary);
-  html += `</div>`;
-  return html;
+  if (phase === "blind_select") {
+    return `<div class="center-note"><strong>${esc(summary.blind || "Blind select")}</strong><span>Select a blind in Balatro</span></div>`;
+  }
+  if (phase === "round_eval") {
+    return `<div class="center-note"><strong>Round complete</strong><span>Cash out in Balatro</span></div>`;
+  }
+  if (phase === "game_over") {
+    return `<div class="center-note"><strong>Game over</strong></div>`;
+  }
+  return handRowHtml(summary, visible);
+}
+
+function playLayoutHtml(summary, rec) {
+  const visible = visibleRecommendation(rec, summary);
+  return `<div class="play-layout">
+    <div class="play-main">
+      <div class="play-area">
+        <div class="play-top">
+          ${jokersRowHtml(summary, visible)}
+          ${entityRowHtml("Consumables", "consumables", summary.consumables, visible)}
+        </div>
+        <div class="play-middle">${playAreaBodyHtml(summary, visible)}</div>
+        <div class="play-hints">${tableHintsHtml(summary)}</div>
+      </div>
+      <div class="rec-area">${recBoxHtml(visible, S.dashboard)}</div>
+    </div>
+    ${metaBoxHtml(summary)}
+  </div>`;
 }
 
 function autoplayStatusHtml() {
@@ -1653,7 +1705,7 @@ function playTopbarHtml(dash) {
   const canAct = !!(S.state && S.state.can_act);
   const roundEval = isRoundEvalState(S.state);
   const ms = S.recommendation ? Math.round(Number(S.recommendation.inference_ms)) : null;
-  const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="badge ask-ms">${ms} ms</span>` : "";
+  const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="infer-ms">${ms} ms</span>` : "";
   const modeSwitch = showModeSwitch
     ? `<div class="mode-switch" role="group" aria-label="Play mode">
     <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Ask Barlo</button>
@@ -1693,10 +1745,9 @@ function playTopbarHtml(dash) {
     ? "Automatically play each next move when the game settles"
     : "Run inference automatically whenever the game state changes";
   const previewSwitch = playMode === "play" && autoOn
-    ? `<label class="auto-switch" title="Show the recommendation before Auto plays each move">
+    ? `<label class="toggle-inline" title="Show the recommendation before Auto plays each move">
         <input type="checkbox" ${S.preview ? "checked" : ""} onchange="barlo.togglePreview(this.checked)" />
-        <span class="switch-track"><span class="switch-thumb"></span></span>
-        <span class="switch-label">Preview</span>
+        <span>Preview</span>
       </label>`
     : "";
   const delay = Number(autoplay.auto_delay_ms ?? 1200);
@@ -1717,10 +1768,9 @@ function playTopbarHtml(dash) {
       ${primaryBtn}
       ${msBadge}
       ${previewSwitch}
-      <label class="auto-switch" title="${autoTitle}">
+      <label class="toggle-inline" title="${autoTitle}">
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
-        <span class="switch-track"><span class="switch-thumb"></span></span>
-        <span class="switch-label">Auto</span>
+        <span>Auto</span>
       </label>
       ${delayControl}
     </div>
@@ -1822,25 +1872,31 @@ function playView() {
 
   if (!summary) {
     const status = state ? state.status : "waiting";
-    let title = "Waiting for Balatro…";
-    let body = "Client Bridge Mod is installed. Start Balatro (restart it if it is already open) and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
+    let title = "Waiting for Balatro";
+    let body = "Start Balatro and reach a decision point.";
     if (status === "error") {
-      title = "Waiting for a valid game state…";
-      body = "The state file is unreadable right now. Waiting for Balatro to update it.";
+      title = "Waiting for a valid game state";
+      body = "The state file is unreadable right now.";
     } else if (status === "missing") {
-      body = "State file not found. Start Balatro (restart it if it is already open) and get to a decision point.";
+      body = "State file not found. Start Balatro and reach a decision point.";
     } else if (status === "no_game") {
       title = "Balatro not found";
       body = "Set your Balatro folder in Setup.";
     }
-    html += `<div class="game-table waiting-table"><div class="recommendation-box idle"><div class="rec-kicker">${esc(title)}</div><div class="rec-main-label rec-idle-label">${esc(body)}</div></div></div>`;
-    return html;
+    return `${html}<div class="play-layout">
+      <div class="play-main">
+        <div class="play-area">
+          <div class="center-note"><strong>${esc(title)}</strong><span>${esc(body)}</span></div>
+        </div>
+        <div class="rec-area"><div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">No recommendation</div></div></div>
+      </div>
+      ${metaBoxHtml(null)}
+    </div>`;
   }
 
   const recCurrent = rec && S.recKey === decisionKey(state);
   const showRec = S.playMode !== "play" || previewActive();
-  html += playTableHtml(summary, recCurrent && showRec ? rec : null);
-  return html;
+  return html + playLayoutHtml(summary, recCurrent && showRec ? rec : null);
 }
 
 function configValue(v) {
@@ -1859,15 +1915,14 @@ function renderSidebar() {
     const ico = toggle.querySelector(".toggle-ico");
     const label = toggle.querySelector(".toggle-label");
     if (ico) ico.textContent = S.sidebarCollapsed ? "»" : "«";
-    if (label) label.textContent = S.sidebarCollapsed ? "" : "Minimize";
+    if (label) label.textContent = S.sidebarCollapsed ? "" : "Hide";
     toggle.title = S.sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar";
   }
   const nav = document.getElementById("nav");
   const tabs = [
-    ["play", "♠", "Play"],
-    ["models", "⬇", "Models"],
-    ["setup", "🔧", "Setup"],
-    ["settings", "⚙", "Settings"],
+    ["play", "▶", "Play"],
+    ["models", "▤", "Models"],
+    ["setup", "≡", "Setup"],
   ];
   const navHtml = tabs
     .map(
@@ -1954,27 +2009,26 @@ function renderUpdates() {
 
 function onboardingHtml() {
   return `
-    <div class="page-head"><div><h1>Welcome to Barlo</h1><p class="sub">A friendly Balatro advisor. Find your game and Barlo sets up the Client Bridge Mod automatically, then ask <strong>“What would Barlo do?”</strong> whenever you get stuck. Nothing asks for a terminal or admin rights.</p></div></div>
+    <div class="page-head"><div><h1>Set up Barlo</h1><p class="sub">Find your Balatro folder once. Barlo sets up the Client Bridge Mod automatically; nothing needs a terminal or admin rights.</p></div></div>
     <div class="panel-grid">
       <div class="card">
-        <div class="welcome-emoji">♦️</div>
-        <h2>Find your Balatro game</h2>
-        <p class="sub small">We looked in the usual Steam and game folders but couldn't find Balatro automatically. Pick the folder that contains <strong>Balatro.exe</strong> (Windows/Linux) or <strong>Balatro.app</strong> (macOS).</p>
+        <h2>Find Balatro</h2>
+        <p class="sub small">We couldn't find the game automatically. Pick the folder that contains <strong>Balatro.exe</strong> (Windows/Linux) or <strong>Balatro.app</strong> (macOS).</p>
         <div class="row">
           <button class="primary" data-action="browseFolder">Browse for folder…</button>
-          <button class="secondary" data-action="autoDetect">Try auto-detect again</button>
+          <button class="secondary" data-action="autoDetect">Try auto-detect</button>
         </div>
         <div class="form-row" style="margin-top:14px">
-          <input id="manual-path" type="text" placeholder="e.g. C:\\Program Files (x86)\\Steam\\steamapps\\common\\Balatro" style="flex:1;min-width:220px" value="${esc(S.manualPath)}" />
+          <input id="manual-path" type="text" placeholder="Balatro folder path" style="flex:1;min-width:220px" value="${esc(S.manualPath)}" />
           <button class="secondary" data-action="setGamePath">Use this folder</button>
         </div>
         ${S.busy.paths ? '<div class="muted small">Checking folder…</div>' : ""}
       </div>
       <div class="card">
-        <h2>Automatic game setup</h2>
-        <p class="sub small">When Balatro is found, Barlo adds the community-standard Lovely loader and the Client Bridge Mod to your Balatro folder automatically. Backups are kept and uninstalling restores everything.</p>
+        <h2>Automatic setup</h2>
+        <p class="sub small">Once Balatro is found, Barlo adds the Lovely loader and Client Bridge Mod automatically. Backups are kept and uninstalling restores everything.</p>
         <p class="sub small">${esc(CLIENT_BRIDGE_MOD_LINE)}</p>
-        <p class="small muted" style="margin-top:12px">Don't have Balatro? You can still browse models in the Models tab.</p>
+        <p class="small muted" style="margin-top:12px">No Balatro? You can still browse models in Models.</p>
       </div>
     </div>`;
 }
@@ -1996,7 +2050,7 @@ function renderModelSelector(dash) {
     }
   }
   if (!options.length) {
-    return `<div class="model-picker-wrap"><div class="model-picker model-picker-empty"><span class="model-picker-icon">♠</span><span class="model-picker-label">Model</span><span class="badge warn">No model installed</span><button class="secondary" data-action="goModels">Get a model</button></div></div>`;
+    return `<div class="model-picker-wrap"><div class="model-picker model-picker-empty"><span class="model-picker-value">No model installed</span><button class="secondary" data-action="goModels">Models</button></div></div>`;
   }
   const currentId = dash.selected_model;
   const currentRev = dash.selected_revision;
@@ -2021,11 +2075,7 @@ function renderModelSelector(dash) {
     : "";
   return `<div class="model-picker-wrap">
     <button type="button" class="model-picker" data-action="toggleModelMenu" aria-expanded="${open}" title="Choose model">
-      <span class="model-picker-icon">♠</span>
-      <span class="model-picker-copy">
-        <span class="model-picker-label">Model</span>
-        <span class="model-picker-value">${esc(labelOf(current))}</span>
-      </span>
+      <span class="model-picker-value">${esc(labelOf(current))}</span>
       <span class="model-picker-chevron">▾</span>
     </button>
     ${menu}
@@ -2226,7 +2276,7 @@ function helperSetupSetupCardHtml(dash) {
   const statusBadge = installing
     ? `<span class="badge gold">Setting up…</span>`
     : ready
-      ? `<span class="badge good">Ready ✓</span>`
+      ? `<span class="badge good">Ready</span>`
       : failed
         ? `<span class="badge bad">Needs attention</span>`
         : `<span class="badge warn">Not installed</span>`;
@@ -2281,32 +2331,29 @@ function setupView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
   const paths = dash.paths;
-  let html = `<div class="page-head"><div><h1>Setup</h1></div></div>`;
-  if (!paths) {
-    html += onboardingHtml();
-    return html;
-  }
+  if (!paths) return onboardingHtml();
   const hs = helperSetupInfo(dash);
   const phaseBadge =
     hs.phase === "ready"
-      ? `<span class="badge good">Ready ✓</span>`
+      ? `<span class="badge good">Ready</span>`
       : hs.phase === "installing"
         ? `<span class="badge gold">Setting up…</span>`
         : hs.phase === "error"
           ? `<span class="badge bad">Needs attention</span>`
           : `<span class="badge warn">Not installed</span>`;
+  let html = `<div class="page-head"><div><h1>Setup</h1></div></div>`;
   html += `<div class="card">
     <div class="row spread">
-      <h2 style="margin:0">Game & folders</h2>
+      <h2 style="margin:0">Game &amp; folders</h2>
       ${phaseBadge}
     </div>
-    <div class="stat-grid" style="margin-top:12px">
-      <div class="stat"><div class="k">Game folder</div><div class="v small mono">${esc(paths.game_dir)}</div></div>
-      <div class="stat"><div class="k">Save folder</div><div class="v small mono">${esc(paths.save_dir)}</div></div>
-      <div class="stat"><div class="k">Mods folder</div><div class="v small mono">${esc(paths.mods_dir)}</div></div>
-      <div class="stat"><div class="k">Platform</div><div class="v small">${esc(paths.platform)}${paths.via_proton ? " · Proton" : ""}</div></div>
-    </div>
-    <div class="form-row" style="margin-top:14px">
+    <table class="kv-table">
+      <tr><th>Game folder</th><td class="mono">${esc(paths.game_dir)}</td></tr>
+      <tr><th>Save folder</th><td class="mono">${esc(paths.save_dir)}</td></tr>
+      <tr><th>Mods folder</th><td class="mono">${esc(paths.mods_dir)}</td></tr>
+      <tr><th>Platform</th><td>${esc(paths.platform)}${paths.via_proton ? " · Proton" : ""}</td></tr>
+    </table>
+    <div class="form-row" style="margin-top:12px">
       <button class="secondary" data-action="browseFolder">Change folder…</button>
       <button class="ghost" data-action="autoDetect">Auto-detect</button>
     </div>
@@ -2314,15 +2361,11 @@ function setupView() {
       <input id="manual-path" type="text" placeholder="…or paste the Balatro folder path" style="flex:1;min-width:220px" value="${esc(S.manualPath)}" />
       <button class="secondary" data-action="setGamePath">Use this folder</button>
     </div>
-    ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: If the mod does not load, try and set this Steam launch option:<b> <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></b></div>`  : ""}
+    ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: if the mod does not load, try Steam launch option <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></div>` : ""}
   </div>`;
   html += helperSetupSetupCardHtml(dash);
-  return html;
-}
 
-function settingsView() {
   const info = S.info;
-  const dash = S.dashboard;
   const report = (dash && dash.helper_setup && dash.helper_setup.report) || S.installReport;
   const enc = report ? JSON.stringify(report, null, 2) : "";
   const au = (dash && dash.app_update) || {};
@@ -2346,7 +2389,6 @@ function settingsView() {
         })()
       : "";
   const lastChecked = au.last_checked_ms ? ` · last checked ${esc(fmtTime(au.last_checked_ms))}` : "";
-  let html = `<div class="page-head"><div><h1>Settings</h1></div></div>`;
   html += `<div class="card">
     <h2>Updates</h2>
     <div class="small muted">Barlo Client v${esc((info && info.version) || au.current_version || "")}${lastChecked}</div>
@@ -2367,21 +2409,12 @@ function settingsView() {
     </label>
   </div>
   <div class="card">
-    <h2>Privacy</h2>
-    <p class="sub small" style="margin:0">The only stuff connected online is downloading models and checking for app updates. The AI model is entirely local after that, running on your computer.</p>
-  </div>
-  <div class="card">
-    <h2>Remove Barlo data</h2>
-    <p class="sub small" style="margin-top:0">Uninstalls the Client Bridge Mod and Lovely changes from Balatro (restoring backups) and removes downloaded models, settings, logs and caches. Saves and unrelated mods are never touched.</p>
-    <button class="danger" data-action="cleanupAll" ${S.busy.cleanup ? "disabled" : ""}>${S.busy.cleanup ? "Removing…" : "Remove all Barlo data & Client Bridge Mod"}</button>
-  </div>
-  <div class="card">
     <h2>Logs</h2>
     <button class="secondary" data-action="loadLogs" ${S.busy.logs ? "disabled" : ""}>${S.busy.logs ? "Reading…" : "Refresh logs"}</button>
     ${S.logs !== null ? `<pre class="logs">${esc(S.logs || "(empty log)")}</pre>` : ""}
   </div>
   <div class="card">
-    <h2>Game trace logging</h2>
+    <h2>Developer trace</h2>
     <p class="sub small" style="margin-top:0">Writes a JSONL trace of settled game states and recommendations for replay/model development.</p>
     <label class="check-row">
       <input type="checkbox" ${S.devTrace && S.devTrace.enabled ? "checked" : ""} onchange="barlo.toggleDevTrace(this.checked)" />
@@ -2390,9 +2423,18 @@ function settingsView() {
     ${S.devTrace && S.devTrace.path ? `<div class="mono small muted" style="margin-top:8px;word-break:break-all">${esc(S.devTrace.path)}</div>` : ""}
   </div>
   <div class="card">
+    <h2>Privacy</h2>
+    <p class="sub small" style="margin:0">Network use is limited to model downloads and app update checks. Inference is entirely local.</p>
+  </div>
+  <div class="card">
+    <h2>Remove Barlo data</h2>
+    <p class="sub small" style="margin-top:0">Uninstalls the Client Bridge Mod and Lovely changes (restoring backups) and removes downloaded models, settings, logs and caches. Saves and unrelated mods are never touched.</p>
+    <button class="danger" data-action="cleanupAll" ${S.busy.cleanup ? "disabled" : ""}>${S.busy.cleanup ? "Removing…" : "Remove all Barlo data & Client Bridge Mod"}</button>
+  </div>
+  <div class="card">
     <h2>About</h2>
     ${info ? `
-      <div class="small muted" style="line-height:1.8">
+      <div class="small muted" style="line-height:1.7">
         <div><strong>Barlo Client</strong> v${esc(info.version)}</div>
         <div>Simulator target: Balatro ${esc(info.supported_game_version)}</div>
         <div>Bundled Client Bridge Mod hash: <span class="mono">${esc(info.bundled_mod_hash.slice(0, 24))}…</span></div>
@@ -2486,7 +2528,6 @@ function renderIfChanged(force) {
   if (S.tab === "play") html = playView();
   else if (S.tab === "models") html = modelsView();
   else if (S.tab === "setup") html = setupView();
-  else if (S.tab === "settings") html = settingsView();
   const view = document.getElementById("view");
   view.innerHTML = html;
   bindInputs();
