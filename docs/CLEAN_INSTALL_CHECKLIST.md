@@ -49,11 +49,12 @@ Do not document or use a terminal/PowerShell workaround.
 safetensors fields. Do not claim that public model downloads work until this
 dependency is resolved in the separate `nickzltk/barlo` repository.
 
-### A.4 Companion mod
+### A.4 Client Bridge Mod (automatic setup)
 
-- [ ] Verify that installation is offered.
-- [ ] Verify that the installation succeeds.
-- [ ] Verify that the application reports mod health.
+- [ ] Verify that once Balatro is detected, the Client Bridge Mod + Lovely 0.10.0 install automatically with no install button or models-only choice (progress card shown).
+- [ ] Verify that success shows a "restart Balatro" notice and Setup reports the Client Bridge Mod ready/health.
+- [ ] Verify that optimistic/offline/conflict failures show an actionable card with Retry and Details (e.g. rename/remove a non-Lovely `winmm.dll`, then Retry succeeds without overwriting it).
+- [ ] Verify that an existing Steamodded/Lovely install is reused and reported as existing.
 
 ### A.5 Main application
 
@@ -65,8 +66,9 @@ dependency is resolved in the separate `nickzltk/barlo` repository.
 
 ### A.6 Uninstallation
 
-- [ ] Verify that the application can uninstall its companion mod.
+- [ ] Verify that the application can uninstall the Client Bridge Mod.
 - [ ] Verify that original files are restored.
+- [ ] Verify that an explicit uninstall stays uninstalled after relaunching the app (no automatic reinstall) until Repair/Set up is pressed.
 - [ ] Verify that application data can be removed as intended.
 - [ ] Verify that no unrelated game files are deleted.
 
@@ -134,11 +136,12 @@ Do not document or use a terminal workaround (for example, no
 safetensors fields. Do not claim that public model downloads work until this
 dependency is resolved in the separate `nickzltk/barlo` repository.
 
-### B.4 Companion mod
+### B.4 Client Bridge Mod (automatic setup)
 
-- [ ] Verify that installation is offered.
-- [ ] Verify that the installation succeeds.
-- [ ] Verify that the application reports mod health.
+- [ ] Verify that once Balatro is detected, the Client Bridge Mod + Lovely install automatically with no install button or models-only choice.
+- [ ] Verify that success shows a "restart Balatro" notice and Setup reports the Client Bridge Mod ready/health.
+- [ ] Verify that failures show an actionable card with Retry and Details.
+- [ ] Verify that uninstall stays uninstalled after relaunch until Repair/Set up is pressed.
 
 macOS Lovely launch-script requirement: Lovely on macOS requires launching
 Balatro via `run_lovely_macos.sh`, not through Steam (see
@@ -155,8 +158,9 @@ present and understandable.
 
 ### B.6 Uninstallation
 
-- [ ] Verify that the application can uninstall its companion mod.
+- [ ] Verify that the application can uninstall the Client Bridge Mod.
 - [ ] Verify that original files are restored.
+- [ ] Verify that an explicit uninstall stays uninstalled after relaunching the app (no automatic reinstall) until Repair/Set up is pressed.
 - [ ] Verify that application data can be removed as intended.
 - [ ] Verify that no unrelated game files are deleted.
 

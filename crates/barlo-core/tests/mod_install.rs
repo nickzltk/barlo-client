@@ -679,3 +679,125 @@ fn uninstall_restores_steam_launch_options() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     assert!(!app_data.join("barlo_mod_manifest.json").exists());
 }
+
+#[test]
+fn helper_setup_check_classifies_fresh_installed_conflict_and_tamper() {
+    use barlo_core::game::install::helper_setup_check;
+
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(check.needs_install);
+    assert!(!check.current_version);
+    assert!(check.conflict_files.is_empty());
+    assert!(!check.mod_dir_present);
+    assert!(!check.lovely_present);
+    assert_eq!(check.mod_version, None);
+
+    // A pre-existing non-Lovely injector file is reported and blocks writes.
+    std::fs::write(game_dir.join("winmm.dll"), b"NOT A LOADER").unwrap();
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(check.needs_install);
+    assert_eq!(check.conflict_files, vec![game_dir.join("winmm.dll")]);
+    let err = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap_err();
+    assert!(err.to_string().contains("refusing to overwrite"), "{err}");
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"NOT A LOADER"
+    );
+    assert!(!paths.mods_dir.join("barlo-client").exists());
+
+    // Remove the conflict, install, then check is clean.
+    std::fs::remove_file(game_dir.join("winmm.dll")).unwrap();
+    install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(!check.needs_install);
+    assert!(check.current_version);
+    assert!(check.conflict_files.is_empty());
+    assert!(check.mod_dir_present);
+    assert!(check.lovely_present);
+    assert_eq!(check.mod_version.as_deref(), Some("0.2.0"));
+
+    // Drift in a mod file triggers a repair.
+    std::fs::write(paths.mods_dir.join("barlo-client/main.lua"), b"-- tampered").unwrap();
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(check.needs_install);
+    assert!(check.mod_dir_present);
+}
+
+#[test]
+fn helper_setup_check_upgrades_old_version_and_keeps_newer_version() {
+    use barlo_core::game::install::{MOD_VERSION, helper_setup_check};
+
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+
+    install_mod_with_lovely_version(&paths, &app_data, "0.1.0", &lovely_payload()).unwrap();
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(check.needs_install);
+    assert!(!check.current_version);
+    assert_eq!(check.mod_version.as_deref(), Some("0.1.0"));
+
+    install_mod_with_lovely_version(&paths, &app_data, MOD_VERSION, &lovely_payload()).unwrap();
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(!check.needs_install);
+    assert!(check.current_version);
+
+    // Simulate a newer installed mod version: never auto-downgrade it.
+    let manifest_path = app_data.join("barlo_mod_manifest.json");
+    let mut manifest = load_manifest(&app_data).unwrap().unwrap();
+    manifest.mod_version = "0.3.0".into();
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(!check.needs_install);
+    assert!(!check.current_version);
+    assert_eq!(check.mod_version.as_deref(), Some("0.3.0"));
+}
+
+#[test]
+fn helper_setup_check_reuses_external_lovely_with_steamodded() {
+    use barlo_core::game::install::helper_setup_check;
+
+    let dir = tempfile::tempdir().unwrap();
+    let game_dir = dir.path().join("Balatro");
+    let save_dir = dir.path().join("save");
+    let app_data = dir.path().join("appdata");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    std::fs::write(game_dir.join("winmm.dll"), b"OLD LOVELY v1").unwrap();
+    let paths = test_paths(&game_dir, &save_dir);
+    std::fs::create_dir_all(paths.mods_dir.join("Steamodded")).unwrap();
+
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(check.needs_install);
+    assert!(check.lovely_present);
+    assert!(check.conflict_files.is_empty());
+    assert!(!check.mod_dir_present);
+
+    let report = install_mod(&paths, &app_data).unwrap();
+    assert!(report.lovely_reused);
+    assert_eq!(report.lovely_written_count, 0);
+    assert_eq!(
+        std::fs::read(game_dir.join("winmm.dll")).unwrap(),
+        b"OLD LOVELY v1"
+    );
+    let check = helper_setup_check(&paths, &app_data);
+    assert!(!check.needs_install);
+    assert!(check.current_version);
+    assert!(check.conflict_files.is_empty());
+}

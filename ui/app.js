@@ -265,7 +265,7 @@ function actionCapabilityNotice(state) {
   if (!state || !state.summary) {
     if (state && state.status === "no_game") return "Balatro folder not found. Set it in Setup.";
     if (state && state.status === "error") {
-      return "The state file is unreadable right now. Make sure Balatro is running with the companion mod loaded, then try again.";
+      return "The state file is unreadable right now. Make sure Balatro is running with the Client Bridge Mod loaded, then try again.";
     }
     if (state && state.status === "missing") {
       return "State file not found. Start Balatro (restart it if it is already open) and get to a decision point.";
@@ -274,9 +274,9 @@ function actionCapabilityNotice(state) {
   }
   if (state.can_act) return "";
   if (!state.mod_version || !state.action_protocol) {
-    return "Balatro is still running an older companion mod (not Lovely). Fully restart Balatro so companion mod 0.2.0 loads, then try Barlo plays.";
+    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.2.0 loads, then try Barlo plays.";
   }
-  return "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then fully restart Balatro.";
+  return "Barlo plays needs Client Bridge Mod 0.2.0 or newer. Repair it in Setup, then fully restart Balatro.";
 }
 
 function renderToasts() {
@@ -363,6 +363,12 @@ function syncNotices() {
     "bad"
   );
   notifyOnce("version", st && st.version_warning ? `Version warning: ${st.version_warning}` : null, "bad");
+  const hs = dash && dash.helper_setup;
+  notifyOnce(
+    "helperReady",
+    hs && hs.phase === "ready" && hs.needs_restart ? "Client Bridge Mod installed. Restart Balatro completely." : null,
+    "good"
+  );
   notifyOnce(
     "capability",
     st && st.summary && !st.can_act && dash && installedSupportsActions(dash) ? actionCapabilityNotice(st) : null,
@@ -589,17 +595,22 @@ const actions = {
         } catch (_) {
           // ignore status refresh errors
         }
-        showToast(`Companion mod v${S.installReport.mod_version} installed.`, "good");
+        showToast(`Client Bridge Mod v${S.installReport.mod_version} installed. Restart Balatro completely.`, "good");
         if (S.installReport.warnings && S.installReport.warnings.length) {
           for (const warning of S.installReport.warnings) showToast(warning, "bad");
         }
       } catch (e) {
-        showToast("Install failed: " + String(e && e.message ? e.message : e), "bad");
+        try {
+          S.dashboard = await invoke("get_dashboard");
+        } catch (_) {
+          // keep the previous dashboard if refresh fails
+        }
+        showToast("Setup failed: " + String(e && e.message ? e.message : e), "bad");
       }
     });
   },
   async uninstallMod() {
-    if (!window.confirm("Remove the companion mod and restore any backed-up files?")) return;
+    if (!window.confirm("Remove the Client Bridge Mod and restore any backed-up files?")) return;
     await withBusy("uninstall", async () => {
       await invoke("uninstall_companion_mod");
       S.installReport = null;
@@ -610,7 +621,7 @@ const actions = {
       } catch (_) {
         S.playMode = "ask";
       }
-      showToast("Companion mod removed and backups restored.", "good");
+      showToast("Client Bridge Mod removed and backups restored.", "good");
     });
   },
   async launchGameLovely() {
@@ -944,7 +955,7 @@ const actions = {
       if (warnings && warnings.length) {
         showToast(warnings.join(" "), "bad");
       } else if (!(S.dashboard && S.dashboard.mod_health && S.dashboard.mod_health.installed)) {
-        showToast("Saved. The setting will apply when the companion mod is installed.", "good");
+        showToast("Saved. The setting will apply when the Client Bridge Mod is installed.", "good");
       } else {
         showToast(
           checked
@@ -1594,23 +1605,103 @@ function playTopbarHtml(dash) {
   </div>`;
 }
 
+function helperSetupInfo(dash) {
+  const hs = (dash && dash.helper_setup) || {};
+  const health = dash && dash.mod_health;
+  let phase = hs.phase || (health && health.installed ? "ready" : "idle");
+  if (phase === "no_game" && dash && dash.paths) phase = "idle";
+  return {
+    phase,
+    needs_restart: !!hs.needs_restart,
+    auto: hs.auto !== false,
+    suppressed: !!hs.suppressed,
+    error_kind: hs.error_kind || null,
+    message: hs.message || null,
+    error: hs.error || null,
+    report: hs.report || null,
+  };
+}
+
+const CLIENT_BRIDGE_MOD_LINE =
+  "Client Bridge Mod is a small mod that lets Barlo Client see the current state of the game, and play for you when you ask it to, using Lovely.";
+
+function helperSetupCardHtml(dash) {
+  const hs = helperSetupInfo(dash);
+  const paths = dash.paths;
+  const installing = hs.phase === "installing" || hs.phase === "idle";
+  if (installing) {
+    return `
+      <div class="card">
+        <div class="row spread">
+          <div>
+            <h2 style="margin-bottom:4px">Setting up Client Bridge Mod…</h2>
+            <div class="mono muted">${esc(paths.game_dir)}</div>
+          </div>
+          <span class="badge gold">Setting up</span>
+        </div>
+        <p class="sub small" style="margin-top:12px">Adding the Lovely loader and the Client Bridge Mod to your Balatro folder. Backups are kept and uninstalling restores everything.</p>
+        <p class="sub small">${esc(CLIENT_BRIDGE_MOD_LINE)}</p>
+        <div class="row" style="margin-top:12px">
+          <button class="ghost" data-action="tab" data-tab="setup">Details</button>
+        </div>
+      </div>`;
+  }
+  if (hs.phase === "error") {
+    return `
+      <div class="card">
+        <div class="row spread">
+          <div>
+            <h2 style="margin-bottom:4px">Client Bridge Mod needs attention</h2>
+            <div class="mono muted">${esc(paths.game_dir)}</div>
+          </div>
+          <span class="badge bad">Needs attention</span>
+        </div>
+        <div class="banner bad" style="margin-top:12px">${esc(hs.message || "Couldn't set up the Client Bridge Mod.")}</div>
+        ${hs.error ? `<details style="margin-bottom:12px"><summary>Details</summary><pre class="logs">${esc(hs.error)}</pre></details>` : ""}
+        <div class="row">
+          <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Retrying…" : "Retry"}</button>
+          <button class="ghost" data-action="tab" data-tab="setup">Setup</button>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="card">
+      <div class="row spread">
+        <div>
+          <h2 style="margin-bottom:4px">Client Bridge Mod is not installed</h2>
+          <div class="mono muted">${esc(paths.game_dir)}</div>
+        </div>
+        <span class="badge warn">Not installed</span>
+      </div>
+      <p class="sub small" style="margin-top:12px">Barlo needs the Client Bridge Mod to read your game.</p>
+      <p class="sub small">${esc(CLIENT_BRIDGE_MOD_LINE)}</p>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : "Set up Client Bridge Mod"}</button>
+        <button class="ghost" data-action="tab" data-tab="setup">Details</button>
+      </div>
+    </div>`;
+}
+
 function playView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
   if (!dash.paths) return onboardingHtml();
-  const health = dash.mod_health;
-  if (!health || !health.installed) return installModCardHtml(dash);
+  const hs = helperSetupInfo(dash);
+  if (hs.phase !== "ready") return helperSetupCardHtml(dash);
 
   const state = S.state;
   const summary = state && state.summary;
   const rec = S.recommendation;
   let html = playTopbarHtml(dash);
+  if (hs.needs_restart) {
+    html += `<div class="banner warn">Restart Balatro completely (close and reopen it) so the new Client Bridge Mod loads.</div>`;
+  }
   html += autoplayStatusHtml();
 
   if (!summary) {
     const status = state ? state.status : "waiting";
     let title = "Waiting for Balatro…";
-    let body = "Companion mod is installed. Start Balatro (restart it if it is already open) and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
+    let body = "Client Bridge Mod is installed. Start Balatro (restart it if it is already open) and get to a decision point — choosing cards, the shop, blind select, or opening a pack.";
     if (status === "error") {
       title = "Waiting for a valid game state…";
       body = "The state file is unreadable right now. Waiting for Balatro to update it.";
@@ -1699,7 +1790,7 @@ function renderUpdates() {
 
 function onboardingHtml() {
   return `
-    <div class="page-head"><div><h1>Welcome to Barlo</h1><p class="sub">A friendly Balatro advisor. Download a model, install the tiny read-only game helper with one click, and ask <strong>“What would Barlo do?”</strong> whenever you get stuck. Nothing asks for a terminal or admin rights.</p></div></div>
+    <div class="page-head"><div><h1>Welcome to Barlo</h1><p class="sub">A friendly Balatro advisor. Find your game and Barlo sets up the Client Bridge Mod automatically, then ask <strong>“What would Barlo do?”</strong> whenever you get stuck. Nothing asks for a terminal or admin rights.</p></div></div>
     <div class="panel-grid">
       <div class="card">
         <div class="welcome-emoji">♦️</div>
@@ -1716,35 +1807,10 @@ function onboardingHtml() {
         ${S.busy.paths ? '<div class="muted small">Checking folder…</div>' : ""}
       </div>
       <div class="card">
-        <h2>What the companion mod does</h2>
-        <div class="steps">
-          <div class="step"><div class="step-num">1</div><div><strong>Reads only.</strong> At settled decision points it writes a JSON snapshot of the game state to your Balatro save folder. It never plays moves or edits saves.</div></div>
-          <div class="step"><div class="step-num">2</div><div><strong>Lovely loader.</strong> Balatro mods load through Lovely, the community-standard injector (MIT). The app installs a pinned, checksum-verified copy.</div></div>
-          <div class="step"><div class="step-num">3</div><div><strong>Local inference.</strong> The model runs on your CPU. Your game state never leaves this computer.</div></div>
-        </div>
-        <button class="secondary" data-action="tab" data-tab="models">I don't have Balatro — just browse models</button>
-      </div>
-    </div>`;
-}
-
-function installModCardHtml(dash) {
-  const paths = dash.paths;
-  const health = dash.mod_health;
-  const needsReinstall = health && health.mod_dir_present && !health.installed;
-  return `
-    <div class="card">
-      <div class="row spread">
-        <div>
-          <h2 style="margin-bottom:4px">Balatro found ✓</h2>
-          <div class="mono muted">${esc(paths.game_dir)}</div>
-        </div>
-        <span class="badge good">Detected</span>
-      </div>
-      <p class="sub small" style="margin-top:12px">Please install the 'Lovely' mod. This is a standard mod Balatro mods use to implement their stuff. We use Lovely to read your current game state.</p>
-      ${S.installReport ? `<div class="banner info">Companion mod installed (hash ${esc(S.installReport.mod_hash.slice(0, 16))}…). Restart Balatro completely and begin a run.</div>` : ""}
-      <div class="row" style="margin-top:12px">
-        <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : needsReinstall ? "Reinstall companion mod" : "Install companion mod"}</button>
-        <button class="ghost" data-action="tab" data-tab="setup">Details</button>
+        <h2>Automatic game setup</h2>
+        <p class="sub small">When Balatro is found, Barlo adds the community-standard Lovely loader and the Client Bridge Mod to your Balatro folder automatically. Backups are kept and uninstalling restores everything.</p>
+        <p class="sub small">${esc(CLIENT_BRIDGE_MOD_LINE)}</p>
+        <p class="small muted" style="margin-top:12px">Don't have Balatro? You can still browse models in the Models tab.</p>
       </div>
     </div>`;
 }
@@ -1978,20 +2044,97 @@ function modelsView() {
   return html;
 }
 
+function helperSetupSetupCardHtml(dash) {
+  const paths = dash.paths;
+  const health = dash.mod_health;
+  const hs = helperSetupInfo(dash);
+  const hasBarloFiles = !!(health && (health.mod_dir_present || (health.lovely_present && !health.lovely_external)));
+  const isMac = paths.platform === "mac_os" || paths.platform === "macos";
+  const installing = hs.phase === "installing" || hs.phase === "idle";
+  const ready = hs.phase === "ready";
+  const failed = hs.phase === "error";
+  const report = hs.report || S.installReport;
+  const reportText = report ? `Installed v${esc(report.mod_version)}. Restart Balatro completely to load it.` : "";
+  const warnings =
+    report && report.warnings && report.warnings.length
+      ? `<div class="banner warn">${report.warnings.map((w) => esc(w)).join("<br>")}</div>`
+      : "";
+  const statusBadge = installing
+    ? `<span class="badge gold">Setting up…</span>`
+    : ready
+      ? `<span class="badge good">Ready ✓</span>`
+      : failed
+        ? `<span class="badge bad">Needs attention</span>`
+        : `<span class="badge warn">Not installed</span>`;
+  const installLabel = installing
+    ? "Setting up…"
+    : ready
+      ? "Repair / reinstall Client Bridge Mod"
+      : hs.phase === "suppressed"
+        ? "Set up Client Bridge Mod"
+        : "Retry setup";
+  const existingLovelyNote =
+    health && health.lovely_external
+      ? `<div class="small muted" style="margin-top:8px">Using existing Lovely install${health.steamodded_present ? " (Steamodded detected)" : ""}.</div>`
+      : "";
+  const errorBlock =
+    failed || hs.phase === "suppressed"
+      ? failed
+        ? `<div class="banner bad" style="margin-top:12px">${esc(hs.message || "Couldn't set up the Client Bridge Mod.")}</div>`
+        : `<div class="banner info" style="margin-top:12px">The Client Bridge Mod is uninstalled. Barlo needs it to read your game.</div>`
+      : "";
+  return `<div class="card">
+    <div class="row spread">
+      <h2 style="margin:0">Client Bridge Mod</h2>
+      ${statusBadge}
+    </div>
+    <p class="sub small" style="margin-top:10px">${esc(CLIENT_BRIDGE_MOD_LINE)}</p>
+    ${existingLovelyNote}
+    ${errorBlock}
+    ${report ? `<div class="banner info" style="margin-top:12px">${reportText}</div>` : ""}
+    ${warnings}
+    <div class="row" style="margin-top:12px">
+      <button class="primary" data-action="installMod" ${installing || S.busy.install ? "disabled" : ""}>${S.busy.install ? "Installing…" : esc(installLabel)}</button>
+      ${isMac && ready ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
+      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall || installing ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
+    </div>
+    <details style="margin-top:12px">
+      <summary>Details & advanced</summary>
+      <div class="small muted" style="margin-top:8px;line-height:1.7">
+        <div>Client Bridge Mod: ${health && health.installed ? "v" + esc(health.mod_version || "0.2.0") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
+        <div>Lovely is an open-source Lua injector placed in the game folder (the standard Balatro mod loader).</div>
+        ${hs.error ? `<div class="mono" style="word-break:break-word">Last error: ${esc(hs.error)}</div>` : ""}
+      </div>
+      <label class="check-row tiny-check" style="margin-top:10px" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
+        <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
+        <span>Hide Lovely console on Balatro startup</span>
+      </label>
+    </details>
+  </div>`;
+}
+
 function setupView() {
   const dash = S.dashboard;
   if (!dash) return `<div class="card">Loading…</div>`;
   const paths = dash.paths;
-  const health = dash.mod_health;
   let html = `<div class="page-head"><div><h1>Setup</h1></div></div>`;
   if (!paths) {
     html += onboardingHtml();
     return html;
   }
+  const hs = helperSetupInfo(dash);
+  const phaseBadge =
+    hs.phase === "ready"
+      ? `<span class="badge good">Ready ✓</span>`
+      : hs.phase === "installing" || hs.phase === "idle"
+        ? `<span class="badge gold">Setting up…</span>`
+        : hs.phase === "error"
+          ? `<span class="badge bad">Needs attention</span>`
+          : `<span class="badge warn">Not installed</span>`;
   html += `<div class="card">
     <div class="row spread">
       <h2 style="margin:0">Game & folders</h2>
-      <span class="badge ${health && health.installed ? "good" : "warn"}">${health && health.installed ? "Mod installed ✓" : "Mod not installed"}</span>
+      ${phaseBadge}
     </div>
     <div class="stat-grid" style="margin-top:12px">
       <div class="stat"><div class="k">Game folder</div><div class="v small mono">${esc(paths.game_dir)}</div></div>
@@ -2009,45 +2152,15 @@ function setupView() {
     </div>
     ${paths.via_proton ? `<div class="banner info">Steam Deck / Proton: If the mod does not load, try and set this Steam launch option:<b> <span class="mono">WINEDLLOVERRIDES="winmm=n,b" %command%</span></b></div>`  : ""}
   </div>`;
-
-  const installedVersion = health && health.mod_version ? health.mod_version : null;
-  const hasBarloFiles = !!(health && (health.mod_dir_present || (health.lovely_present && !health.lovely_external)));
-  const installLabel = S.busy.install
-    ? "Installing…"
-    : health && health.installed
-      ? installedVersion === "0.2.0"
-        ? "Reinstall mod"
-        : "Install v0.2.0"
-      : hasBarloFiles
-        ? "Reinstall companion mod"
-        : "Install companion mod";
-  const report = S.installReport;
-  let reportText = "";
-  if (report) {
-    reportText = `Installed v${esc(report.mod_version)}. Restart Balatro completely to load it.`;
-  }
-  html += `<div class="card">
-    <h2>Lovely</h2>
-    <div class="small muted" style="margin-bottom:8px">Companion mod: ${health && health.installed ? "v" + esc(health.mod_version || "0.2.0") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
-    <label class="check-row tiny-check" style="margin-top:0" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
-      <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
-      <span>Hide Lovely console on Balatro startup</span>
-    </label>
-    ${report ? `<div class="banner info">${reportText}</div>` : ""}
-    <p class="sub small" style="margin-top:12px">Lovely is an open-source Lua injector placed in the game folder (it is the standard Balatro mod loader).</p>
-    <div class="row">
-      <button class="primary" data-action="installMod" ${S.busy.install ? "disabled" : ""}>${installLabel}</button>
-      ${(paths.platform === "mac_os" || paths.platform === "macos") && health && health.installed ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
-      ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall ? "disabled" : ""}>Uninstall & restore backups</button>` : ""}
-    </div>
-  </div>`;
+  html += helperSetupSetupCardHtml(dash);
   return html;
 }
 
 function settingsView() {
   const info = S.info;
   const dash = S.dashboard;
-  const enc = S.installReport ? JSON.stringify(S.installReport, null, 2) : "";
+  const report = (dash && dash.helper_setup && dash.helper_setup.report) || S.installReport;
+  const enc = report ? JSON.stringify(report, null, 2) : "";
   let html = `<div class="page-head"><div><h1>Settings</h1></div></div>`;
   html += `<div class="card">
     <h2>Privacy</h2>
@@ -2073,7 +2186,7 @@ function settingsView() {
       <div class="small muted" style="line-height:1.8">
         <div><strong>Barlo Client</strong> v${esc(info.version)}</div>
         <div>Simulator target: Balatro ${esc(info.supported_game_version)}</div>
-        <div>Bundled companion mod hash: <span class="mono">${esc(info.bundled_mod_hash.slice(0, 24))}…</span></div>
+        <div>Bundled Client Bridge Mod hash: <span class="mono">${esc(info.bundled_mod_hash.slice(0, 24))}…</span></div>
         <div>Pinned Lovely: v${esc(info.lovely_version)} (MIT)</div>
         <div>Data folder: <span class="mono">${esc(info.data_dir)}</span></div>
         <div>Registry: <span class="mono">${esc(info.registry_url)}</span></div>
@@ -2198,4 +2311,8 @@ window.addEventListener("DOMContentLoaded", () => {
   setInterval(loadState, 500);
   setInterval(loadAutoplayStatus, 300);
   setInterval(loadDashboard, 2500);
+  setInterval(() => {
+    const hs = S.dashboard && S.dashboard.helper_setup;
+    if (hs && (hs.phase === "installing" || hs.phase === "idle")) loadDashboard();
+  }, 500);
 });

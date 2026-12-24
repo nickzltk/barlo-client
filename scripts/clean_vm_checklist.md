@@ -45,16 +45,19 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
       SHA-256/revision verification completes and the model becomes selected.
 - [ ] Confirm no model/settings files are required to be edited by hand.
 
-### A.3 Install the companion mod
+### A.3 Automatic Client Bridge Mod setup
 
-- [ ] Click **Install companion mod**; confirm it succeeds with Lovely 0.10.0.
+- [ ] Confirm that once Balatro is detected on first launch, Lovely 0.10.0 +
+      the Client Bridge Mod install automatically with no install button or
+      models-only choice (progress card shown, then restart-Balatro notice).
 - [ ] Verify in Explorer that `winmm.dll` and `Mods\barlo-client\` exist in the
       game folder / `%APPDATA%\Balatro` (not the game install folder for mods).
-- [ ] Verify the app's mod-health panel shows installed, Lovely present, hash
-      match.
+- [ ] Verify Setup shows the Client Bridge Mod ready/installed, Lovely present,
+      hash match, and the disclosure line about what the mod does.
 - [ ] (Optional refusal test on a fresh snapshot) Put an unrelated
-      non-Lovely `winmm.dll` in the game folder; confirm install refuses to
-      overwrite it and explains why.
+      non-Lovely `winmm.dll` in the game folder; confirm automatic setup
+      refuses to overwrite it, shows the conflict card, and Retry works after
+      renaming the file.
 - [ ] (Optional coexistence test) With Steamodded/existing Lovely present,
       confirm Barlo reuses it and records it as existing.
 
@@ -74,6 +77,9 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 ### A.5 Uninstall and restore
 
 - [ ] Click **Uninstall & restore backups** and confirm.
+- [ ] Relaunch the app and confirm the Client Bridge Mod stays uninstalled
+      (no automatic reinstall) until **Set up Client Bridge Mod** / Repair is
+      pressed.
 - [ ] Verify `Mods\barlo-client\` is gone.
 - [ ] Verify Barlo-created `winmm.dll` is removed; if a pre-existing
       `winmm.dll` was backed up as `.barlo-backup`, verify it is restored
@@ -109,10 +115,12 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 - [ ] Download and verify a model from the live registry; confirm selection.
 - [ ] Confirm the **Import local model folder…** button is present in Models.
 
-### B.3 Install mod and launch via Lovely (T4)
+### B.3 Automatic Client Bridge Mod setup and launch via Lovely (T4)
 
-- [ ] Install the companion mod; verify `liblovely.dylib`,
-      `run_lovely_macos.sh` and `Mods/barlo-client/` are installed.
+- [ ] Confirm Lovely + the Client Bridge Mod install automatically once
+      Balatro is detected (no install button or models-only choice);
+      verify `liblovely.dylib`, `run_lovely_macos.sh` and
+      `Mods/barlo-client/` are installed.
 - [ ] Confirm the app shows the **Launch Balatro (Lovely)** button (Play and
       Setup screens).
 - [ ] Click it; verify it starts Balatro via `run_lovely_macos.sh` without
@@ -124,9 +132,9 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 
 ### B.4 Uninstall and zero residue
 
-- [ ] Uninstall the companion mod; verify Barlo-installed `liblovely.dylib`,
+- [ ] Uninstall the Client Bridge Mod; verify Barlo-installed `liblovely.dylib`,
       `run_lovely_macos.sh`, `Mods/barlo-client`, state files and Barlo config
-      are removed.
+      are removed, and relaunching the app does not auto-reinstall it.
 - [ ] If an existing Lovely was reused, verify it and unrelated mods are
       untouched.
 - [ ] Quit/uninstall the app and verify
@@ -138,8 +146,9 @@ Use a real Windows 11 machine or a KVM/QEMU Windows 11 VM with Steam + Balatro.
 
 - [ ] Auto-detect finds the game and the Proton save dir under
       `compatdata/2379780/pfx/...`.
-- [ ] Install places Windows `winmm.dll` in the game folder and the mod in
-      `AppData/Roaming/Balatro/Mods/barlo-client`.
+- [ ] Automatic setup places Windows `winmm.dll` in the game folder and the
+      mod in `AppData/Roaming/Balatro/Mods/barlo-client` once the folder is
+      chosen/detected (no install button).
 - [ ] Install writes the Wine `winmm` override into the Proton prefix
       (`user.reg`); launch Balatro from Steam with **no** launch option and
       verify the mod loads.
@@ -161,7 +170,7 @@ Fill this in after execution; leave blank until then.
 |---|---|---|---|
 | A.1 Windows install (no admin/SmartScreen GUI) | [ ] | [ ] | |
 | A.2 Windows detection + live model download | [ ] | [ ] | |
-| A.3 Windows mod install + health | [ ] | [ ] | |
+| A.3 Windows automatic Client Bridge Mod setup + health | [ ] | [ ] | |
 | A.4 Windows real-game run + stale + hidden info | [ ] | [ ] | |
 | A.5 Windows uninstall/restore | [ ] | [ ] | |
 | A.6 Windows zero residue | [ ] | [ ] | |

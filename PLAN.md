@@ -50,10 +50,11 @@ runs.
 ### User story (acceptance target)
 
 > A friend installs the app from a GitHub release (or later Nexus Mods).
-> First launch finds their Steam copy of Balatro, installs the tiny
-> companion mod with one click (with backup + restore). They start a run,
-> get stuck in the shop, press **"What would Barlo do?"**, and get an
-> understandable recommendation in < 1 second. Two weeks later the app
+> First launch finds their Steam copy of Balatro and automatically sets up
+> Lovely + the Client Bridge Mod (with backup + restore; no install choice).
+> They restart Balatro, start a run, get stuck in the shop, press
+> **"What would Barlo do?"**, and get an understandable recommendation in
+> < 1 second. Two weeks later the app
 > shows "Barlo Green updated to v2 (+3.9% win rate) — download?" and a
 > click installs the new model. Nothing ever asks for a terminal or admin.
 
@@ -75,10 +76,11 @@ So the product is:
 
 - **Barlo Client** (the separate desktop app) — UI, model download, state
   reading, inference, updates.
-- **Companion Lua mod** — ~1 small folder, **auto-installed by the app with
-  one click** (no Steamodded required), read-only: it only writes a JSON
-  snapshot of the game state to the Balatro save directory at each decision
-  point. The end user never touches a file.
+- **Companion Lua mod** (UI name: **Client Bridge Mod**) — ~1 small folder,
+  **auto-installed by the app together with Lovely as soon as Balatro is
+  found** (no install/decline choice, no Steamodded required), read-only: it
+  only writes a JSON snapshot of the game state to the Balatro save directory
+  at each decision point. The end user never touches a file.
 
 This satisfies "separate application" while being honest that *some*
 in-game component is technically required to read state.
@@ -142,6 +144,10 @@ behind an `InferenceEngine` trait so the swap is cheap.
 
 ### 5.1 Companion Lua mod (`mod/`)
 
+- UI name: **Client Bridge Mod**. Installed automatically with Lovely once
+  Balatro is found (see `docs/AUTO_SETUP_PLAN.md`); there is no install /
+  decline choice. Explicit uninstall opts out until Repair/reinstall or the
+  game folder is changed.
 - Folder `barlo-client/` inside Balatro's `Mods` directory, loaded by Lovely
   via `lovely.toml` module patches + a one-line `G:update(dt)` hook calling
   `require('barlo_client').update(dt)` (same Lovely-only pattern verified by
@@ -365,9 +371,11 @@ biggest long-term win (tiny, fast, contained).
 
 Screens:
 1. **Onboarding wizard:** find Balatro (Steam libraryfolders.vdf on
-   Windows/Linux/Proton paths, common macOS paths, manual browse), explain
-   the companion mod in one sentence, **Install mod** (with backup) →
-   "Game detected ✓".
+   Windows/Linux/Proton paths, common macOS paths, manual browse). Once the
+   game is found, Lovely + the Client Bridge Mod install automatically with
+   no install choice: one-line disclosure + progress card → "Ready — restart
+   Balatro" notice, or an actionable failure card (conflict/offline/io_locked)
+   with Retry. The Models tab remains usable without Balatro.
 2. **Dashboard:** run summary (deck/stake/ante/blind/score/hand/jokers/$),
    big **What would Barlo do?** button, model selector dropdown, "refresh"
    and "mod health" status chip.
@@ -562,9 +570,11 @@ the explicit legacy v1 baseline. Golden parity fixtures live at
    of the mod folder is shown in the app's about box.
 8. **Lovely risk disclosure:** Lovely is a DLL loader placed in the game
    dir — exactly what the Balatro modding community uses, but it is still a
-   game-folder modification. Pinned official version + checksum; one-line
-   plain-language explanation during install; optional (app can run in
-   "models only" mode without it).
+   game-folder modification. Pinned official version + checksum; automatic
+   setup shows a one-line plain-language disclosure of what is added and how
+   uninstall restores it. There is no install/decline choice or "models only"
+   mode; the Models tab still works without Balatro, and explicit uninstall
+   opts out of automatic reinstall until Repair or a game-folder change.
 9. **Robustness:** all mod code in `pcall`; oversized/truncated dumps
    ignored; the app never blocks the game; log rotation; no process
    injection beyond Lovely; no global hotkeys; no autostart without opt-in.
@@ -864,8 +874,9 @@ refuse), and run `make_release.sh` for a v0.9.x or v1.0.0 tag.
 ## 14. Definition of done (v1.0)
 
 A non-technical person with Steam + Balatro can: download one installer →
-click install (no admin) → open app → "Balatro found ✓ Install companion
-mod?" → click → start a run → press **What would Barlo do?** → read an
+click install (no admin) → open app → Balatro is found and the Client Bridge
+Mod + Lovely set up automatically (no install choice) → restart Balatro →
+start a run → press **What would Barlo do?** → read an
 understandable recommendation in < 1 s → get a friendly toast when a new
 model drops → click download → app auto-updates itself. Everything it ever
 writes is removable via the app's Uninstall, including the mod and backups.

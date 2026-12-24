@@ -208,6 +208,18 @@ pub struct ModHealth {
     pub issues: Vec<String>,
 }
 
+/// Outcome of checking whether the bundled companion mod + Lovely still need
+/// to be installed/upgraded for a game folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelperSetupCheck {
+    pub needs_install: bool,
+    pub current_version: bool,
+    pub conflict_files: Vec<PathBuf>,
+    pub mod_dir_present: bool,
+    pub lovely_present: bool,
+    pub mod_version: Option<String>,
+}
+
 fn manifest_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join(MANIFEST_FILE)
 }
@@ -949,7 +961,7 @@ pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
         _ => false,
     };
     if mod_dir_present && manifest.is_some() && !hash_match {
-        issues.push("Companion mod files differ from the installed version.".to_string());
+        issues.push("Client Bridge Mod files differ from the installed version.".to_string());
     }
     let installed = manifest.is_some() && mod_dir_present && lovely_present && hash_match;
     ModHealth {
@@ -963,6 +975,46 @@ pub fn mod_health(paths: &GamePaths, app_data_dir: &Path) -> ModHealth {
         mod_hash: actual_hash,
         expected_hash,
         issues,
+    }
+}
+
+fn parse_mod_version(version: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn mod_version_is_older(version: &str, bundled: &str) -> bool {
+    match (parse_mod_version(version), parse_mod_version(bundled)) {
+        (Some(a), Some(b)) => a < b,
+        _ => version != bundled,
+    }
+}
+
+/// Decide whether automatic setup should install or repair the helper for
+/// `paths`. A newer installed mod version is left alone (no downgrade);
+/// missing/older/hash-mismatched installs need setup.
+pub fn helper_setup_check(paths: &GamePaths, app_data_dir: &Path) -> HelperSetupCheck {
+    let health = mod_health(paths, app_data_dir);
+    let existing = detect_lovely(paths);
+    let current_version = health.mod_version.as_deref() == Some(MOD_VERSION);
+    let needs_upgrade = health.installed
+        && health
+            .mod_version
+            .as_deref()
+            .is_some_and(|v| mod_version_is_older(v, MOD_VERSION));
+    HelperSetupCheck {
+        needs_install: !health.installed || needs_upgrade,
+        current_version,
+        conflict_files: existing.conflicting_files,
+        mod_dir_present: health.mod_dir_present,
+        lovely_present: health.lovely_present,
+        mod_version: health.mod_version,
     }
 }
 

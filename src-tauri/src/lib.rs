@@ -12,10 +12,10 @@ use barlo_core::autoplay::{
     mod_supports_actions, plan_recommendation,
 };
 use barlo_core::game::install::{
-    LOVELY_VERSION, MOD_VERSION, ModHealth, apply_lovely_console_setting, bundled_mod_hash,
-    install_mod_version, load_manifest, managed_files as list_managed_files, mod_files_for,
-    mod_health, mod_version_supports_actions, save_steam_launch_options, set_mod_actions_allowed,
-    uninstall_mod, write_mod_config,
+    InstallReport, LOVELY_VERSION, MOD_VERSION, ModHealth, apply_lovely_console_setting,
+    bundled_mod_hash, helper_setup_check, install_mod_version, load_manifest,
+    managed_files as list_managed_files, mod_files_for, mod_health, mod_version_supports_actions,
+    save_steam_launch_options, set_mod_actions_allowed, uninstall_mod, write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
 use barlo_core::game::steam_launch::steam_process_running;
@@ -59,6 +59,9 @@ struct Settings {
     /// hidden. Default on.
     #[serde(default = "default_true")]
     hide_lovely_console: bool,
+    /// Explicit uninstall opts out of automatic Client Bridge Mod reinstall.
+    #[serde(default)]
+    helper_auto_suppressed: bool,
 }
 
 impl Default for Settings {
@@ -70,8 +73,20 @@ impl Default for Settings {
             auto_delay_ms: default_auto_delay_ms(),
             dev_trace: false,
             hide_lovely_console: true,
+            helper_auto_suppressed: false,
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+struct HelperSetupRuntime {
+    running: bool,
+    attempted_key: Option<String>,
+    error_kind: Option<String>,
+    message: Option<String>,
+    error: Option<String>,
+    report: Option<InstallReport>,
+    restart_needed: bool,
 }
 
 #[derive(Clone)]
@@ -116,6 +131,7 @@ struct Inner {
     trace: Mutex<Option<PathBuf>>,
     shutdown: AtomicBool,
     lovely_console_apply_pending: AtomicBool,
+    helper_setup: Mutex<HelperSetupRuntime>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +281,7 @@ impl Inner {
             trace: Mutex::new(trace),
             shutdown: AtomicBool::new(false),
             lovely_console_apply_pending: AtomicBool::new(false),
+            helper_setup: Mutex::new(HelperSetupRuntime::default()),
         };
         if let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) {
             cleanup_autoplay_files(&paths);
@@ -291,6 +308,236 @@ impl Inner {
             .ok()
             .map(|s| s.hide_lovely_console)
             .unwrap_or(true)
+    }
+}
+
+fn helper_setup_key(paths: &GamePaths) -> String {
+    format!(
+        "{}|{}|{}",
+        paths.game_dir.display(),
+        MOD_VERSION,
+        LOVELY_VERSION
+    )
+}
+
+fn classify_helper_setup_error(error: &str, conflict_files: &[PathBuf]) -> (&'static str, String) {
+    if !conflict_files.is_empty()
+        || error.contains("refusing to overwrite existing non-Lovely file")
+    {
+        let paths = if conflict_files.is_empty() {
+            "an existing file".to_string()
+        } else {
+            conflict_files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        return (
+            "conflict",
+            format!(
+                "Barlo can't add the Client Bridge Mod because the file {paths} is already there and isn't Lovely. Rename or remove it, then retry."
+            ),
+        );
+    }
+    let lower = error.to_ascii_lowercase();
+    if error.contains("network error")
+        || lower.contains("download")
+        || lower.contains("http status")
+        || lower.contains("connection")
+        || lower.contains("timed out")
+        || lower.contains("dns")
+        || lower.contains("offline")
+    {
+        return (
+            "offline",
+            "Couldn't download the Lovely loader. Check your internet connection, then retry."
+                .to_string(),
+        );
+    }
+    if error.contains("I/O error")
+        || lower.contains("permission denied")
+        || lower.contains("access is denied")
+        || lower.contains("being used by another process")
+        || lower.contains("sharing violation")
+        || lower.contains("os error 5")
+        || lower.contains("os error 32")
+    {
+        return (
+            "io_locked",
+            "Couldn't write to the Balatro folder. Close Balatro completely, then retry."
+                .to_string(),
+        );
+    }
+    (
+        "other",
+        "Couldn't set up the Client Bridge Mod. Check the details and try again.".to_string(),
+    )
+}
+
+fn finish_helper_setup(
+    inner: &Arc<Inner>,
+    result: Result<InstallReport, String>,
+) -> Result<InstallReport, String> {
+    let conflict_files = inner
+        .paths
+        .lock()
+        .ok()
+        .and_then(|p| p.clone())
+        .map(|paths| helper_setup_check(&paths, &inner.data_dir).conflict_files)
+        .unwrap_or_default();
+    let (outcome, log_level, log_message) = {
+        let mut rt = match inner.helper_setup.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Err("setup lock poisoned".to_string()),
+        };
+        rt.running = false;
+        match result {
+            Ok(report) => {
+                let log = format!(
+                    "Client Bridge Mod v{} ready: {}",
+                    report.mod_version, report.mod_hash
+                );
+                rt.report = Some(report.clone());
+                rt.error_kind = None;
+                rt.message = None;
+                rt.error = None;
+                rt.restart_needed = true;
+                (Ok(report), "info", log)
+            }
+            Err(error) => {
+                let (kind, message) = classify_helper_setup_error(&error, &conflict_files);
+                let log = format!("Client Bridge Mod setup failed ({kind}): {error}");
+                rt.report = None;
+                rt.error_kind = Some(kind.to_string());
+                rt.message = Some(message);
+                rt.error = Some(error.clone());
+                rt.restart_needed = false;
+                (Err(error), "warn", log)
+            }
+        }
+    };
+    inner.log.log(log_level, &log_message);
+    outcome
+}
+
+fn maybe_start_helper_setup(inner: &Arc<Inner>) {
+    let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) else {
+        return;
+    };
+    let check = helper_setup_check(&paths, &inner.data_dir);
+    if !check.needs_install {
+        return;
+    }
+    let suppressed = inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.helper_auto_suppressed)
+        .unwrap_or(false);
+    if suppressed {
+        return;
+    }
+    let key = helper_setup_key(&paths);
+    {
+        let Ok(mut rt) = inner.helper_setup.lock() else {
+            return;
+        };
+        if rt.running || rt.attempted_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        rt.running = true;
+        rt.attempted_key = Some(key);
+        rt.error_kind = None;
+        rt.message = None;
+        rt.error = None;
+        rt.report = None;
+        rt.restart_needed = false;
+    }
+    inner.log.log(
+        "info",
+        &format!(
+            "automatic Client Bridge Mod setup starting for {}",
+            paths.game_dir.display()
+        ),
+    );
+    let thread_inner = inner.clone();
+    std::thread::spawn(move || {
+        let result = install_companion_mod_inner(&thread_inner, MOD_VERSION);
+        let _ = finish_helper_setup(&thread_inner, result);
+        maybe_start_helper_setup(&thread_inner);
+    });
+}
+
+fn reset_helper_setup_runtime(inner: &Inner) {
+    if let Ok(mut rt) = inner.helper_setup.lock() {
+        rt.attempted_key = None;
+        if !rt.running {
+            rt.error_kind = None;
+            rt.message = None;
+            rt.error = None;
+            rt.report = None;
+            rt.restart_needed = false;
+        }
+    }
+}
+
+fn helper_setup_status(inner: &Inner) -> HelperSetupStatus {
+    let paths = inner.paths.lock().ok().and_then(|p| p.clone());
+    let suppressed = inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.helper_auto_suppressed)
+        .unwrap_or(false);
+    let runtime = inner
+        .helper_setup
+        .lock()
+        .ok()
+        .map(|rt| rt.clone())
+        .unwrap_or_default();
+    let Some(paths) = paths else {
+        return HelperSetupStatus {
+            phase: "no_game".into(),
+            needs_restart: false,
+            auto: !suppressed,
+            suppressed,
+            error_kind: None,
+            message: None,
+            error: None,
+            report: None,
+        };
+    };
+    let check = helper_setup_check(&paths, &inner.data_dir);
+    let phase = if runtime.running {
+        "installing"
+    } else if !check.needs_install {
+        "ready"
+    } else if suppressed {
+        "suppressed"
+    } else if runtime.error_kind.is_some() || runtime.error.is_some() {
+        "error"
+    } else {
+        "idle"
+    };
+    let latest_version = inner
+        .latest
+        .lock()
+        .ok()
+        .and_then(|l| l.as_ref().and_then(|latest| latest.mod_version.clone()));
+    let state_has_current_mod = latest_version.as_deref() == Some(MOD_VERSION);
+    let state_has_old_mod = latest_version.as_deref().is_some_and(|v| v != MOD_VERSION);
+    let needs_restart =
+        phase == "ready" && !state_has_current_mod && (runtime.restart_needed || state_has_old_mod);
+    HelperSetupStatus {
+        phase: phase.into(),
+        needs_restart,
+        auto: !suppressed,
+        suppressed,
+        error_kind: runtime.error_kind,
+        message: runtime.message,
+        error: runtime.error,
+        report: runtime.report,
     }
 }
 
@@ -446,10 +693,23 @@ struct ManagedFileView {
     managed: bool,
 }
 
+#[derive(Serialize, Clone)]
+struct HelperSetupStatus {
+    phase: String,
+    needs_restart: bool,
+    auto: bool,
+    suppressed: bool,
+    error_kind: Option<String>,
+    message: Option<String>,
+    error: Option<String>,
+    report: Option<InstallReport>,
+}
+
 #[derive(Serialize)]
 struct Dashboard {
     paths: Option<GamePaths>,
     mod_health: Option<ModHealth>,
+    helper_setup: HelperSetupStatus,
     managed_files: Vec<ManagedFileView>,
     watch_status: String,
     watch_error: Option<String>,
@@ -746,12 +1006,12 @@ fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older companion mod (not Lovely). Fully restart Balatro so companion mod 0.2.0 loads, then try Barlo plays."
+            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.2.0 loads, then try Barlo plays."
                 .into(),
         );
     }
     Some(
-        "Barlo plays needs companion mod 0.2.0 or newer. Reinstall the companion mod in Setup, then fully restart Balatro."
+        "Barlo plays needs Client Bridge Mod 0.2.0 or newer. Repair it in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -760,17 +1020,17 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Barlo plays needs the companion mod v0.2.0 installed. Install it in Setup.".into(),
+            "Barlo plays needs the Client Bridge Mod v0.2.0 installed. Repair it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Barlo plays needs companion mod v0.2.0 installed (currently v{v}). Reinstall it in Setup."
+            "Barlo plays needs Client Bridge Mod v0.2.0 installed (currently v{v}). Repair it in Setup."
         )),
-        None => {
-            Err("Barlo plays needs companion mod v0.2.0 installed. Install it in Setup.".into())
-        }
+        None => Err(
+            "Barlo plays needs the Client Bridge Mod v0.2.0 installed. Repair it in Setup.".into(),
+        ),
     }
 }
 
@@ -993,7 +1253,7 @@ fn autoplay_tick(inner: &Arc<Inner>) {
                 let _ = std::fs::remove_file(command_path(&paths));
                 let msg = ack
                     .error
-                    .unwrap_or_else(|| "companion mod rejected the action".into());
+                    .unwrap_or_else(|| "Client Bridge Mod rejected the action".into());
                 if is_transient_state_mismatch(&msg) {
                     ctl.status = "idle".into();
                     ctl.message = Some("Game changed — replanning…".into());
@@ -1062,7 +1322,7 @@ fn autoplay_tick(inner: &Arc<Inner>) {
             autoplay_fail(
                 inner,
                 &mut ctl,
-                "Companion mod did not acknowledge the action. Reinstall/update the companion mod in Setup.".into(),
+                "Client Bridge Mod did not acknowledge the action. Repair it in Setup.".into(),
             );
             return;
         }
@@ -1488,6 +1748,7 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
     Dashboard {
         paths,
         mod_health: health,
+        helper_setup: helper_setup_status(inner),
         managed_files,
         watch_status: inner
             .watch_status
@@ -1567,15 +1828,26 @@ fn set_game_dir(state: State<'_, AppState>, path: Option<String>) -> Result<Path
                 .into(),
         );
     };
+    let previous_game_dir = inner
+        .paths
+        .lock()
+        .ok()
+        .and_then(|p| p.clone())
+        .map(|p| p.game_dir);
+    let game_dir_changed = previous_game_dir.as_ref() != Some(&paths.game_dir);
     {
         let mut guard = inner
             .settings
             .lock()
             .map_err(|_| "settings lock".to_string())?;
         guard.game_dir = manual.map(|s| s.to_string());
+        if game_dir_changed {
+            guard.helper_auto_suppressed = false;
+        }
     }
     inner.save_settings()?;
     *inner.paths.lock().map_err(|_| "paths lock".to_string())? = Some(paths.clone());
+    reset_helper_setup_runtime(inner);
     cleanup_autoplay_files(&paths);
     if let Ok(mut ctl) = inner.autoplay.lock() {
         ctl.in_flight = None;
@@ -1598,6 +1870,7 @@ fn set_game_dir(state: State<'_, AppState>, path: Option<String>) -> Result<Path
             &format!("could not apply Lovely console setting: {e}"),
         );
     }
+    maybe_start_helper_setup(&state.inner);
     inner.log.log(
         "info",
         &format!(
@@ -1623,13 +1896,53 @@ fn require_paths(inner: &Inner) -> Result<GamePaths, String> {
 async fn install_companion_mod(
     state: State<'_, AppState>,
     version: Option<String>,
-) -> Result<barlo_core::game::install::InstallReport, String> {
+) -> Result<InstallReport, String> {
     let inner = state.inner.clone();
     let version = version.unwrap_or_else(|| MOD_VERSION.to_string());
     mod_files_for(&version).map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || install_companion_mod_inner(&inner, &version))
-        .await
-        .map_err(|e| format!("install task failed: {e}"))?
+    let paths = require_paths(&inner)?;
+    let was_suppressed = {
+        let mut settings = inner
+            .settings
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        let was = settings.helper_auto_suppressed;
+        settings.helper_auto_suppressed = false;
+        was
+    };
+    if was_suppressed {
+        inner.save_settings()?;
+    }
+    {
+        let mut rt = inner
+            .helper_setup
+            .lock()
+            .map_err(|_| "setup lock poisoned".to_string())?;
+        if rt.running {
+            return Err("Client Bridge Mod setup is already in progress.".into());
+        }
+        rt.running = true;
+        rt.attempted_key = Some(helper_setup_key(&paths));
+        rt.error_kind = None;
+        rt.message = None;
+        rt.error = None;
+        rt.report = None;
+        rt.restart_needed = false;
+    }
+    let inner_for_task = inner.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        install_companion_mod_inner(&inner_for_task, &version)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let message = format!("install task failed: {e}");
+            let _ = finish_helper_setup(&inner, Err(message.clone()));
+            return Err(message);
+        }
+    };
+    finish_helper_setup(&inner, result)
 }
 
 fn reset_autoplay_controller(inner: &Inner) {
@@ -1683,7 +1996,7 @@ fn install_companion_mod_inner(
     inner.log.log(
         "info",
         &format!(
-            "companion mod v{} installed: {}",
+            "Client Bridge Mod v{} installed: {}",
             report.mod_version, report.mod_hash
         ),
     );
@@ -1693,6 +2006,18 @@ fn install_companion_mod_inner(
 #[tauri::command]
 async fn uninstall_companion_mod(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let inner = state.inner.clone();
+    {
+        let rt = inner
+            .helper_setup
+            .lock()
+            .map_err(|_| "setup lock poisoned".to_string())?;
+        if rt.running {
+            return Err(
+                "Client Bridge Mod setup is in progress. Wait for it to finish, then uninstall."
+                    .into(),
+            );
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let paths = require_paths(&inner)?;
         let changed = uninstall_mod(&paths, &inner.data_dir).map_err(|e| e.to_string())?;
@@ -1704,7 +2029,30 @@ async fn uninstall_companion_mod(state: State<'_, AppState>) -> Result<Vec<Strin
         if let Ok(mut status) = inner.watch_status.lock() {
             *status = "missing".into();
         }
-        inner.log.log("info", "companion mod uninstalled");
+        {
+            let mut settings = inner
+                .settings
+                .lock()
+                .map_err(|_| "settings lock poisoned".to_string())?;
+            settings.helper_auto_suppressed = true;
+        }
+        if let Err(e) = inner.save_settings() {
+            inner
+                .log
+                .log("warn", &format!("saving uninstall preference failed: {e}"));
+            return Err(format!(
+                "Removed the Client Bridge Mod but could not save the uninstall setting (it may reinstall on next launch): {e}"
+            ));
+        }
+        if let Ok(mut rt) = inner.helper_setup.lock() {
+            rt.attempted_key = None;
+            rt.error_kind = None;
+            rt.message = None;
+            rt.error = None;
+            rt.report = None;
+            rt.restart_needed = false;
+        }
+        inner.log.log("info", "Client Bridge Mod uninstalled");
         Ok(changed
             .into_iter()
             .map(|p| p.display().to_string())
@@ -1727,7 +2075,7 @@ fn macos_lovely_launch_script(paths: &GamePaths) -> Result<PathBuf, String> {
     let script = macos_lovely_script(&paths.game_dir);
     if !script.is_file() {
         return Err(
-            "run_lovely_macos.sh was not found in the Balatro folder. Reinstall the companion mod."
+            "run_lovely_macos.sh was not found in the Balatro folder. Repair the Client Bridge Mod in Setup."
                 .into(),
         );
     }
@@ -2195,7 +2543,7 @@ fn ask_barlo(state: State<'_, AppState>) -> AskResponse {
             error_kind: Some("no_state".into()),
             error: Some(match status.as_str() {
                 "missing" => {
-                    "No game state yet. Start a run in Balatro with the companion mod installed."
+                    "No game state yet. Start a run in Balatro with the Client Bridge Mod installed."
                         .into()
                 }
                 "error" => {
@@ -2674,6 +3022,9 @@ pub fn run() {
             // window creation on filesystem/process work.
             let console_inner = inner.clone();
             std::thread::spawn(move || apply_lovely_console_on_startup(&console_inner));
+            // Auto-install/upgrade the Client Bridge Mod + Lovely once Balatro
+            // has been found; no user install choice.
+            maybe_start_helper_setup(&inner);
             let app_state = AppState {
                 inner: inner.clone(),
             };
@@ -2727,4 +3078,46 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Barlo Client");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_helper_suppression_defaults_and_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.helper_auto_suppressed);
+        assert!(old.hide_lovely_console);
+        let suppressed: Settings =
+            serde_json::from_str(r#"{"helper_auto_suppressed": true}"#).unwrap();
+        assert!(suppressed.helper_auto_suppressed);
+        let json = serde_json::to_string(&suppressed).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.helper_auto_suppressed);
+    }
+
+    #[test]
+    fn helper_setup_error_classification() {
+        let (kind, msg) = classify_helper_setup_error(
+            "mod install error: refusing to overwrite existing non-Lovely file /x/winmm.dll",
+            &[],
+        );
+        assert_eq!(kind, "conflict");
+        assert!(msg.contains("Client Bridge Mod"));
+        let conflict = vec![PathBuf::from("/game/winmm.dll")];
+        let (kind, msg) = classify_helper_setup_error("whatever", &conflict);
+        assert_eq!(kind, "conflict");
+        assert!(msg.contains("/game/winmm.dll"));
+        assert!(msg.contains("Lovely"));
+        let (kind, _) =
+            classify_helper_setup_error("network error: download https://x: offline", &[]);
+        assert_eq!(kind, "offline");
+        let (kind, msg) =
+            classify_helper_setup_error("I/O error: Permission denied (os error 13)", &[]);
+        assert_eq!(kind, "io_locked");
+        assert!(msg.contains("Close Balatro"));
+        let (kind, _) = classify_helper_setup_error("some unexpected failure", &[]);
+        assert_eq!(kind, "other");
+    }
 }
