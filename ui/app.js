@@ -1374,9 +1374,7 @@ function selectedEntityIndex(action, group) {
 
 function actionToneForRec(rec, action, role) {
   if (action && action.action === "DISCARD") return "discard";
-  if (role === "primary" && action && action.action === "REORDER_JOKERS" && rec && rec.alternate_action) {
-    return "darkblue";
-  }
+  if (action && action.action === "REORDER_JOKERS") return "yellow";
   return "blue";
 }
 
@@ -1445,14 +1443,14 @@ function jokersRowHtml(summary, rec) {
       })
     )
     .join("");
-  return `<div class="table-row jokers-row"><div class="table-row-title">Jokers <span class="badge">${jokers.length} / ${esc(summary.joker_slots)}</span></div><div class="cards">${html}</div></div>`;
+  return `<div class="table-row jokers-row"><div class="cards">${html}</div></div>`;
 }
 
 function entityRowHtml(title, group, list, rec, opts) {
   opts = opts || {};
   if (!list || !list.length) {
     if (opts.emptyText) {
-      return `<div class="table-row ${esc(group)}-row empty-row"><div class="table-row-title">${esc(title)}</div><div class="empty">${esc(opts.emptyText)}</div></div>`;
+      return `<div class="table-row ${esc(group)}-row empty-row"><div class="empty">${esc(opts.emptyText)}</div></div>`;
     }
     return "";
   }
@@ -1467,7 +1465,7 @@ function entityRowHtml(title, group, list, rec, opts) {
       })
     )
     .join("");
-  return `<div class="table-row ${esc(group)}-row"><div class="table-row-title">${esc(title)} <span class="badge">${list.length}</span></div><div class="cards">${cards}</div></div>`;
+  return `<div class="table-row ${esc(group)}-row"><div class="cards">${cards}</div></div>`;
 }
 
 function handRowHtml(summary, rec) {
@@ -1506,7 +1504,7 @@ function handRowHtml(summary, rec) {
       })
     )
     .join("");
-  return `<div class="table-row hand-row"><div class="table-row-title">Your hand <span class="badge">${hand.length}</span></div><div class="hand-cards">${cards}</div></div>`;
+  return `<div class="table-row hand-row"><div class="hand-cards">${cards}</div></div>`;
 }
 
 function tableHintsHtml(summary) {
@@ -1547,34 +1545,7 @@ function recCardHtml(rec, action, confidence, role, kicker, refresh) {
 }
 
 function recBoxHtml(rec, dash) {
-  if (!rec) {
-    const autoOn = !!(S.autoplay && S.autoplay.auto);
-    const running = !!(S.autoplay && S.autoplay.auto_running);
-    const msg = isRoundEvalState(S.state)
-      ? S.playMode === "play"
-        ? autoOn
-          ? running
-            ? "Cashing out…"
-            : "Round complete — press Start auto-play."
-          : "Round complete — press Play next move."
-        : "Round complete — cash out in Balatro."
-      : S.playMode === "play"
-        ? S.busy.ask
-          ? "Thinking…"
-          : autoOn
-            ? running
-              ? previewActive()
-                ? "Auto-play is running…"
-                : "Auto-play is on."
-              : "Press Start auto-play."
-            : previewActive()
-              ? "Press Play next move."
-              : "Preview off."
-        : S.busy.ask
-          ? "Thinking…"
-          : "Press Ask Barlo.";
-    return `<div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">${esc(msg)}</div></div>`;
-  }
+  if (!rec) return "";
   const primary = rec.action;
   const alt = rec.alternate_action;
   const handOrderChanged = S.recHandKey != null && handOrderKey(S.state) !== S.recHandKey;
@@ -1585,8 +1556,13 @@ function recBoxHtml(rec, dash) {
   const altHtml = alt
     ? recCardHtml(rec, alt.action, alt.confidence, "alt", "Alternative", needsRefresh(alt.action))
     : "";
+  const ms = Number(rec.inference_ms);
+  const inferTime = Number.isFinite(ms)
+    ? `<div class="infer-time">inference time: ${(ms / 1000).toFixed(3)} s</div>`
+    : "";
   return `<div class="recommendation-box ${alt ? "has-alt" : ""}">
     <div class="rec-cards">${primaryHtml}${altHtml}</div>
+    ${inferTime}
   </div>`;
 }
 
@@ -1623,15 +1599,15 @@ function playAreaBodyHtml(summary, visible) {
   if (phase === "shop") return shopBoardHtml(summary, visible);
   if (phase.endsWith("_pack")) {
     return `<div class="pack-layout">
-      ${entityRowHtml("Pack", "pack", summary.pack, visible)}
       ${handRowHtml(summary, visible)}
+      ${entityRowHtml("Pack", "pack", summary.pack, visible)}
     </div>`;
   }
   if (phase === "blind_select") {
-    return `<div class="center-note"><strong>${esc(summary.blind || "Blind select")}</strong><span>Select a blind in Balatro</span></div>`;
+    return `<div class="center-note"><strong>${esc(summary.blind || "Blind select")}</strong></div>`;
   }
   if (phase === "round_eval") {
-    return `<div class="center-note"><strong>Round complete</strong><span>Cash out in Balatro</span></div>`;
+    return `<div class="center-note"><strong>Round complete</strong></div>`;
   }
   if (phase === "game_over") {
     return `<div class="center-note"><strong>Game over</strong></div>`;
@@ -1661,25 +1637,35 @@ function autoplayStatusHtml() {
   if ((S.playMode || "ask") !== "play") return "";
   const st = S.autoplay || {};
   const history = Array.isArray(st.history) ? st.history : [];
-  const latestEntry = history.length ? history[history.length - 1] : null;
-  const latest = latestEntry ? (typeof latestEntry === "string" ? latestEntry : latestEntry.label) : null;
-  const active = st.status === "thinking" || st.status === "playing" || st.status === "waiting";
+  const autoOn = !!(S.autoplay && S.autoplay.auto);
+  const running = !!(S.autoplay && S.autoplay.auto_running);
+  const rawMsg = st.message || "";
   let cls = "idle";
-  let main = "";
+  let msg = "";
   if (st.last_error) {
     cls = "bad";
-    main = `<span class="strip-msg">Stopped.</span>`;
-  } else if (active) {
-    cls = st.status === "thinking" || st.status === "playing" ? "active" : "idle";
-    main = `<span class="strip-msg">${esc(st.message || (st.status === "waiting" ? "Waiting for game state…" : st.status === "thinking" ? "Thinking…" : "Playing move…"))}</span>`;
+    msg = "Stopped";
+  } else if (st.status === "playing" || st.status === "thinking") {
+    cls = "active";
+    if (st.status === "processing" || st.status === "thinking") msg = "Thinking…";
+    else if (/waiting for game to settle/i.test(rawMsg)) msg = "Waiting for game to settle";
+    else msg = "Playing…";
+  } else if (st.status === "waiting") {
+    if (/next move in/i.test(rawMsg)) {
+      cls = "delay";
+      msg = rawMsg;
+    } else {
+      cls = "idle";
+      msg = "Waiting for game state";
+    }
+  } else if (st.status === "stopped") {
+    cls = "idle";
+    msg = "Stopped";
+  } else if (st.status === "thinking") {
+    cls = "active";
+    msg = "Thinking…";
   }
-  if (latest) {
-    main += `<span class="history-toggle">${esc(latest)}</span>`;
-  } else if (!main) {
-    const autoOn = !!(S.autoplay && S.autoplay.auto);
-    const running = !!(S.autoplay && S.autoplay.auto_running);
-    main = `<span>${running ? "Auto-play running…" : autoOn ? "Ready — press Start auto-play." : "Ready — press Play next move."}</span>`;
-  }
+  if (!msg) msg = running ? "Auto-play running" : "Ready";
   const count = st.action_count ? `${st.action_count} move${st.action_count === 1 ? "" : "s"}` : "";
   const list =
     S.historyOpen && history.length
@@ -1693,8 +1679,8 @@ function autoplayStatusHtml() {
           })
           .join("")}</div>`
       : "";
-  const historyAttrs = history.length ? ` data-action="toggleHistory" role="button" tabindex="0" title="Show all played moves"` : "";
-  return `<div class="autoplay-strip ${esc(cls)}"${historyAttrs}><span class="dot"></span>${main}${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}${list}</div>`;
+  const historyAttrs = history.length ? ` data-action="toggleHistory" role="button" tabindex="0" title="Show played moves"` : "";
+  return `<div class="autoplay-strip ${esc(cls)}"${historyAttrs}><span class="dot"></span><span class="strip-msg">${esc(msg)}</span>${count ? `<span class="autoplay-count">${esc(count)}</span>` : ""}${list}</div>`;
 }
 
 function playTopbarHtml(dash) {
@@ -1704,8 +1690,6 @@ function playTopbarHtml(dash) {
   const autoplay = S.autoplay || {};
   const canAct = !!(S.state && S.state.can_act);
   const roundEval = isRoundEvalState(S.state);
-  const ms = S.recommendation ? Math.round(Number(S.recommendation.inference_ms)) : null;
-  const msBadge = ms !== null && Number.isFinite(ms) ? `<span class="infer-ms">${ms} ms</span>` : "";
   const modeSwitch = showModeSwitch
     ? `<div class="mode-switch" role="group" aria-label="Play mode">
     <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Ask Barlo</button>
@@ -1766,7 +1750,6 @@ function playTopbarHtml(dash) {
     </div>
     <div class="play-topbar-right">
       ${primaryBtn}
-      ${msBadge}
       ${previewSwitch}
       <label class="toggle-inline" title="${autoTitle}">
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
@@ -1873,22 +1856,14 @@ function playView() {
   if (!summary) {
     const status = state ? state.status : "waiting";
     let title = "Waiting for Balatro";
-    let body = "Start Balatro and reach a decision point.";
-    if (status === "error") {
-      title = "Waiting for a valid game state";
-      body = "The state file is unreadable right now.";
-    } else if (status === "missing") {
-      body = "State file not found. Start Balatro and reach a decision point.";
-    } else if (status === "no_game") {
-      title = "Balatro not found";
-      body = "Set your Balatro folder in Setup.";
-    }
+    if (status === "error" || status === "missing") title = "Waiting for game state";
+    else if (status === "no_game") title = "Balatro not found";
     return `${html}<div class="play-layout">
       <div class="play-main">
         <div class="play-area">
-          <div class="center-note"><strong>${esc(title)}</strong><span>${esc(body)}</span></div>
+          <div class="center-note"><strong>${esc(title)}</strong></div>
         </div>
-        <div class="rec-area"><div class="recommendation-box idle"><div class="rec-main-label rec-idle-label">No recommendation</div></div></div>
+        <div class="rec-area"></div>
       </div>
       ${metaBoxHtml(null)}
     </div>`;

@@ -1498,7 +1498,7 @@ fn autoplay_tick(inner: &Arc<Inner>) {
             if ack.ok {
                 flight.ack_received = true;
                 if !flight.post_state_seen {
-                    ctl.message = Some(format!("Waiting for game to settle… ({})", flight.label));
+                    ctl.message = Some("Waiting for game to settle…".into());
                 }
             } else {
                 let _ = std::fs::remove_file(command_path(&paths));
