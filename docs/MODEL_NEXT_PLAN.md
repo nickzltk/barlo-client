@@ -59,3 +59,44 @@ done before any obs-v2/action-v2 model can be published.
   parity CI gate before any release that loads obs-v2 models.
 - Re-run the real-game autoplay checklist (M6 in `docs/AUTOPLAY_PLAN.md`)
   before shipping cash-out consumable support.
+
+## Draft obs-v2 layout in progress (2026-12-24, `antezero_obs2` worktree)
+
+Internal has built a draft obs-v2 simulator (`/home/nltk/antezero_obs2`,
+wheel `/home/nltk/azm_wheels_obs2`, site `/home/nltk/obs2_site`) and started
+training `general_gold_obs2`. This is **not published**; wait for the final
+contract bump before syncing the client, but the expected client changes are:
+
+- `OBS_SIZE`: **8,488 → 8,559** (+71 floats, appended after `deck_stats` so
+  all existing group offsets stay unchanged), plus the same 44 selection
+  floats. New groups in order:
+  - `recent_hands`: 3 × 6 — newest first: `ln(1.score)`, `ln(1.chips)`,
+    `ln(1.mult)`, `hand_id + 1` (0 = empty), `feat(ante)`, `feat(round)`;
+  - `best_hands`: 3 × 6 — same fields, top-3 run hands by score, descending;
+  - `boss_seen`: 1 × 30 — `feat(count)` for each `ALL_BLINDS` kind, column
+    = `blind_id` (30 kinds; includes the `bosses_used` counters);
+  - `tarot_planet`: 1 × 1 — `center_id(history.last_tarot_planet) + 1`
+    (0 when none; this is The Fool's copy target);
+  - `capacity`: 1 × 4 — exact owned jokers, exact owned consumables,
+    negative jokers, negative consumables (beyond the 20/10 row caps).
+- **Stone cards now mask hidden identity** for non-vampired stone cards:
+  `f[2]` rank, `f[3]` suit, rank-nominal part of `f[16]`, and the rank
+  nominal term in the deck_stats chip sum are zero; `f[25..28]` were already
+  zero (`is_suit` returns false for stone). Client HUD already renders stone
+  as "Stone"; make the decoder consistent.
+- **Important client statefulness:** `recent_hands` and `best_hands` are
+  **history not present in the current `.bal` game dump**. The client cannot
+  compute them from one settled state; it must either track them from the
+  consecutive dumps in the watcher/episode (and/or the mod must add history
+  counters) before this model can run in real Balatro. `boss_seen` is in the
+  real game state (`bosses_used` dumped? verify mod dump includes it) and
+  `last_tarot_planet` is already dumped.
+- Policy compatibility: model `obs_extras: true` + `deck_stats: true`;
+  new `ObsExtras` MLP is zero-last-layer so v2 checkpoints are bit-identical
+  at init (missing keys `dstats.*` / `extras.*`). Old clients must reject
+  obs-v2 models via a new `format` and/or raised `min_client_version` once
+  published; new clients should support old obs-v1 models as before.
+- Do not update the client vendored sim until internal freezes the obs-v2
+  commit after training/eval; then port the exact worktree patch, regenerate
+  the golden parity fixture, and add tests for the new decoder groups +
+  stone masking + rejection of unsupported schemas.
