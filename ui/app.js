@@ -2001,7 +2001,7 @@ function onboardingHtml() {
       </div>
       <div class="card">
         <h2>Automatic setup</h2>
-        <p class="sub small">Once Balatro is found, Barlo adds the Lovely loader and Client Bridge Mod automatically. Backups are kept and uninstalling restores everything.</p>
+        <p class="sub small">Once Balatro is found, the Barlo Client adds the Lovely loader and Client Bridge Mod automatically.</p>
         <p class="sub small">${esc(CLIENT_BRIDGE_MOD_LINE)}</p>
         <p class="small muted" style="margin-top:12px">No Balatro? You can still browse models in Models.</p>
       </div>
@@ -2058,7 +2058,7 @@ function renderModelSelector(dash) {
 }
 
 const MODEL_INFO = {
-  // Published Gold-stake win rates from nickzltk/barlo metrics (2026-12-22).
+  // Published Gold-stake win rates from huggingface.co/nickzltk/barlo metrics (2026-12-22).
   // General per-deck rates: barlo_general test_18b1000_v2 (1000 games/deck).
   // Specialist rate: latest pooled/fresh result in that model's metrics.json.
   "barlo-general": {
