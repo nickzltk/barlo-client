@@ -1947,7 +1947,7 @@ function appUpdateBannerHtml() {
   return `<div class="update-banner">
     <div>
       <div class="title">Barlo Client v${esc(avail.version)} is available</div>
-      <div class="small muted">You have v${esc(avail.current_version)}. The update is signed and installs in place.</div>
+      <div class="small muted">You have v${esc(avail.current_version)}.</div>
       ${notes}
     </div>
     <div class="row">
