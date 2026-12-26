@@ -362,6 +362,11 @@ function A.prepare(a)
   return prep
 end
 
+local function is_rearrange(k)
+  return k == "reorder_jokers" or k == "reorder_hand" or k == "move_joker"
+    or k == "move_hand" or k == "sort_hand"
+end
+
 function A.execute(prep)
   local k = prep.kind
   local a = prep.action
@@ -453,6 +458,13 @@ function A.execute(prep)
     end
   else
     fail("unknown prepared action " .. tostring(k))
+  end
+  if B.note_action then
+    B.note_action(is_rearrange(k))
+  elseif is_rearrange(k) then
+    B.rearranges = math.min((B.rearranges or 0) + 1, 255)
+  else
+    B.rearranges = 0
   end
   return true
 end

@@ -21,7 +21,7 @@ use crate::models::download::download_verified;
 use crate::{Error, Result};
 
 pub const MOD_ID: &str = "barlo-client";
-pub const MOD_VERSION: &str = "0.5.0";
+pub const MOD_VERSION: &str = "0.5.1";
 pub const MOD_VERSION_READONLY: &str = "0.1.0";
 pub const MOD_VERSION_CHOICES: [&str; 2] = [MOD_VERSION, MOD_VERSION_READONLY];
 pub const LOVELY_VERSION: &str = "0.10.0";

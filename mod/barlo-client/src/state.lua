@@ -313,8 +313,40 @@ end
 B.frame = B.frame or 0
 B.quiet = B.quiet or 0
 B.pack_size = B.pack_size
+B.rearranges = B.rearranges or 0
+B.rearrange_epoch = B.rearrange_epoch
+
+-- Coarse state counters that do not change on a reorder but do change when
+-- any other player action happens. Used to reset the consecutive-rearrange
+-- counter even if an action was taken outside the companion mod.
+function B.rearrange_epoch_key()
+  local g = (G and G.GAME) or {}
+  local hand = G and G.hand and G.hand.cards or {}
+  local jokers = G and G.jokers and G.jokers.cards or {}
+  local cons = G and G.consumeables and G.consumeables.cards or {}
+  return table.concat({
+    tostring(B.vanilla_state_name()), tostring(g.round_resets and g.round_resets.ante),
+    tostring(g.round), tostring(g.hands_played), tostring(g.dollars), tostring(g.chips),
+    tostring(g.pack_choices), tostring(#hand), tostring(#jokers), tostring(#cons),
+  }, "|")
+end
+
+function B.note_action(reorder)
+  local ep = B.rearrange_epoch_key()
+  if reorder then
+    if B.rearrange_epoch ~= nil and B.rearrange_epoch ~= ep then B.rearranges = 0 end
+    B.rearrange_epoch = ep
+    B.rearranges = math.min((B.rearranges or 0) + 1, 255)
+  else
+    B.rearranges = 0
+    B.rearrange_epoch = ep
+  end
+end
 
 function B.state_table()
+  local ep = B.rearrange_epoch_key()
+  if B.rearrange_epoch ~= nil and B.rearrange_epoch ~= ep then B.rearranges = 0 end
+  B.rearrange_epoch = ep
   local g = G.GAME
   local s = {
     frame = B.frame,
@@ -414,6 +446,7 @@ function B.state_table()
     smods_used_jokers = keys_of(g.used_jokers),
     smods_rng = extra_rng,
     steamodded = false,
+    rearranges = B.rearranges or 0,
   }
   return s
 end

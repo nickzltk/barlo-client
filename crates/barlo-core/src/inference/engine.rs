@@ -9,6 +9,7 @@ use super::decoder::{FriendlyAction, StateSummary, decode_action, decode_state};
 use super::entity::{EntityConfig, EntityInput, EntityPolicy, decode_entity_action};
 use super::observe::{OBS_LEN, PolicyInput, SEL_LEN};
 use super::policy::{Policy, PolicyOutput};
+use crate::autoplay::ReorderMemory;
 use crate::compat::ModelManifest;
 use crate::{Error, Result};
 
@@ -109,12 +110,23 @@ impl CandleEngine {
         summary: &StateSummary,
         model_id: &str,
         model_display_name: &str,
+        memory: Option<&mut ReorderMemory>,
     ) -> Result<Recommendation> {
         let EngineKind::Entity(policy) = &self.kind else {
             return Err(Error::Inference(
                 "selected model is not an entity-policy model".into(),
             ));
         };
+        let mut memory = memory;
+        if let Some(mem) = memory.as_deref_mut() {
+            mem.observe(summary);
+        }
+        let current_joker_order = summary
+            .jokers
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>()
+            .join(">");
         let t0 = std::time::Instant::now();
         let mut blocked = vec![false; input.ops.len()];
         let mut chosen: Option<(
@@ -122,7 +134,7 @@ impl CandleEngine {
             FriendlyAction,
             crate::autoplay::PlayAction,
         )> = None;
-        for _ in 0..5 {
+        for _ in 0..7 {
             let out = policy.predict_masked(input, Some(&blocked))?;
             let (action, play) = decode_entity_action(input, out.action, &out, summary)?;
             let noop_sort = match &play {
@@ -134,7 +146,24 @@ impl CandleEngine {
                 } => super::entity::sort_is_noop(input, sim::card::HandSort::Suit),
                 _ => false,
             };
-            if noop_sort && blocked.get(out.action).copied() == Some(false) {
+            let joker_order_loop = matches!(
+                play,
+                crate::autoplay::PlayAction::MoveJoker { .. }
+                    | crate::autoplay::PlayAction::ReorderJokers { .. }
+            ) && !action.order.is_empty()
+                && {
+                    let target = action
+                        .order
+                        .iter()
+                        .map(|slot| slot.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(">");
+                    target == current_joker_order
+                        || memory
+                            .as_deref()
+                            .is_some_and(|mem| mem.is_seen_order_labels(&action))
+                };
+            if (noop_sort || joker_order_loop) && blocked.get(out.action).copied() == Some(false) {
                 blocked[out.action] = true;
                 continue;
             }
@@ -142,7 +171,7 @@ impl CandleEngine {
             break;
         }
         let (out, action, play) = chosen.ok_or_else(|| {
-            Error::Inference("entity model only offered no-op reorder actions".into())
+            Error::Inference("entity model only offered looping reorder actions".into())
         })?;
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let mut state = summary.clone();

@@ -213,17 +213,21 @@ fn companion_mod_action_module_validates_and_orders_cards() {
       -- Upstream-style move/sort actions.
       G.STATE = G.STATES.SELECTING_HAND
       G.hand = area({ card('A', 'c_base', 1), card('B', 'c_base', 2), card('C', 'c_base', 3) })
+      local Bst = require('barlo_client_state')
       local mv = A.prepare({ type = 'move_hand', from = 1, to = 3 })
       A.execute(mv)
       assert(hand_keys() == 'BCA', hand_keys())
+      assert(Bst.rearranges == 1, 'move_hand should count one rearrange')
       local mj = A.prepare({ type = 'move_joker', from = 1, to = 3 })
       A.execute(mj)
       assert(G.jokers.cards[1].key == 'J1' and G.jokers.cards[2].key == 'J2' and G.jokers.cards[3].key == 'J3')
+      assert(Bst.rearranges == 2, 'move_joker should count one rearrange')
       local sort_calls = {}
       G.FUNCS.sort_hand_value = function() sort_calls[#sort_calls+1] = 'rank' end
       G.FUNCS.sort_hand_suit = function() sort_calls[#sort_calls+1] = 'suit' end
       A.execute(A.prepare({ type = 'sort_hand', by = 'suit' }))
       assert(sort_calls[#sort_calls] == 'suit')
+      assert(Bst.rearranges == 3, 'sort_hand should count one rearrange')
       assert(not pcall(A.prepare, { type = 'sort_hand', by = 'bad' }))
       assert(not pcall(A.prepare, { type = 'move_hand', from = 1, to = 1 }))
 
@@ -233,6 +237,7 @@ fn companion_mod_action_module_validates_and_orders_cards() {
       assert(bprep and bprep.needs_settle == false)
       A.execute(bprep)
       assert(calls[#calls].name == 'select_blind')
+      assert(Bst.rearranges == 0, 'non-reorder action should reset rearrange count')
       local sprep = A.prepare({ type = 'skip_blind' })
       assert(sprep and sprep.needs_settle == false)
       A.execute(sprep)

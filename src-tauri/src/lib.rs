@@ -197,6 +197,7 @@ struct Inner {
     engine: Mutex<Option<CachedEngine>>,
     downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     autoplay: Mutex<AutoplayController>,
+    recommend_memory: Mutex<ReorderMemory>,
     trace: Mutex<Option<PathBuf>>,
     shutdown: AtomicBool,
     lovely_console_apply_pending: AtomicBool,
@@ -360,6 +361,7 @@ impl Inner {
             engine: Mutex::new(None),
             downloads: Mutex::new(HashMap::new()),
             autoplay: Mutex::new(autoplay),
+            recommend_memory: Mutex::new(ReorderMemory::default()),
             trace: Mutex::new(trace),
             shutdown: AtomicBool::new(false),
             lovely_console_apply_pending: AtomicBool::new(false),
@@ -1376,12 +1378,12 @@ fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.5.0 loads, then try Play mode."
+            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.5.1 loads, then try Play mode."
                 .into(),
         );
     }
     Some(
-        "Play mode needs Client Bridge Mod 0.5.0 or newer. Repair it in Setup, then fully restart Balatro."
+        "Play mode needs Client Bridge Mod 0.5.1 or newer. Repair it in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -1390,16 +1392,16 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Play mode needs the Client Bridge Mod v0.5.0 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.5.1 installed. Repair it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Play mode needs Client Bridge Mod v0.5.0 installed (currently v{v}). Repair it in Setup."
+            "Play mode needs Client Bridge Mod v0.5.1 installed (currently v{v}). Repair it in Setup."
         )),
         None => Err(
-            "Play mode needs the Client Bridge Mod v0.5.0 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.5.1 installed. Repair it in Setup.".into(),
         ),
     }
 }
@@ -2991,7 +2993,19 @@ fn recommend_for_latest(
         })?;
         let entity_input = EntityInput::from_dump(&latest.state, cfg)
             .map_err(|e| ("inference_failed".to_string(), e.to_string()))?;
-        engine.recommend_entity(&entity_input, &latest.summary, &model_id, &display)
+        let mut memory = inner.recommend_memory.lock().map_err(|_| {
+            (
+                "inference_failed".to_string(),
+                "recommendation memory lock error".to_string(),
+            )
+        })?;
+        engine.recommend_entity(
+            &entity_input,
+            &latest.summary,
+            &model_id,
+            &display,
+            Some(&mut memory),
+        )
     } else {
         let input = old_input.expect("checked non-entity input");
         engine.recommend(input, &model_id, &display)
@@ -4008,10 +4022,10 @@ mod tests {
         assert_eq!(state_file_mod_version(&paths), None);
         std::fs::write(
             paths.save_dir.join("barlo_state.json"),
-            r#"{"seq":1,"ts":2,"mod_version":"0.5.0","state":{"challenge":"c_omelette_1"}}"#,
+            r#"{"seq":1,"ts":2,"mod_version":"0.5.1","state":{"challenge":"c_omelette_1"}}"#,
         )
         .unwrap();
-        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.5.0"));
+        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.5.1"));
         std::fs::write(paths.save_dir.join("barlo_state.json"), "not json").unwrap();
         assert_eq!(state_file_mod_version(&paths), None);
     }

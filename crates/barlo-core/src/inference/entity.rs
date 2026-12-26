@@ -108,6 +108,13 @@ pub struct EntityInput {
 impl EntityInput {
     pub fn from_dump(dump: &serde_json::Value, cfg: &EntityConfig) -> Result<Self> {
         let mut game = Game::from_dump(dump)?;
+        if let Some(n) = dump
+            .get("az")
+            .and_then(|az| az.get("rearranges"))
+            .and_then(|v| v.as_u64())
+        {
+            game.flow.rearranges = n.min(u64::from(u8::MAX)) as u8;
+        }
         game.update_derived();
         let mut buf = ObsBuf::new();
         let layout = {
@@ -1399,6 +1406,47 @@ mod tests {
             vec![768, 256]
         );
         assert_eq!(shapes["value.2.weight"], vec![1, 256]);
+    }
+
+    #[test]
+    fn entity_input_honors_persisted_rearrange_count() {
+        let cfg = EntityConfig {
+            arch: "entity-policy".into(),
+            d_model: 256,
+            layers: 6,
+            heads: 8,
+            ff_mult: 4,
+            dropout: 0.0,
+            play_candidates: 8,
+            allow_skip: false,
+            deck_tokens: false,
+            build_previews: true,
+            order_gain: true,
+            null_sorts: true,
+            max_rearranges: 2,
+        };
+        let mut game = Game::new_run("REORDER1", Back::Red, Stake::White);
+        game.inject(sim::inject::Inject::joker(sim::data::Joker::Joker));
+        game.inject(sim::inject::Inject::joker(sim::data::Joker::GreedyJoker));
+        game.step(Action::SelectBlind).unwrap();
+        let mut dump = game.to_dump();
+        let fresh = EntityInput::from_dump(&dump, &cfg).unwrap();
+        assert!(
+            fresh.ops.iter().any(|o| o.kind == OpKind::MoveJoker),
+            "fresh hand should offer joker moves"
+        );
+        dump.as_object_mut()
+            .unwrap()
+            .insert("az".into(), serde_json::json!({"rearranges": 2}));
+        let capped = EntityInput::from_dump(&dump, &cfg).unwrap();
+        assert_eq!(capped.game.flow.rearranges, 2);
+        assert!(
+            !capped.ops.iter().any(|o| matches!(
+                o.kind,
+                OpKind::MoveJoker | OpKind::MoveHand | OpKind::SortRank | OpKind::SortSuit
+            )),
+            "capped rearranges should hide reorder ops"
+        );
     }
 
     #[test]

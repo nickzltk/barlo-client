@@ -20,7 +20,7 @@ use crate::{Error, Result};
 pub const ACTION_PROTOCOL_VERSION: u32 = 1;
 
 /// Oldest mod version that can execute every [`PlayAction`].
-pub const MIN_ACTION_MOD_VERSION: &str = "0.5.0";
+pub const MIN_ACTION_MOD_VERSION: &str = "0.5.1";
 
 /// Whether a companion-mod version/capability pair supports action commands.
 pub fn mod_supports_actions(version: Option<&str>, protocol: Option<u32>) -> bool {
@@ -525,6 +525,22 @@ impl ReorderMemory {
         self.seen.contains(&reorder_target_key(action))
     }
 
+    /// Whether an entity model's target joker order was already seen in this
+    /// shop/blind context. Uses the visual label order carried by
+    /// `FriendlyAction.order`.
+    pub fn is_seen_order_labels(&self, action: &FriendlyAction) -> bool {
+        if action.order.is_empty() {
+            return false;
+        }
+        let target = action
+            .order
+            .iter()
+            .map(|slot| slot.label.as_str())
+            .collect::<Vec<_>>()
+            .join(">");
+        self.seen.contains(&target)
+    }
+
     pub fn mark_target(&mut self, action: &FriendlyAction) {
         self.seen.insert(reorder_target_key(action));
     }
@@ -981,6 +997,35 @@ mod tests {
     }
 
     #[test]
+    fn entity_seen_joker_order_labels_are_suppressed() {
+        let summary = sample_summary();
+        let mut memory = ReorderMemory::default();
+        memory.observe(&summary);
+        let action = FriendlyAction {
+            action: "MOVE_JOKER".into(),
+            picks: vec![],
+            picked: vec![],
+            label: "Move joker".into(),
+            action_type: "other".into(),
+            pick_area: "jokers".into(),
+            order: vec![
+                crate::inference::OrderSlot {
+                    from: 2,
+                    label: "J1".into(),
+                },
+                crate::inference::OrderSlot {
+                    from: 1,
+                    label: "J2".into(),
+                },
+            ],
+        };
+        assert!(!memory.is_seen_order_labels(&action));
+        let mut seen = memory.clone();
+        seen.seen.insert("J1>J2".into());
+        assert!(seen.is_seen_order_labels(&action));
+    }
+
+    #[test]
     fn cash_out_move_is_deterministic_round_eval() {
         let mut summary = sample_summary();
         summary.phase = "round_eval".into();
@@ -994,15 +1039,16 @@ mod tests {
 
     #[test]
     fn checks_mod_action_capability() {
-        assert!(mod_supports_actions(Some("0.5.0"), Some(1)));
         assert!(mod_supports_actions(Some("0.5.1"), Some(1)));
+        assert!(mod_supports_actions(Some("0.5.2"), Some(1)));
+        assert!(!mod_supports_actions(Some("0.5.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.4.2"), Some(1)));
         assert!(!mod_supports_actions(Some("0.4.1"), Some(1)));
         assert!(!mod_supports_actions(Some("0.4.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.3.0"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.5.0"), None));
+        assert!(!mod_supports_actions(Some("0.5.1"), None));
         assert!(!mod_supports_actions(None, Some(1)));
-        assert!(!mod_supports_actions(Some("0.5.0"), Some(2)));
+        assert!(!mod_supports_actions(Some("0.5.1"), Some(2)));
     }
 
     #[test]

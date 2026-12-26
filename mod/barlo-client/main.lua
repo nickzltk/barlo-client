@@ -20,7 +20,7 @@ local P = require("barlo_client_profile_guard")
 local json = require("barlo_client_json")
 pcall(P.install_hooks)
 
-local MOD_VERSION = "0.5.0"
+local MOD_VERSION = "0.5.1"
 local ACTION_PROTOCOL = 1
 local COMMAND_MAX_AGE_MS = 5000
 local ACTION_TIMEOUT_SEC = 120
