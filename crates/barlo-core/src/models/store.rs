@@ -463,6 +463,48 @@ impl ModelStore {
     }
 }
 
+/// Move models installed by older builds that accidentally wrote to
+/// `<app_data>/models/models/<id>/<revision>` into the intended
+/// `<app_data>/models/<id>/<revision>` layout. Existing destination entries
+/// are left untouched; missing revisions are moved alongside them.
+pub fn migrate_legacy_nested_root(app_data_dir: &Path) {
+    let new_root = app_data_dir.join("models");
+    let old_root = new_root.join("models");
+    if !old_root.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&old_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if !src.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let dst = new_root.join(&name);
+        if !dst.exists() {
+            let _ = std::fs::rename(&src, &dst);
+            continue;
+        }
+        if !dst.is_dir() {
+            continue;
+        }
+        let Ok(revs) = std::fs::read_dir(&src) else {
+            continue;
+        };
+        for rev in revs.flatten() {
+            let rev_src = rev.path();
+            let rev_dst = dst.join(rev.file_name());
+            if !rev_dst.exists() {
+                let _ = std::fs::rename(&rev_src, &rev_dst);
+            }
+        }
+        let _ = std::fs::remove_dir(&src);
+    }
+    let _ = std::fs::remove_dir(&old_root);
+}
+
 fn write_marker(dir: &Path, marker: &ReadyMarker) -> Result<()> {
     let text = serde_json::to_string_pretty(marker)?;
     let tmp = dir.join("marker.tmp");
@@ -716,6 +758,23 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn migrates_legacy_models_models_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("appdata");
+        let old = app
+            .join("models")
+            .join("models")
+            .join("barlo-green")
+            .join("rev1");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(WEIGHTS_FILE), WEIGHTS).unwrap();
+        migrate_legacy_nested_root(&app);
+        let moved = app.join("models").join("barlo-green").join("rev1");
+        assert!(moved.join(WEIGHTS_FILE).is_file());
+        assert!(!app.join("models").join("models").exists());
+    }
 
     const WEIGHTS: &[u8] = b"foo";
     const FORMAT: &str = crate::compat::FORMAT_V1;

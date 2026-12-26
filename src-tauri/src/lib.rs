@@ -333,7 +333,8 @@ impl Inner {
             Some(p) if !p.is_empty() => detect_paths(Some(std::path::Path::new(p))),
             _ => detect_paths(None),
         };
-        let store = ModelStore::new(data_dir.join("models"));
+        barlo_core::models::migrate_legacy_nested_root(&data_dir);
+        let store = ModelStore::new(&data_dir);
         let trace = if settings.dev_trace {
             new_trace_path(&data_dir).ok()
         } else {

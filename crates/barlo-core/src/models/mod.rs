@@ -14,5 +14,8 @@ pub use registry::{
 pub use selection::{
     ActivationOutcome, activate_installed_revision, fallback_selection_after_delete,
 };
-pub use store::{InstalledModel, ModelStore, PruneFailure, PruneOutcome, download_model};
+pub use store::{
+    InstalledModel, ModelStore, PruneFailure, PruneOutcome, download_model,
+    migrate_legacy_nested_root,
+};
 pub use updates::{ModelUpdate, UpdateTracker};
