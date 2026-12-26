@@ -1,6 +1,6 @@
 # Barlo plays: autoplay analysis and implementation plan
 
-_Status: M0–M5 implemented in code with unit/Lua/fake-protocol tests (2026-12-23); follow-up fixes for blind-select prep, immediate mod acks, state-signature matching, Play-mode recommendation preview, adjustable auto delay, move history, versioned mod install, developer trace logging, model-neutral labels, Endless Mode/new-run control screens, Auto interruption handling and AI-supported run protection are included (mod 0.4.0, client 1.3.0). Real-game end-to-end verification (M6) still pending._
+_Status: M0–M5 implemented in code with unit/Lua/fake-protocol tests (2026-12-23); follow-up fixes for blind-select prep, immediate mod acks, state-signature matching, Play-mode recommendation preview, adjustable auto delay, move history, versioned mod install, developer trace logging, model-neutral labels, Endless Mode/new-run control screens, Auto interruption handling and AI-supported run protection are included (mod 0.4.1, client 1.3.0). Real-game end-to-end verification (M6) still pending._
 
 This document examines what is required to let the Barlo desktop client execute
 the model's recommended move in the running Balatro game ("Barlo plays"),
@@ -213,7 +213,7 @@ Mapping table (mod indices are **1-based** positions in the current game area):
 | `PICK_i` | `pick` | `index = i + 1`; optional ordered hand targets; `G.FUNCS.use_card` on pack card. |
 | `SKIP_PACK` | `skip_pack` | `G.FUNCS.skip_booster`. |
 | `REORDER_JOKERS` | `reorder_jokers` (or `move_joker` sequence) | Model picks jokers to move to front in pick order; `FriendlyAction.order` gives full desired order. Port sim `reorder_jokers` logic; if order already satisfied treat as no-op/satisfied. |
-| `REORDER_HAND` (action schema v2) | `reorder_hand` | `cards`: 1-based hand positions moved to the front of the hand in this order; nothing is selected. Mod 0.4.0. |
+| `REORDER_HAND` (action schema v2) | `reorder_hand` | `cards`: 1-based hand positions moved to the front of the hand in this order; nothing is selected. Mod 0.4.1. |
 | `JOKER_RIGHT/FRONT/BACK_i` | — | Never legal in sim mask; reject. |
 
 `action_names()` and `validate_action_schema()` remain the source of truth. Do

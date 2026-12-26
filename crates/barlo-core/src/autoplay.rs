@@ -20,7 +20,7 @@ use crate::{Error, Result};
 pub const ACTION_PROTOCOL_VERSION: u32 = 1;
 
 /// Oldest mod version that can execute every [`PlayAction`].
-pub const MIN_ACTION_MOD_VERSION: &str = "0.4.0";
+pub const MIN_ACTION_MOD_VERSION: &str = "0.4.1";
 
 /// Whether a companion-mod version/capability pair supports action commands.
 pub fn mod_supports_actions(version: Option<&str>, protocol: Option<u32>) -> bool {
@@ -966,15 +966,16 @@ mod tests {
 
     #[test]
     fn checks_mod_action_capability() {
-        assert!(mod_supports_actions(Some("0.4.0"), Some(1)));
+        assert!(mod_supports_actions(Some("0.4.1"), Some(1)));
         assert!(mod_supports_actions(Some("0.4.2"), Some(1)));
-        // 0.3.x does not know control-screen actions (endless/new run).
+        // 0.4.0 had control-screen command handling bugs; require 0.4.1.
+        assert!(!mod_supports_actions(Some("0.4.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.3.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.2.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.1.1"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.4.0"), None));
+        assert!(!mod_supports_actions(Some("0.4.1"), None));
         assert!(!mod_supports_actions(None, Some(1)));
-        assert!(!mod_supports_actions(Some("0.4.0"), Some(2)));
+        assert!(!mod_supports_actions(Some("0.4.1"), Some(2)));
     }
 
     #[test]

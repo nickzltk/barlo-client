@@ -125,7 +125,7 @@ application can process it.
 - [ ] Verify that Play mode executes one move per Play move press, and Auto
       plays one move per settled state; verify shop, packs, reorder, forced
       card/Death ordering and cash-out.
-- [ ] Verify that an old companion mod (< 0.4.0) disables Play mode with a
+- [ ] Verify that an old companion mod (< 0.4.1) disables Play mode with a
       reinstall message.
 - [ ] Verify win screen: Auto with **Goes into endless** off pauses with Auto
       still ticked; enabling it and pressing **Start auto-play** presses Endless
@@ -145,7 +145,7 @@ application can process it.
       model info (Gold/White win-rate benchmarks from the registry, per-deck
       rows for specialists with generalist rows below a thick line, "no data"
       where unavailable, no hardcoded Barlo model names/rates).
-- [ ] Verify Setup installs companion mod v0.4.0; there is no
+- [ ] Verify Setup installs companion mod v0.4.1; there is no
       version dropdown or v0.1.0 option.
 - [ ] Verify `reorder_hand` in the real game: the picked cards move to the front
       of the hand in order, nothing is selected, and the next recommendation
