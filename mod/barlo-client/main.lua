@@ -20,7 +20,7 @@ local P = require("barlo_client_profile_guard")
 local json = require("barlo_client_json")
 pcall(P.install_hooks)
 
-local MOD_VERSION = "0.5.1"
+local MOD_VERSION = "0.5.2"
 local ACTION_PROTOCOL = 1
 local COMMAND_MAX_AGE_MS = 5000
 local ACTION_TIMEOUT_SEC = 120
@@ -264,6 +264,13 @@ local function begin_command(cmd)
   return true
 end
 
+local function control_screen_ready()
+  local cok, control = pcall(B.is_control_state)
+  if not (cok and control) then return false end
+  local sok, stable = pcall(B.stable_state)
+  return sok and stable
+end
+
 local function step_action(t)
   local act = state.act
   if not act then return end
@@ -317,7 +324,8 @@ local function step_action(t)
     act.executed_at = t
   elseif act.phase == "post_settle" then
     act.frames = act.frames + 1
-    if act.frames >= 2 and B.quiet >= 3 then
+    local settled = B.quiet >= 3 or control_screen_ready()
+    if act.frames >= 2 and settled then
       local wok, werr = write_state(true)
       if not wok then
         write_ack(act.cmd, false, "action ran but state write failed: " .. tostring(werr), true)
@@ -362,7 +370,7 @@ local function update(dt)
       return
     end
 
-    if B.quiet >= 3 then
+    if B.quiet >= 3 or control_screen_ready() then
       local dok, decision = pcall(B.is_decision_state)
       local cok, control = pcall(B.is_control_state)
       if (dok and decision) or (cok and control) then

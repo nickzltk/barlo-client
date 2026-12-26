@@ -224,7 +224,7 @@ function B.stable_state()
   if B.is_pack_state(s) then
     return G.STATE_COMPLETE and G.pack_cards ~= nil and G.pack_cards.cards ~= nil and #G.pack_cards.cards > 0
   end
-  if s == S.GAME_OVER then return true end
+  if s == S.GAME_OVER then return G.STATE_COMPLETE == true end
   return false
 end
 
@@ -278,7 +278,10 @@ function B.quiet_now()
   -- while paused. Treat the stable control screen itself as quiet so commands
   -- (Endless Mode / Start new run) are still read and acknowledged.
   if B.screen() ~= nil then
-    return B.stable_state() and (G.GAME.STOP_USE or 0) == 0
+    -- The game pauses on these screens, so pending stop_use decrements may
+    -- never run and G.GAME.STOP_USE can stay non-zero. The stable control
+    -- screen itself is settled.
+    return B.stable_state()
   end
   local locked = false
   for _, v in pairs(G.CONTROLLER.locks or {}) do if v then locked = true end end

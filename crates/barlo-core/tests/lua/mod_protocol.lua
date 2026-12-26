@@ -4,7 +4,7 @@ package.preload['barlo_client_json'] = function() return dofile('mod/barlo-clien
 package.preload['barlo_client_config'] = function() return {enabled = true, allow_actions = false, ai_runs_count = false, poll_ms = 200} end
 local B = {frame = 0, quiet = 0, __sig = 'sig1'}
 function B.vanilla_state_name() return 'SELECTING_HAND' end
-function B.quiet_now() return G.__quiet ~= false or (B.screen and B.screen() ~= nil) end
+function B.quiet_now() return G.__quiet ~= false end
 function B.is_decision_state() return true end
 function B.stable_state() return true end
 function B.is_control_state() return false end
@@ -114,7 +114,7 @@ files['barlo_cmd.json'] = string.format('{"protocol":1,"id":10,"ts_ms":%d,"actio
 for i = 1, 12 do M.update(0.016); time = time + 0.016 end
 assert(control_calls == 1, 'continue_endless should execute once, got ' .. tostring(control_calls))
 local ack10 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
-assert(ack10.ok == true and ack10.id == 10, 'bad control ack ' .. files['barlo_cmd_ack.json'])
+assert(ack10.ok == true and ack10.id == 10 and ack10.settled == true, 'bad control ack ' .. files['barlo_cmd_ack.json'])
 
 -- Game over screen: start_new_run executes and acks.
 local start_calls, delete_calls = 0, 0
@@ -140,7 +140,7 @@ for i = 1, 12 do M.update(0.016); time = time + 0.016 end
 assert(delete_calls == 1 and start_calls == 1, 'start_new_run should execute once')
 assert(G.started.stake == 8 and G.started.seed == nil)
 local ack11 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
-assert(ack11.ok == true and ack11.id == 11, 'bad new-run ack ' .. files['barlo_cmd_ack.json'])
+assert(ack11.ok == true and ack11.id == 11 and ack11.settled == true, 'bad new-run ack ' .. files['barlo_cmd_ack.json'])
 
 -- Asking the AI writes a fresh marker; the mod consumes it and protects the
 -- run even without an action command. Stale markers are ignored.

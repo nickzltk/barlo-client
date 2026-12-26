@@ -460,24 +460,29 @@ fn companion_mod_control_screens_are_quiet_even_when_paused() {
         CONTROLLER = { locks = { frame = true } },
         E_MANAGER = { queues = { base = { { blocking = true } } } },
         OVERLAY_MENU = { get_UIE_by_ID = function() return nil end },
-        GAME = { STOP_USE = 0, won = true },
+        GAME = { STOP_USE = 2, won = true },
         hand = { cards = {} }, jokers = { cards = {} }, consumeables = { cards = {} },
         shop_jokers = { cards = {} }, shop_vouchers = { cards = {} }, shop_booster = { cards = {} },
         pack_cards = { cards = {} },
       }
       assert(B.screen() == 'game_over')
-      assert(B.quiet_now() == true, 'game over should be quiet despite pause/lock/blocking event')
+      assert(B.quiet_now() == true, 'game over should be quiet despite pause/lock/blocking event and stale STOP_USE')
+      G.STATE_COMPLETE = false
+      assert(B.quiet_now() == false, 'game over is not quiet before its overlay finishes')
+      G.STATE_COMPLETE = true
 
       G.STATE = G.STATES.ROUND_EVAL
       G.OVERLAY_MENU = { get_UIE_by_ID = function(_, id) return id == 'you_win_UI' and {} or nil end }
       assert(B.screen() == 'win_screen')
-      assert(B.quiet_now() == true, 'win screen should be quiet despite pause/lock/blocking event')
+      assert(B.quiet_now() == true, 'win screen should be quiet despite pause/lock/blocking event and stale STOP_USE')
 
       G.STATE = G.STATES.SELECTING_HAND
       G.OVERLAY_MENU = nil
       G.SETTINGS.paused = false
       G.CONTROLLER.locks = {}
       G.E_MANAGER.queues.base = {}
+      assert(B.quiet_now() == false, 'normal state with STOP_USE set is not quiet')
+      G.GAME.STOP_USE = 0
       assert(B.quiet_now() == true, 'normal settled state should be quiet')
       G.SETTINGS.paused = true
       assert(B.quiet_now() == false, 'normal paused state is not quiet')

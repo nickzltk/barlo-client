@@ -1379,12 +1379,12 @@ fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.5.1 loads, then try Play mode."
+            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.5.2 loads, then try Play mode."
                 .into(),
         );
     }
     Some(
-        "Play mode needs Client Bridge Mod 0.5.1 or newer. Repair it in Setup, then fully restart Balatro."
+        "Play mode needs Client Bridge Mod 0.5.2 or newer. Repair it in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -1393,16 +1393,16 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Play mode needs the Client Bridge Mod v0.5.1 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.5.2 installed. Repair it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Play mode needs Client Bridge Mod v0.5.1 installed (currently v{v}). Repair it in Setup."
+            "Play mode needs Client Bridge Mod v0.5.2 installed (currently v{v}). Repair it in Setup."
         )),
         None => Err(
-            "Play mode needs the Client Bridge Mod v0.5.1 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.5.2 installed. Repair it in Setup.".into(),
         ),
     }
 }
@@ -4023,10 +4023,10 @@ mod tests {
         assert_eq!(state_file_mod_version(&paths), None);
         std::fs::write(
             paths.save_dir.join("barlo_state.json"),
-            r#"{"seq":1,"ts":2,"mod_version":"0.5.1","state":{"challenge":"c_omelette_1"}}"#,
+            r#"{"seq":1,"ts":2,"mod_version":"0.5.2","state":{"challenge":"c_omelette_1"}}"#,
         )
         .unwrap();
-        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.5.1"));
+        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.5.2"));
         std::fs::write(paths.save_dir.join("barlo_state.json"), "not json").unwrap();
         assert_eq!(state_file_mod_version(&paths), None);
     }

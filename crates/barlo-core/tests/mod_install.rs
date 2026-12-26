@@ -35,7 +35,7 @@ fn installs_lovely_when_missing_and_uninstall_removes_app_files() {
     let paths = test_paths(&game_dir, &save_dir);
 
     let report = install_mod_with_lovely(&paths, &app_data, &lovely_payload()).unwrap();
-    assert_eq!(report.mod_version, "0.5.1");
+    assert_eq!(report.mod_version, "0.5.2");
     assert_eq!(report.lovely_version, "0.10.0");
     assert!(!report.lovely_reused);
     assert_eq!(
@@ -628,12 +628,12 @@ fn installs_readonly_version_and_switches_cleanly() {
     assert_eq!(health.mod_version.as_deref(), Some("0.1.0"));
 
     let report =
-        install_mod_with_lovely_version(&paths, &app_data, "0.5.1", &lovely_payload()).unwrap();
-    assert_eq!(report.mod_version, "0.5.1");
+        install_mod_with_lovely_version(&paths, &app_data, "0.5.2", &lovely_payload()).unwrap();
+    assert_eq!(report.mod_version, "0.5.2");
     assert!(mod_dir.join("src/act.lua").is_file());
     assert_eq!(
         mod_health(&paths, &app_data).mod_version.as_deref(),
-        Some("0.5.1")
+        Some("0.5.2")
     );
 
     let report =
@@ -674,7 +674,7 @@ fn uninstall_restores_steam_launch_options() {
     );
     std::fs::write(&config, &updated).unwrap();
     let manifest = serde_json::json!({
-        "mod_version": "0.5.1",
+        "mod_version": "0.5.2",
         "mod_dir": paths.mods_dir.join("barlo-client"),
         "mod_hash": "",
         "files": [],
@@ -741,7 +741,7 @@ fn helper_setup_check_classifies_fresh_installed_conflict_and_tamper() {
     assert!(check.conflict_files.is_empty());
     assert!(check.mod_dir_present);
     assert!(check.lovely_present);
-    assert_eq!(check.mod_version.as_deref(), Some("0.5.1"));
+    assert_eq!(check.mod_version.as_deref(), Some("0.5.2"));
 
     // Drift in a mod file triggers a repair.
     std::fs::write(paths.mods_dir.join("barlo-client/main.lua"), b"-- tampered").unwrap();
@@ -776,7 +776,7 @@ fn helper_setup_check_upgrades_old_version_and_keeps_newer_version() {
     // Simulate a newer installed mod version: never auto-downgrade it.
     let manifest_path = app_data.join("barlo_mod_manifest.json");
     let mut manifest = load_manifest(&app_data).unwrap().unwrap();
-    manifest.mod_version = "0.5.2".into();
+    manifest.mod_version = "0.5.3".into();
     std::fs::write(
         &manifest_path,
         serde_json::to_string_pretty(&manifest).unwrap(),
@@ -785,7 +785,7 @@ fn helper_setup_check_upgrades_old_version_and_keeps_newer_version() {
     let check = helper_setup_check(&paths, &app_data);
     assert!(!check.needs_install);
     assert!(!check.current_version);
-    assert_eq!(check.mod_version.as_deref(), Some("0.5.2"));
+    assert_eq!(check.mod_version.as_deref(), Some("0.5.3"));
 }
 
 #[test]
