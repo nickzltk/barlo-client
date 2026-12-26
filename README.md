@@ -74,8 +74,8 @@ mismatched recommendation.
   control screens; optional opt-in **Play** mode accepts bounded one-shot action
   commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`) after explicit
   user selection, including Endless Mode and starting a new run. By default a
-  run stops counting toward the profile/unlocks/achievements as soon as the AI
-  plays a move in it (opt-in setting to let AI-supported runs count). Syntax/smoke,
+  run stops counting toward the profile/unlocks/achievements as soon as you ask
+  the AI (opt-in setting to let AI-supported runs count). Syntax/smoke,
   action-module and profile-guard tests run with LuaJIT; real-game Play execution
   is still pending manual verification.
 - Developer trace (optional, Settings): appends JSONL state/recommendation/action

@@ -138,7 +138,7 @@ application can process it.
       Play mode clears it.
 - [ ] Verify Setup checkbox **AI-supported runs count for unlockables, stake
       stickers, achievements, etc.** is off by default; with it off, a run where
-      the AI plays a move does not change profile unlocks/achievements/stats
+      you ask the AI does not change profile unlocks/achievements/stats
       after the run ends, while player settings and next-run choices are kept.
       With it on, AI-supported runs count normally.
 - [ ] Verify model-neutral labels (**Advise** / **Play** / **Ask**) and generic

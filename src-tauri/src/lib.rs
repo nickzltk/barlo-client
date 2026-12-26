@@ -1246,9 +1246,24 @@ fn ack_path(paths: &GamePaths) -> PathBuf {
     paths.save_dir.join("barlo_cmd_ack.json")
 }
 
+fn ai_used_path(paths: &GamePaths) -> PathBuf {
+    paths.save_dir.join("barlo_ai_used")
+}
+
+fn write_ai_used_marker(paths: &GamePaths) -> Result<(), String> {
+    write_json_atomic(&ai_used_path(paths), &now_ms())
+}
+
+fn mark_ai_used(inner: &Inner) {
+    if let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) {
+        let _ = write_ai_used_marker(&paths);
+    }
+}
+
 fn cleanup_autoplay_files(paths: &GamePaths) {
     let _ = std::fs::remove_file(command_path(paths));
     let _ = std::fs::remove_file(ack_path(paths));
+    let _ = std::fs::remove_file(ai_used_path(paths));
     if paths.save_dir.join("barlo_config.json").is_file() {
         let _ = set_mod_actions_allowed(&paths.save_dir, false);
     }
@@ -2921,6 +2936,9 @@ fn recommend_for_latest(
             "No model recommendation is available on this screen.".into(),
         ));
     };
+    // Asking the model for a recommendation is enough to mark the run as
+    // AI-supported; the companion mod protects the profile immediately.
+    mark_ai_used(inner);
     match engine.recommend(input, &model_id, &display) {
         Ok(mut rec) => {
             rec.state.highlighted = rec
@@ -3875,6 +3893,23 @@ mod tests {
             false,
             true
         ));
+    }
+
+    #[test]
+    fn ai_used_marker_is_written_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths {
+            game_dir: dir.path().join("game"),
+            mods_dir: dir.path().join("mods"),
+            save_dir: dir.path().to_path_buf(),
+            platform: Platform::Linux,
+            via_proton: false,
+        };
+        write_ai_used_marker(&paths).unwrap();
+        let text = std::fs::read_to_string(ai_used_path(&paths)).unwrap();
+        let ts: u64 = text.parse().unwrap();
+        assert!(ts > 0);
+        assert!(!paths.save_dir.join("barlo_ai_used.barlo-tmp").exists());
     }
 
     #[test]

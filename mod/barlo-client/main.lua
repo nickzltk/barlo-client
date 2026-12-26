@@ -31,6 +31,7 @@ local state = {
   settled_written = false,
   last_write = -1000,
   last_config_read = -1000,
+  last_ai_marker_check = -1000,
   enabled = config.enabled ~= false,
   allow_actions = false,
   ai_runs_count = config.ai_runs_count == true,
@@ -72,6 +73,28 @@ end
 local function now_ms()
   local sec, frac = math.modf(love.timer.getTime())
   return os.time() * 1000 + math.floor(frac * 1000 + 0.5)
+end
+
+-- The desktop client writes this marker whenever it asks the model for a
+-- recommendation (even in Advise mode, before any move is executed). Protect
+-- the current run immediately when the user has not opted into counting
+-- AI-supported runs.
+local function consume_ai_used_marker()
+  local ok, text = pcall(function()
+    if love and love.filesystem and love.filesystem.read then
+      return love.filesystem.read("barlo_ai_used")
+    end
+  end)
+  if not ok or type(text) ~= "string" or #text == 0 then return end
+  pcall(function()
+    if love and love.filesystem and love.filesystem.remove then
+      love.filesystem.remove("barlo_ai_used")
+    end
+  end)
+  local ts = tonumber(text:match("(%d+)"))
+  if ts and math.abs(now_ms() - ts) <= 15000 then
+    P.protect(state.ai_runs_count)
+  end
 end
 
 local function game_version()
@@ -330,6 +353,11 @@ local function update(dt)
       pcall(P.install_hooks)
     end
     if not state.enabled then return end
+
+    if t - state.last_ai_marker_check >= 0.1 then
+      state.last_ai_marker_check = t
+      pcall(consume_ai_used_marker)
+    end
 
     local qok, quiet_now = pcall(B.quiet_now)
     if qok and quiet_now then

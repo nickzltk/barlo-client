@@ -2376,22 +2376,19 @@ function helperSetupSetupCardHtml(dash) {
       ${isMac && ready ? `<button class="secondary" data-action="launchGameLovely">Launch Balatro (Lovely)</button>` : ""}
       ${hasBarloFiles ? `<button class="danger" data-action="uninstallMod" ${S.busy.uninstall || installing ? "disabled" : ""}>Uninstall &amp; restore backups</button>` : ""}
     </div>
-    <details style="margin-top:12px">
-      <summary>Details & advanced</summary>
-      <div class="small muted" style="margin-top:8px;line-height:1.7">
-        <div>Client Bridge Mod: ${health && health.installed ? "v" + esc(health.mod_version || "?") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
-        ${hs.error ? `<div class="mono" style="word-break:break-word">Last error: ${esc(hs.error)}</div>` : ""}
-      </div>
-      <label class="check-row tiny-check" style="margin-top:10px" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
-        <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
-        <span>Hide Lovely console on Balatro startup (adds --disable-console to Steam launch options)</span>
-      </label>
-      <label class="check-row tiny-check" style="margin-top:10px" title="When off (default), a run stops counting toward unlocks, stake stickers, achievements and stats as soon as the AI plays a move in it. Enable to let AI-supported runs count normally.">
-        <input type="checkbox" ${S.aiRunsCount ? "checked" : ""} onchange="barlo.toggleAiRunsCount(this.checked)" />
-        <span>AI-supported runs count for unlockables, stake stickers, achievements, etc.</span>
-      </label>
-      <div class="small muted" style="margin-top:6px">${S.aiRunsCount ? "Warning: runs played with AI will count toward your profile, unlocks, stake stickers, achievements and stats." : "Default: a run stops counting toward your profile, unlocks, stake stickers, achievements and stats as soon as the AI plays a move in it."}</div>
-    </details>
+    <div class="small muted" style="margin-top:14px;line-height:1.7">
+      <div>Client Bridge Mod: ${health && health.installed ? "v" + esc(health.mod_version || "?") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
+      ${hs.error ? `<div class="mono" style="word-break:break-word">Last error: ${esc(hs.error)}</div>` : ""}
+    </div>
+    <label class="check-row tiny-check" style="margin-top:10px" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">
+      <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
+      <span>Hide Lovely console on Balatro startup (adds --disable-console to Steam launch options)</span>
+    </label>
+    <label class="check-row tiny-check" style="margin-top:10px" title="When off, a run stops counting toward unlocks, stake stickers, achievements and stats as soon as you ask the AI. Enable to let AI-supported runs count normally.">
+      <input type="checkbox" ${S.aiRunsCount ? "checked" : ""} onchange="barlo.toggleAiRunsCount(this.checked)" />
+      <span>AI-supported runs count for unlockables, stake stickers, achievements, etc.</span>
+    </label>
+    <div class="small muted" style="margin-top:6px">${S.aiRunsCount ? "Warning: runs played with AI will count toward your profile, unlocks, stake stickers, achievements and stats." : "A run stops counting toward your profile, unlocks, stake stickers, achievements and stats as soon as you ask the AI."}</div>
   </div>`;
 }
 

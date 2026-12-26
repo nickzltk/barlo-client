@@ -15,7 +15,8 @@ function B.state_table() return {state = 'SELECTING_HAND'} end
 function B.is_pack_state() return false end
 package.preload['barlo_client_state'] = function() return B end
 package.preload['barlo_client_act'] = function() return dofile('mod/barlo-client/src/act.lua') end
-package.preload['barlo_client_profile_guard'] = function() return {install_hooks = function() end, protect = function() return false end, release = function() end, protected = false} end
+local protect_calls = 0
+package.preload['barlo_client_profile_guard'] = function() return {install_hooks = function() end, protect = function() protect_calls = protect_calls + 1; return false end, release = function() end, protected = false} end
 
 local files = {}
 local time = 10.0
@@ -137,4 +138,23 @@ assert(delete_calls == 1 and start_calls == 1, 'start_new_run should execute onc
 assert(G.started.stake == 8 and G.started.seed == nil)
 local ack11 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
 assert(ack11.ok == true and ack11.id == 11, 'bad new-run ack ' .. files['barlo_cmd_ack.json'])
+
+-- Asking the AI writes a fresh marker; the mod consumes it and protects the
+-- run even without an action command. Stale markers are ignored.
+protect_calls = 0
+time = time + 0.2
+sec, frac = math.modf(time)
+now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
+files['barlo_ai_used'] = tostring(now)
+for i = 1, 3 do M.update(0.016); time = time + 0.016 end
+assert(protect_calls >= 1, 'fresh AI-used marker should protect the run')
+assert(files['barlo_ai_used'] == nil, 'AI-used marker should be consumed')
+protect_calls = 0
+time = time + 0.2
+sec, frac = math.modf(time)
+now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
+files['barlo_ai_used'] = tostring(now - 60000)
+for i = 1, 3 do M.update(0.016); time = time + 0.016 end
+assert(protect_calls == 0, 'stale AI-used marker should not protect')
+assert(files['barlo_ai_used'] == nil, 'stale AI-used marker should be consumed')
 print('main protocol ok')
