@@ -771,6 +771,7 @@ mod tests {
                 source_url: String::new(),
                 license: String::new(),
                 attribution: String::new(),
+                benchmarks: None,
             },
         );
         Registry {

@@ -39,6 +39,7 @@ const S = {
   autoDelayEditing: false,
   devTrace: { enabled: false, path: null },
   hideLovelyConsole: true,
+  aiRunsCount: false,
   modelMenuOpen: false,
   deferRenderForAsk: false,
   jokerSeenContext: null,
@@ -213,6 +214,7 @@ function phaseName(p) {
     spectral_pack: "Spectral pack",
     standard_pack: "Standard pack",
     buffoon_pack: "Buffoon pack",
+    win_screen: "Run won",
     game_over: "Game over",
   };
   return map[p] || p || "Unknown";
@@ -225,6 +227,7 @@ function metaStateText(summary) {
   if (phase === "shop") return "In shop";
   if (phase === "blind_select") return blind ? `Selecting blind (${blind})` : "Selecting blind";
   if (phase === "round_eval") return "Round complete";
+  if (phase === "win_screen") return "Run won";
   if (phase === "game_over") return "Game over";
   if (phase === "tarot_pack") return "In Arcana pack";
   if (phase === "planet_pack") return "In Celestial pack";
@@ -246,17 +249,26 @@ function metaBoxHtml(summary) {
   }
   const deck = String(summary.deck_key || "").replace(/^b_/, "").replaceAll("_", " ");
   const deckLabel = deck ? deck.replace(/\b\w/g, (c) => c.toUpperCase()) : "—";
-  const rows = [
-    ["Ante", summary.ante],
-    ["Round", summary.round],
-    ["State", metaStateText(summary)],
-    ["Score", `${Math.round(summary.chips)} / ${Math.round(summary.blind_chips)}`],
-    ["Money", `$${summary.dollars}`],
-    ["Hands", summary.hands_left],
-    ["Discards", summary.discards_left],
-    ["Stake", summary.stake_name || summary.stake || "—"],
-    ["Deck", deckLabel],
-  ];
+  const control = isControlScreenState({ summary });
+  const rows = control
+    ? [
+        ["Ante", summary.ante],
+        ["State", metaStateText(summary)],
+        ["Money", `$${summary.dollars}`],
+        ["Stake", summary.stake_name || summary.stake || "—"],
+        ["Deck", deckLabel],
+      ]
+    : [
+        ["Ante", summary.ante],
+        ["Round", summary.round],
+        ["State", metaStateText(summary)],
+        ["Score", `${Math.round(summary.chips)} / ${Math.round(summary.blind_chips)}`],
+        ["Money", `$${summary.dollars}`],
+        ["Hands", summary.hands_left],
+        ["Discards", summary.discards_left],
+        ["Stake", summary.stake_name || summary.stake || "—"],
+        ["Deck", deckLabel],
+      ];
   const body = rows
     .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`)
     .join("");
@@ -266,6 +278,11 @@ function metaBoxHtml(summary) {
 function isRoundEvalState(st) {
   const summary = st && st.summary;
   return !!(summary && summary.phase === "round_eval");
+}
+
+function isControlScreenState(st) {
+  const summary = st && st.summary;
+  return !!(summary && (summary.phase === "win_screen" || summary.phase === "game_over"));
 }
 
 function previewActive() {
@@ -304,7 +321,7 @@ function installedModVersion(dash) {
 
 function installedSupportsActions(dash) {
   const v = installedModVersion(dash);
-  return !!v && versionAtLeast(v, "0.3.0");
+  return !!v && versionAtLeast(v, "0.4.0");
 }
 
 function actionCapabilityNotice(state) {
@@ -320,9 +337,9 @@ function actionCapabilityNotice(state) {
   }
   if (state.can_act) return "";
   if (!state.mod_version || !state.action_protocol) {
-    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.3.0 loads, then try Barlo plays.";
+    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.0 loads, then try Play mode.";
   }
-  return "Barlo plays needs Client Bridge Mod 0.3.0 or newer. Repair it in Setup, then fully restart Balatro.";
+  return "Play mode needs Client Bridge Mod 0.4.0 or newer. Repair it in Setup, then fully restart Balatro.";
 }
 
 function renderToasts() {
@@ -444,6 +461,7 @@ async function loadInitial() {
     S.playMode = (autoplay && autoplay.mode) || "ask";
     S.devTrace = devTrace || S.devTrace;
     S.hideLovelyConsole = typeof hideConsole === "boolean" ? hideConsole : true;
+    S.aiRunsCount = !!(info && info.ai_runs_count);
     updateJokerSeenMemory(state);
     installEventListeners();
     renderIfChanged();
@@ -491,7 +509,8 @@ async function loadState() {
       state.status === "ready" &&
       !state.stale &&
       state.summary &&
-      !isRoundEvalState(state)
+      !isRoundEvalState(state) &&
+      !isControlScreenState(state)
     ) {
       S.lastAutoKey = newDecision;
       S.deferRenderForAsk = true;
@@ -533,6 +552,7 @@ function maybeAutoInfer() {
     state.stale ||
     !state.summary ||
     isRoundEvalState(state) ||
+    isControlScreenState(state) ||
     (S.recommendation && S.recKey === key)
   ) {
     return;
@@ -791,7 +811,7 @@ const actions = {
   },
   async ask() {
     if (S.busy.ask) return;
-    if (isRoundEvalState(S.state)) return;
+    if (isRoundEvalState(S.state) || isControlScreenState(S.state)) return;
     // Auto-advice in Ask mode should quietly wait for a model instead of
     // popping an error every time the button/state is refreshed.
     if (S.playMode !== "play" && S.autoAsk && installedModelCount() === 0) return;
@@ -837,7 +857,8 @@ const actions = {
         S.state.status === "ready" &&
         !S.state.stale &&
         S.state.summary &&
-        !isRoundEvalState(S.state)
+        !isRoundEvalState(S.state) &&
+        !isControlScreenState(S.state)
       ) {
         S.lastAutoKey = decisionKey(S.state);
         actions.ask();
@@ -928,6 +949,39 @@ const actions = {
     renderIfChanged(true);
     if (S.preview) maybeAutoInfer();
   },
+  async toggleAutoRunOption(kind, checked) {
+    const st = S.autoplay || {};
+    const startNewRuns = kind === "startNewRuns" ? !!checked : !!st.start_new_runs;
+    const goesIntoEndless = kind === "goesIntoEndless" ? !!checked : !!st.goes_into_endless;
+    try {
+      const res = await invoke("set_auto_run_options", {
+        startNewRuns,
+        goesIntoEndless,
+      });
+      S.autoplay = res || S.autoplay;
+      S.playMode = (res && res.mode) || S.playMode;
+      renderIfChanged(true);
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+      renderIfChanged(true);
+    }
+  },
+  async toggleAiRunsCount(checked) {
+    try {
+      await invoke("set_ai_runs_count", { enabled: !!checked });
+      S.aiRunsCount = !!checked;
+      renderIfChanged(true);
+      showToast(
+        checked
+          ? "AI-supported runs will count for unlocks and achievements."
+          : "AI-supported runs will not count for unlocks and achievements.",
+        "good"
+      );
+    } catch (e) {
+      showToast(String(e && e.message ? e.message : e), "bad");
+      renderIfChanged(true);
+    }
+  },
   async toggleAutoAsk(checked) {
     if (S.playMode === "play") {
       try {
@@ -957,6 +1011,7 @@ const actions = {
       !S.state.stale &&
       S.state.summary &&
       !isRoundEvalState(S.state) &&
+      !isControlScreenState(S.state) &&
       !(S.recommendation && S.recKey === key)
     ) {
       S.lastAutoKey = key;
@@ -1638,8 +1693,11 @@ function playAreaBodyHtml(summary, visible) {
   if (phase === "round_eval") {
     return `<div class="center-note"><strong>Round complete</strong></div>`;
   }
+  if (phase === "win_screen") {
+    return `<div class="center-note"><strong>Run won</strong><div class="small muted" style="margin-top:8px">Press Endless Mode in Balatro, or enable “Goes into endless” under Auto.</div></div>`;
+  }
   if (phase === "game_over") {
-    return `<div class="center-note"><strong>Game over</strong></div>`;
+    return `<div class="center-note"><strong>Game over</strong><div class="small muted" style="margin-top:8px">Start a new run in Balatro, or enable “Starts new runs” under Auto.</div></div>`;
   }
   return handRowHtml(summary, visible);
 }
@@ -1719,10 +1777,11 @@ function playTopbarHtml(dash) {
   const autoplay = S.autoplay || {};
   const canAct = !!(S.state && S.state.can_act);
   const roundEval = isRoundEvalState(S.state);
+  const controlScreen = isControlScreenState(S.state);
   const modeSwitch = showModeSwitch
     ? `<div class="mode-switch" role="group" aria-label="Play mode">
-    <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Ask Barlo</button>
-    <button type="button" class="${playMode === "play" ? "active" : ""}${canAct ? "" : " needs-mod"}" data-action="setPlayMode" data-mode="play" title="${canAct ? "Let Barlo execute the recommended move" : esc(actionCapabilityNotice(S.state))}">Barlo plays</button>
+    <button type="button" class="${playMode === "ask" ? "active" : ""}" data-action="setPlayMode" data-mode="ask" title="Advisor only — never acts in the game">Advise</button>
+    <button type="button" class="${playMode === "play" ? "active" : ""}${canAct ? "" : " needs-mod"}" data-action="setPlayMode" data-mode="play" title="${canAct ? "Let the selected model execute the recommended move" : esc(actionCapabilityNotice(S.state))}">Play</button>
   </div>`
     : "";
 
@@ -1732,26 +1791,30 @@ function playTopbarHtml(dash) {
   let primaryBtn = "";
   if (playMode === "play") {
     if (autoOn && autoRunning) {
-      primaryBtn = `<button class="primary ask-btn stop-btn" data-action="stopAutoplay" title="Stop auto-play (stays in Barlo plays)">STOP</button>`;
+      primaryBtn = `<button class="primary ask-btn stop-btn" data-action="stopAutoplay" title="Stop auto-play (stays in Play mode)">STOP</button>`;
     } else if (autoOn) {
       const title = !canAct ? capabilityNotice : "Start Auto-play";
       primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="startAutoplay" title="${esc(title)}" ${!canAct || S.busy.play ? "disabled" : ""}>Start auto-play</button>`;
     } else {
       const title = !canAct
         ? capabilityNotice
-        : roundEval
-          ? "Cash out the round"
-          : "Let Barlo make this move";
-      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${esc(title)}" ${!canAct || S.busy.play ? "disabled" : ""}>Play next move</button>`;
+        : controlScreen
+          ? "Use the game screen or the Auto options"
+          : roundEval
+            ? "Cash out the round"
+            : "Let the selected model make this move";
+      primaryBtn = `<button class="primary ask-btn play-btn ${canAct ? "" : "auto-mode"}" data-action="playMove" title="${esc(title)}" ${!canAct || S.busy.play || controlScreen ? "disabled" : ""}>Play next move</button>`;
     }
   } else {
-    const askLabel = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
-    const askTitle = roundEval
-      ? "Round complete — press Cash Out in Balatro to continue"
-      : S.autoAsk
-        ? "Auto is on — Barlo updates automatically. Click to refresh manually."
-        : "Ask Barlo for a recommendation";
-    primaryBtn = `<button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${askTitle}" ${S.busy.ask || roundEval ? "disabled" : ""}>${askLabel}</button>`;
+    const askLabel = S.busy.ask ? "Thinking…" : controlScreen ? "No moves" : roundEval ? "Cash out in Balatro" : "Ask";
+    const askTitle = controlScreen
+      ? "No model recommendation is available on this screen"
+      : roundEval
+        ? "Round complete — press Cash Out in Balatro to continue"
+        : S.autoAsk
+          ? "Auto is on — the model updates automatically. Click to refresh manually."
+          : "Ask the selected model for a recommendation";
+    primaryBtn = `<button class="primary ask-btn ${S.autoAsk ? "auto-mode" : ""}" data-action="ask" title="${askTitle}" ${S.busy.ask || roundEval || controlScreen ? "disabled" : ""}>${askLabel}</button>`;
   }
   const autoChecked = playMode === "play" ? !!autoplay.auto : !!S.autoAsk;
   const autoTitle = playMode === "play"
@@ -1761,6 +1824,16 @@ function playTopbarHtml(dash) {
     ? `<label class="toggle-inline" title="Show the recommendation before Auto plays each move">
         <input type="checkbox" ${S.preview ? "checked" : ""} onchange="barlo.togglePreview(this.checked)" />
         <span>Preview</span>
+      </label>`
+    : "";
+  const runOptions = playMode === "play" && autoOn
+    ? `<label class="toggle-inline" title="Automatically start a new run on the same deck/stake after game over">
+        <input type="checkbox" ${autoplay.start_new_runs ? "checked" : ""} onchange="barlo.toggleAutoRunOption('startNewRuns', this.checked)" />
+        <span>Starts new runs</span>
+      </label>
+      <label class="toggle-inline" title="Automatically enter Endless Mode after winning the run">
+        <input type="checkbox" ${autoplay.goes_into_endless ? "checked" : ""} onchange="barlo.toggleAutoRunOption('goesIntoEndless', this.checked)" />
+        <span>Goes into endless</span>
       </label>`
     : "";
   const delay = Number(autoplay.auto_delay_ms ?? 1200);
@@ -1783,6 +1856,7 @@ function playTopbarHtml(dash) {
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span>Auto</span>
       </label>
+      ${runOptions}
       ${previewSwitch}
       ${delayControl}
     </div>
@@ -2038,12 +2112,10 @@ function onboardingHtml() {
 }
 
 function modelSelectLabel(m) {
-  if (m.id === "barlo-general") return "Barlo (general)";
   const name = modelDisplayName(m);
-  if (name !== m.id) return name;
-  // No display name from the registry: prettify the id ("barlo-green" -> "Barlo Green").
-  const slug = String(m.id || "").replace(/^barlo-/, "").replace(/[-_]+/g, " ").trim();
-  return slug ? `Barlo ${slug.replace(/^./, (c) => c.toUpperCase())}` : "Barlo";
+  if (name && name !== m.id) return name;
+  const slug = String(m.id || "").replace(/[-_]+/g, " ").trim();
+  return slug ? slug.replace(/\b\w/g, (c) => c.toUpperCase()) : "Model";
 }
 
 function renderModelSelector(dash) {
@@ -2086,35 +2158,6 @@ function renderModelSelector(dash) {
   </div>`;
 }
 
-const MODEL_INFO = {
-  // Published Gold-stake win rates from huggingface.co/nickzltk/barlo metrics (2026-12-22).
-  // General per-deck rates: barlo_general test_18b1000_v2 (1000 games/deck).
-  // Specialist rate: latest pooled/fresh result in that model's metrics.json.
-  "barlo-general": {
-    goldByDeck: {
-      red: 0.35,
-      blue: 0.544,
-      yellow: 0.513,
-      green: 0.361,
-      black: 0.145,
-      magic: 0.408,
-      nebula: 0.286,
-      ghost: 0.42,
-      abandoned: 0.346,
-      checkered: 0.375,
-      zodiac: 0.453,
-      painted: 0.298,
-      anaglyph: 0.367,
-      plasma: 0.204,
-      erratic: 0.304,
-    },
-  },
-  "barlo-blue": { deck: "blue", goldWinRate: 0.544 },
-  "barlo-green": { deck: "green", goldWinRate: 0.370625 },
-  "barlo-plasma": { deck: "plasma", goldWinRate: 0.243 },
-  "barlo-erratic": { deck: "erratic", goldWinRate: 0.292 },
-};
-
 const DECK_ORDER = [
   ["red", "Red"],
   ["blue", "Blue"],
@@ -2143,7 +2186,6 @@ function deckDisplay(key) {
 }
 
 function modelDisplayName(m) {
-  if (m.id === "barlo-general") return "Barlo";
   return String(m.display_name || m.id).split(" — ")[0].trim();
 }
 
@@ -2153,7 +2195,7 @@ function modelDeckKey(m) {
 }
 
 function modelDeckLabel(m) {
-  if (m.id === "barlo-general" || m.role === "community") return "";
+  if (m.role === "generalist" || m.role === "community") return "";
   const key = modelDeckKey(m);
   if (key) return `${deckDisplay(key)} deck`;
   if (m.decks === "all") return "All decks";
@@ -2161,27 +2203,37 @@ function modelDeckLabel(m) {
 }
 
 function modelInfoHtml(m) {
-  const info = MODEL_INFO[m.id];
-  if (!info) return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
-  const generalRates = MODEL_INFO["barlo-general"].goldByDeck;
-  if (m.id === "barlo-general") {
+  const bench = m.benchmarks || null;
+  if (!bench) {
+    return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
+  }
+  const general = ((S.dashboard && S.dashboard.models) || []).find(
+    (x) => x.role === "generalist" && x.benchmarks && x.benchmarks.gold_by_deck
+  );
+  if (bench.gold_by_deck) {
     const rows = DECK_ORDER.map(
-      ([key, label]) => `<tr><td>${esc(label)}</td><td>${generalRates[key] != null ? fmtPct(generalRates[key]) : "—"}</td></tr>`
+      ([key, label]) => `<tr><td>${esc(label)}</td><td>${bench.gold_by_deck[key] != null ? fmtPct(bench.gold_by_deck[key]) : "—"}</td></tr>`
     ).join("");
     return `<div class="model-info">
       <h3>Gold stake win rate by deck</h3>
-      <table class="info-table"><thead><tr><th>Deck</th><th>Barlo</th></tr></thead><tbody>${rows}</tbody></table>
+      <table class="info-table"><thead><tr><th>Deck</th><th>${esc(modelDisplayName(m))}</th></tr></thead><tbody>${rows}</tbody></table>
     </div>`;
   }
-  const deck = info.deck || modelDeckKey(m);
-  const generalRate = generalRates[deck];
-  return `<div class="model-info">
-    <h3>Gold stake win rate — ${esc(deckDisplay(deck))} deck</h3>
-    <table class="info-table"><thead><tr><th>Model</th><th>Gold win rate</th></tr></thead><tbody>
-      <tr><td>Barlo</td><td>${generalRate != null ? fmtPct(generalRate) : "—"}</td></tr>
-      <tr><td>${esc(modelDisplayName(m))}</td><td>${info.goldWinRate != null ? fmtPct(info.goldWinRate) : "—"}</td></tr>
-    </tbody></table>
-  </div>`;
+  if (bench.gold_win_rate != null) {
+    const deck = bench.deck || modelDeckKey(m);
+    const generalRate = general && general.benchmarks.gold_by_deck
+      ? general.benchmarks.gold_by_deck[deck]
+      : null;
+    const generalName = general ? modelDisplayName(general) : "General";
+    return `<div class="model-info">
+      <h3>Gold stake win rate — ${esc(deckDisplay(deck))} deck</h3>
+      <table class="info-table"><thead><tr><th>Model</th><th>Gold win rate</th></tr></thead><tbody>
+        ${general ? `<tr><td>${esc(generalName)}</td><td>${generalRate != null ? fmtPct(generalRate) : "—"}</td></tr>` : ""}
+        <tr><td>${esc(modelDisplayName(m))}</td><td>${fmtPct(bench.gold_win_rate)}</td></tr>
+      </tbody></table>
+    </div>`;
+  }
+  return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
 }
 
 function modelCardHtml(m) {
@@ -2243,7 +2295,9 @@ function modelsView() {
     html += `<div class="card"><h2>No models yet</h2><p class="sub small">The model list hasn't loaded. Press “Refresh list” when you're online.</p></div>`;
     return html;
   }
-  const general = dash.models.find((m) => m.id === "barlo-general" || m.role === "generalist") || dash.models[0];
+  const general = dash.models.find((m) => m.role === "generalist")
+    || dash.models.find((m) => m.role !== "community")
+    || dash.models[0];
   const deckIndex = (m) => {
     const key = modelDeckKey(m);
     const i = DECK_ORDER.findIndex(([k]) => k === key);
@@ -2332,6 +2386,11 @@ function helperSetupSetupCardHtml(dash) {
         <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
         <span>Hide Lovely console on Balatro startup (adds --disable-console to Steam launch options)</span>
       </label>
+      <label class="check-row tiny-check" style="margin-top:10px" title="When off (default), a run stops counting toward unlocks, stake stickers, achievements and stats as soon as the AI plays a move in it. Enable to let AI-supported runs count normally.">
+        <input type="checkbox" ${S.aiRunsCount ? "checked" : ""} onchange="barlo.toggleAiRunsCount(this.checked)" />
+        <span>AI-supported runs count for unlockables, stake stickers, achievements, etc.</span>
+      </label>
+      <div class="small muted" style="margin-top:6px">${S.aiRunsCount ? "Warning: runs played with AI will count toward your profile, unlocks, stake stickers, achievements and stats." : "Default: a run stops counting toward your profile, unlocks, stake stickers, achievements and stats as soon as the AI plays a move in it."}</div>
     </details>
   </div>`;
 }
@@ -2474,15 +2533,17 @@ function updatePlayTransientUi() {
   if (S.playMode === "play") {
     const btn = document.querySelector(".play-btn");
     if (btn) {
-      btn.disabled = !(S.state && S.state.can_act) || !!S.busy.play;
+      const manual = btn.dataset.action === "playMove";
+      btn.disabled = !(S.state && S.state.can_act) || !!S.busy.play || (manual && isControlScreenState(S.state));
     }
     return;
   }
   const roundEval = isRoundEvalState(S.state);
+  const controlScreen = isControlScreenState(S.state);
   const btn = document.querySelector(".ask-btn");
   if (btn) {
-    btn.disabled = !!S.busy.ask || roundEval;
-    btn.textContent = S.busy.ask ? "Thinking…" : roundEval ? "Cash out in Balatro" : "Ask Barlo";
+    btn.disabled = !!S.busy.ask || roundEval || controlScreen;
+    btn.textContent = S.busy.ask ? "Thinking…" : controlScreen ? "No moves" : roundEval ? "Cash out in Balatro" : "Ask";
   }
   document.querySelectorAll(".rec-refresh").forEach((refresh) => {
     refresh.disabled = !!S.busy.ask;
@@ -2519,6 +2580,7 @@ function renderIfChanged(force) {
     S.historyOpen,
     S.devTrace,
     S.hideLovelyConsole,
+    S.aiRunsCount,
     S.showPerDeck,
     S.modelInfo,
     S.sidebarCollapsed,

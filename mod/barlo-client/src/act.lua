@@ -1,4 +1,4 @@
--- Action validation and execution for the optional Barlo plays mode.
+-- Action validation and execution for the optional Play mode.
 --
 -- Adapted from upstream AnteZero mod/src/act.lua (MIT, commit
 -- 4475dadcdebca50653143f1a6d8185f82c69ddc3), stripped to the action subset
@@ -58,6 +58,8 @@ local function is_pack_state(s)
 end
 
 local function phase_name()
+  local screen = B.screen and B.screen() or nil
+  if screen then return screen end
   return string.lower(B.vanilla_state_name())
 end
 
@@ -118,6 +120,29 @@ local function validate_action(a)
   if type(a) ~= "table" then fail("action must be a table") end
   local k = a.type
   if type(k) ~= "string" then fail("action.type must be a string") end
+  if k == "continue_endless" then
+    if not (B.is_win_screen and B.is_win_screen()) then
+      fail("continue_endless requires the win screen")
+    end
+    return { action = a, kind = k, needs_settle = false }
+  elseif k == "start_new_run" then
+    if not (B.screen and B.screen() == "game_over") then
+      fail("start_new_run requires the game over screen")
+    end
+    local deck = type(a.back) == "string" and G.P_CENTERS[a.back] or nil
+    if type(deck) ~= "table" or (deck.set ~= nil and deck.set ~= "Back") then
+      fail("start_new_run requires a known deck key")
+    end
+    if type(a.stake) ~= "number" or a.stake ~= math.floor(a.stake) or a.stake < 1 or a.stake > 8 then
+      fail("start_new_run stake must be an integer 1..8")
+    end
+    if a.seed ~= nil and (type(a.seed) ~= "string" or #a.seed == 0 or #a.seed > 32) then
+      fail("start_new_run seed must be a short non-empty string")
+    end
+    if G.GAME and G.GAME.challenge then fail("challenge runs are not supported") end
+    return { action = a, kind = k, back = a.back, stake = math.floor(a.stake), seed = a.seed, needs_settle = false }
+  end
+  if B.screen and B.screen() then fail("control screen") end
   if G.STATE == G.STATES.GAME_OVER then fail("game over") end
 
   if k == "select_blind" then
@@ -352,6 +377,33 @@ function A.execute(prep)
     for i, pos in ipairs(prep.order) do new[i] = old[pos] end
     for i = 1, #new do old[i] = new[i] end
     if G.jokers.set_ranks then G.jokers:set_ranks() end
+  elseif k == "continue_endless" then
+    if G.FUNCS and type(G.FUNCS.exit_overlay_menu) == "function" then
+      G.FUNCS.exit_overlay_menu()
+    else
+      fail("Endless Mode control is unavailable")
+    end
+  elseif k == "start_new_run" then
+    local back = G.P_CENTERS[prep.back]
+    if not back then fail("unknown deck " .. tostring(prep.back)) end
+    if G.OVERLAY_MENU and G.FUNCS and type(G.FUNCS.exit_overlay_menu) == "function" then
+      pcall(G.FUNCS.exit_overlay_menu)
+    end
+    if G.SETTINGS then G.SETTINGS.paused = false end
+    if Back and G.GAME then
+      pcall(function() G.GAME.viewed_back = Back(back) end)
+    end
+    if type(G.delete_run) == "function" then
+      pcall(function() G:delete_run() end)
+    end
+    if type(G.start_run) == "function" then
+      G:start_run({ stake = prep.stake, seed = prep.seed })
+      if Back and G.GAME then
+        pcall(function() G.GAME.viewed_back = Back(back) end)
+      end
+    else
+      fail("cannot start a new run in this game state")
+    end
   elseif k == "reorder_hand" then
     local moved = {}
     for i, pos in ipairs(prep.cards) do moved[i] = G.hand.cards[pos] end

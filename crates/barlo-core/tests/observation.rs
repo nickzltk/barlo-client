@@ -1,7 +1,8 @@
 use barlo_core::game::parse_state_bytes;
 use barlo_core::inference::{
     ActionSchema, Card, OrderSlot, PolicyInput, action_names, decision_fingerprint, decode_action,
-    decode_state, eval_config, observation_from_dump, observation_from_game,
+    decode_state, eval_config, live_config, observation_from_dump,
+    observation_from_dump_with_config, observation_from_game,
 };
 use sim::balatro::{ACT_REORDER_HAND, BalConfig, BalEnv, SelSpec, sel_verb_index};
 use sim::data::Joker;
@@ -41,6 +42,16 @@ fn v1_config() -> BalConfig {
         hand_reorder: false,
         ..eval_config()
     }
+}
+
+#[test]
+fn live_config_matches_eval_before_the_win() {
+    let mut env = BalEnv::try_new(eval_config()).expect("env");
+    env.reset("BARLO1");
+    let dump = env.game().to_dump();
+    let eval = observation_from_dump_with_config(&dump, eval_config()).unwrap();
+    let live = observation_from_dump_with_config(&dump, live_config()).unwrap();
+    assert_eq!(eval, live);
 }
 
 #[test]
@@ -213,7 +224,10 @@ fn observation_exposes_reorder_may_matter_for_real_t1_states() {
             .join("../../tests/data/t1")
             .join(name);
         let bytes = std::fs::read(&path).expect("read T1 fixture");
-        let (_, input) = parse_state_bytes(&bytes).expect("parse T1 fixture");
+        let input = parse_state_bytes(&bytes)
+            .expect("parse T1 fixture")
+            .1
+            .expect("observation");
         assert_eq!(
             input.reorder_may_matter, expected,
             "reorder_may_matter mismatch for {name}"
@@ -226,7 +240,10 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/data/t1/standard_pack.json");
     let bytes = std::fs::read(&path).expect("read pack fixture");
-    let (envelope, input) = parse_state_bytes(&bytes).expect("parse pack fixture");
+    let (envelope, input) = {
+        let (e, i) = parse_state_bytes(&bytes).expect("parse pack fixture");
+        (e, i.expect("observation"))
+    };
     assert_eq!(envelope.last_tarot_planet().as_deref(), Some("Judgement"));
     let state = decode_state(&input);
     assert_eq!(state.pack_choices, 1);
@@ -241,7 +258,10 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/data/t1/standard_pack_choices2.json");
     let bytes = std::fs::read(&path).expect("read mega pack fixture");
-    let (_, input) = parse_state_bytes(&bytes).expect("parse mega pack fixture");
+    let input = parse_state_bytes(&bytes)
+        .expect("parse mega pack fixture")
+        .1
+        .expect("observation");
     let state = decode_state(&input);
     assert_eq!(state.pack_choices, 2);
     let action = decode_action(pick, &[], &state).unwrap();
@@ -254,7 +274,10 @@ fn t1_display_hints_decode_from_captured_fixtures() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/data/t1/face_down_wheel.json");
     let bytes = std::fs::read(&path).expect("read face-down fixture");
-    let (_, input) = parse_state_bytes(&bytes).expect("parse face-down fixture");
+    let input = parse_state_bytes(&bytes)
+        .expect("parse face-down fixture")
+        .1
+        .expect("observation");
     let state = decode_state(&input);
     assert!(
         state

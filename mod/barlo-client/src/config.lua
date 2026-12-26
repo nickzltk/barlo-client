@@ -3,5 +3,6 @@
 return {
   enabled = true,
   allow_actions = false,
+  ai_runs_count = false,
   poll_ms = 200,
 }

@@ -31,6 +31,7 @@ fn parses_wrapper_and_raw_dump() {
     });
     let bytes = serde_json::to_vec(&wrapper).unwrap();
     let (env, input) = parse_state_bytes(&bytes).unwrap();
+    let input = input.expect("observation input");
     assert_eq!(env.seq, 7);
     assert_eq!(env.profile.as_deref(), Some("1"));
     assert_eq!(env.game_version.as_deref(), Some("1.0.1o"));
@@ -42,7 +43,21 @@ fn parses_wrapper_and_raw_dump() {
     let raw = serde_json::to_vec(&state).unwrap();
     let (env2, input2) = parse_state_bytes(&raw).unwrap();
     assert_eq!(env2.seq, 0);
-    assert_eq!(input2, input);
+    assert_eq!(input2, Some(input));
+
+    // Control screens (win screen / game over) carry no observation.
+    let control = serde_json::json!({
+        "seq": 8,
+        "ts": now_ms(),
+        "screen": "win_screen",
+        "control": {"screen": "win_screen", "back": "b_red", "stake": 8, "won": true},
+        "state": serde_json::Value::Null,
+    });
+    let bytes = serde_json::to_vec(&control).unwrap();
+    let (env, input) = parse_state_bytes(&bytes).unwrap();
+    assert_eq!(env.screen.as_deref(), Some("win_screen"));
+    assert!(input.is_none());
+    assert_eq!(env.control.unwrap()["back"], "b_red");
 
     // Oversized payloads are rejected.
     let big = vec![b' '; MAX_STATE_BYTES as usize + 1];

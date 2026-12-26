@@ -21,13 +21,13 @@ use crate::models::download::download_verified;
 use crate::{Error, Result};
 
 pub const MOD_ID: &str = "barlo-client";
-pub const MOD_VERSION: &str = "0.3.0";
+pub const MOD_VERSION: &str = "0.4.0";
 pub const MOD_VERSION_READONLY: &str = "0.1.0";
 pub const MOD_VERSION_CHOICES: [&str; 2] = [MOD_VERSION, MOD_VERSION_READONLY];
 pub const LOVELY_VERSION: &str = "0.10.0";
 const MANIFEST_FILE: &str = "barlo_mod_manifest.json";
 
-const MOD_FILES: [(&str, &str); 7] = [
+const MOD_FILES: [(&str, &str); 8] = [
     (
         "lovely.toml",
         include_str!("../../../../mod/barlo-client/lovely.toml"),
@@ -55,6 +55,10 @@ const MOD_FILES: [(&str, &str); 7] = [
     (
         "src/act.lua",
         include_str!("../../../../mod/barlo-client/src/act.lua"),
+    ),
+    (
+        "src/profile_guard.lua",
+        include_str!("../../../../mod/barlo-client/src/profile_guard.lua"),
     ),
 ];
 
@@ -102,8 +106,7 @@ pub fn mod_version_supports_actions(version: &str) -> bool {
     )
 }
 
-const DEFAULT_CONFIG: &str =
-    "{\n  \"enabled\": true,\n  \"allow_actions\": false,\n  \"poll_ms\": 200\n}\n";
+const DEFAULT_CONFIG: &str = "{\n  \"enabled\": true,\n  \"allow_actions\": false,\n  \"ai_runs_count\": false,\n  \"poll_ms\": 200\n}\n";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManifestFile {
@@ -1060,7 +1063,7 @@ pub fn helper_setup_check(paths: &GamePaths, app_data_dir: &Path) -> HelperSetup
 
 /// A config file from the app can change the mod's enabled flag / poll rate.
 /// Read the existing companion-mod config, defaulting to the safe values.
-pub fn read_mod_config(save_dir: &Path) -> (bool, bool, u32) {
+pub fn read_mod_config_full(save_dir: &Path) -> (bool, bool, bool, u32) {
     let path = save_dir.join("barlo_config.json");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let flag = |name: &str, default: bool| -> bool {
@@ -1093,12 +1096,36 @@ pub fn read_mod_config(save_dir: &Path) -> (bool, bool, u32) {
         })
         .unwrap_or(200)
         .clamp(50, 60_000);
-    (flag("enabled", true), flag("allow_actions", false), poll)
+    (
+        flag("enabled", true),
+        flag("allow_actions", false),
+        flag("ai_runs_count", false),
+        poll,
+    )
+}
+
+pub fn read_mod_config(save_dir: &Path) -> (bool, bool, u32) {
+    let (enabled, allow_actions, _, poll) = read_mod_config_full(save_dir);
+    (enabled, allow_actions, poll)
+}
+
+fn write_mod_config_all(
+    save_dir: &Path,
+    enabled: bool,
+    allow_actions: bool,
+    ai_runs_count: bool,
+    poll_ms: u32,
+) -> Result<()> {
+    let poll = poll_ms.clamp(50, 60_000);
+    let text = format!(
+        "{{\n  \"enabled\": {enabled},\n  \"allow_actions\": {allow_actions},\n  \"ai_runs_count\": {ai_runs_count},\n  \"poll_ms\": {poll}\n}}\n"
+    );
+    write_atomic(&save_dir.join("barlo_config.json"), text.as_bytes())
 }
 
 pub fn write_mod_config(save_dir: &Path, enabled: bool, poll_ms: u32) -> Result<()> {
-    let (_, allow_actions, _) = read_mod_config(save_dir);
-    write_mod_config_full(save_dir, enabled, allow_actions, poll_ms)
+    let (_, allow_actions, ai_runs_count, _) = read_mod_config_full(save_dir);
+    write_mod_config_all(save_dir, enabled, allow_actions, ai_runs_count, poll_ms)
 }
 
 pub fn write_mod_config_full(
@@ -1107,18 +1134,22 @@ pub fn write_mod_config_full(
     allow_actions: bool,
     poll_ms: u32,
 ) -> Result<()> {
-    let poll = poll_ms.clamp(50, 60_000);
-    let text = format!(
-        "{{\n  \"enabled\": {enabled},\n  \"allow_actions\": {allow_actions},\n  \"poll_ms\": {poll}\n}}\n"
-    );
-    write_atomic(&save_dir.join("barlo_config.json"), text.as_bytes())
+    let (_, _, ai_runs_count, _) = read_mod_config_full(save_dir);
+    write_mod_config_all(save_dir, enabled, allow_actions, ai_runs_count, poll_ms)
 }
 
 /// Enable/disable the mod's action-command capability while preserving the
 /// existing state-watch settings.
 pub fn set_mod_actions_allowed(save_dir: &Path, allow_actions: bool) -> Result<()> {
-    let (enabled, _, poll) = read_mod_config(save_dir);
-    write_mod_config_full(save_dir, enabled, allow_actions, poll)
+    let (enabled, _, ai_runs_count, poll) = read_mod_config_full(save_dir);
+    write_mod_config_all(save_dir, enabled, allow_actions, ai_runs_count, poll)
+}
+
+/// Whether AI-supported runs count toward profile progress, unlocks and
+/// achievements. Disabled by default.
+pub fn set_ai_runs_count(save_dir: &Path, ai_runs_count: bool) -> Result<()> {
+    let (enabled, allow_actions, _, poll) = read_mod_config_full(save_dir);
+    write_mod_config_all(save_dir, enabled, allow_actions, ai_runs_count, poll)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

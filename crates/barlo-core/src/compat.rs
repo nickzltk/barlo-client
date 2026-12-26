@@ -133,13 +133,16 @@ fn require_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Result
 }
 
 pub fn supported_format(format: &str) -> Result<&'static FormatSpec> {
-    SUPPORTED_FORMATS.iter().find(|s| s.format == format).ok_or_else(|| {
-        let names: Vec<&str> = SUPPORTED_FORMATS.iter().map(|s| s.format).collect();
-        unsupported(format!(
-            "artifact format {format:?} is not supported (supported: {})",
-            names.join(", ")
-        ))
-    })
+    SUPPORTED_FORMATS
+        .iter()
+        .find(|s| s.format == format)
+        .ok_or_else(|| {
+            let names: Vec<&str> = SUPPORTED_FORMATS.iter().map(|s| s.format).collect();
+            unsupported(format!(
+                "artifact format {format:?} is not supported (supported: {})",
+                names.join(", ")
+            ))
+        })
 }
 
 fn contract_arch_version(spec: &FormatSpec) -> u8 {
@@ -948,10 +951,14 @@ mod tests {
             "required_features": [],
             "optional_features": []
         });
-        let v2 = contract_manifest(FORMAT_V2, v2_contract, json!({
-            "arch": "policy", "d_model": 384, "layers": 8, "heads": 12,
-            "deck_emb": true, "value_bins": 64, "value_range": [-2.0, 78.0]
-        }));
+        let v2 = contract_manifest(
+            FORMAT_V2,
+            v2_contract,
+            json!({
+                "arch": "policy", "d_model": 384, "layers": 8, "heads": 12,
+                "deck_emb": true, "value_bins": 64, "value_range": [-2.0, 78.0]
+            }),
+        );
         let m = ModelManifest::parse_value(&v2).unwrap();
         assert_eq!(m.format, FORMAT_V2);
         assert_eq!(m.arch.version, "v2");
@@ -959,7 +966,10 @@ mod tests {
         assert_eq!(m.action_schema, "v1");
 
         let mut missing_range = v2.clone();
-        missing_range["config"].as_object_mut().unwrap().remove("value_range");
+        missing_range["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("value_range");
         assert!(ModelManifest::parse_value(&missing_range).is_err());
 
         let v3_contract = json!({
@@ -973,10 +983,14 @@ mod tests {
             "required_features": [],
             "optional_features": []
         });
-        let v3 = contract_manifest(FORMAT_V3, v3_contract, json!({
-            "arch": "policy", "d_model": 384, "layers": 8, "heads": 12,
-            "deck_emb": true, "value_bins": 0
-        }));
+        let v3 = contract_manifest(
+            FORMAT_V3,
+            v3_contract,
+            json!({
+                "arch": "policy", "d_model": 384, "layers": 8, "heads": 12,
+                "deck_emb": true, "value_bins": 0
+            }),
+        );
         let m = ModelManifest::parse_value(&v3).unwrap();
         assert_eq!(m.format, FORMAT_V3);
         assert_eq!(m.arch.version, "v1");
@@ -990,7 +1004,9 @@ mod tests {
         let mut v1_value_bins = new_manifest();
         v1_value_bins["config"]["value_bins"] = json!(64);
         v1_value_bins["config"]["value_range"] = json!([-2.0, 78.0]);
-        let err = ModelManifest::parse_value(&v1_value_bins).unwrap_err().to_string();
+        let err = ModelManifest::parse_value(&v1_value_bins)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("update Barlo Client"), "{err}");
     }
 

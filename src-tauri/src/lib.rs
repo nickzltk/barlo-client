@@ -8,15 +8,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barlo_core::autoplay::{
-    ACTION_PROTOCOL_VERSION, ActionAck, ActionCommand, ExpectedState, ReorderMemory, cash_out_move,
-    mod_supports_actions, plan_recommendation,
+    ACTION_PROTOCOL_VERSION, ActionAck, ActionCommand, ExpectedState, PlayAction, ReorderMemory,
+    cash_out_move, mod_supports_actions, plan_recommendation,
 };
 use barlo_core::game::install::{
     CleanupReport, InstallReport, LOVELY_VERSION, MOD_VERSION, ModHealth,
     apply_lovely_console_setting, bundled_mod_hash, cleanup_all as cleanup_installation,
     helper_setup_check, install_mod_version, load_manifest, managed_files as list_managed_files,
     mod_files_for, mod_health, mod_version_supports_actions, save_steam_launch_options,
-    set_mod_actions_allowed, uninstall_mod, write_mod_config,
+    set_ai_runs_count as set_mod_ai_runs_count, set_mod_actions_allowed, uninstall_mod,
+    write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
 use barlo_core::game::steam_launch::steam_process_running;
@@ -72,6 +73,15 @@ struct Settings {
     /// Version the user pressed "Later" on, so the banner stays hidden.
     #[serde(default)]
     dismissed_update_version: Option<String>,
+    /// Auto-play starts a new run on the same deck/stake after game over.
+    #[serde(default)]
+    auto_start_new_runs: bool,
+    /// Auto-play presses Endless Mode on the win screen.
+    #[serde(default)]
+    auto_goes_into_endless: bool,
+    /// Whether AI-supported runs count toward the profile. Default off.
+    #[serde(default)]
+    ai_runs_count: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +96,9 @@ impl Default for Settings {
             helper_auto_suppressed: false,
             auto_check_updates: true,
             dismissed_update_version: None,
+            auto_start_new_runs: false,
+            auto_goes_into_endless: false,
+            ai_runs_count: false,
         }
     }
 }
@@ -147,7 +160,7 @@ struct Latest {
     ts: u64,
     profile: Option<String>,
     game_version: Option<String>,
-    input: PolicyInput,
+    input: Option<PolicyInput>,
     summary: StateSummary,
     stale: bool,
     fingerprint: String,
@@ -229,6 +242,8 @@ struct AutoplayController {
     next_auto_at: Option<u64>,
     history: Vec<HistoryEntry>,
     reorder_memory: ReorderMemory,
+    start_new_runs: bool,
+    goes_into_endless: bool,
 }
 
 impl Default for AutoplayController {
@@ -248,6 +263,8 @@ impl Default for AutoplayController {
             next_auto_at: None,
             history: Vec::new(),
             reorder_memory: ReorderMemory::default(),
+            start_new_runs: false,
+            goes_into_endless: false,
         }
     }
 }
@@ -266,6 +283,8 @@ struct AutoplayStatus {
     last_error: Option<String>,
     action_count: u64,
     auto_delay_ms: u64,
+    start_new_runs: bool,
+    goes_into_endless: bool,
     history: Vec<HistoryEntry>,
 }
 
@@ -317,6 +336,8 @@ impl Inner {
         };
         let autoplay = AutoplayController {
             auto_delay_ms: settings.auto_delay_ms,
+            start_new_runs: settings.auto_start_new_runs,
+            goes_into_endless: settings.auto_goes_into_endless,
             ..AutoplayController::default()
         };
         let inner = Self {
@@ -885,6 +906,7 @@ struct AppInfo {
     lovely_version: String,
     bundled_mod_hash: String,
     registry_url: String,
+    ai_runs_count: bool,
 }
 
 #[derive(Serialize)]
@@ -935,6 +957,7 @@ struct ModelCard {
     hf_card_url: Option<String>,
     author: String,
     author_url: String,
+    benchmarks: Option<serde_json::Value>,
     selected: bool,
     installed_revisions: Vec<InstalledRevisionView>,
 }
@@ -1085,7 +1108,7 @@ fn state_view(inner: &Inner) -> StateView {
         Some(l) => {
             let version_warning = match l.game_version.as_deref() {
                 Some(v) if !is_supported_version(Some(v)) => Some(format!(
-                    "Your game reports version {v}; Barlo's simulator is verified against {SUPPORTED_GAME_VERSION}. Advice may be off."
+                    "Your game reports version {v}; the simulator is verified against {SUPPORTED_GAME_VERSION}. Advice may be off."
                 )),
                 _ => None,
             };
@@ -1222,6 +1245,8 @@ fn autoplay_status(inner: &Inner) -> AutoplayStatus {
                 last_error: Some("autoplay lock poisoned".into()),
                 action_count: 0,
                 auto_delay_ms: default_auto_delay_ms(),
+                start_new_runs: false,
+                goes_into_endless: false,
                 history: Vec::new(),
             };
         }
@@ -1243,6 +1268,8 @@ fn autoplay_status(inner: &Inner) -> AutoplayStatus {
         last_error: ctl.last_error.clone(),
         action_count: ctl.action_count,
         auto_delay_ms: ctl.auto_delay_ms,
+        start_new_runs: ctl.start_new_runs,
+        goes_into_endless: ctl.goes_into_endless,
         history: ctl.history.clone(),
     }
 }
@@ -1259,12 +1286,12 @@ fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.3.0 loads, then try Barlo plays."
+            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.0 loads, then try Play mode."
                 .into(),
         );
     }
     Some(
-        "Barlo plays needs Client Bridge Mod 0.3.0 or newer. Repair it in Setup, then fully restart Balatro."
+        "Play mode needs Client Bridge Mod 0.4.0 or newer. Repair it in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -1273,16 +1300,16 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Barlo plays needs the Client Bridge Mod v0.3.0 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.4.0 installed. Repair it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Barlo plays needs Client Bridge Mod v0.3.0 installed (currently v{v}). Repair it in Setup."
+            "Play mode needs Client Bridge Mod v0.4.0 installed (currently v{v}). Repair it in Setup."
         )),
         None => Err(
-            "Barlo plays needs the Client Bridge Mod v0.3.0 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.4.0 installed. Repair it in Setup.".into(),
         ),
     }
 }
@@ -1358,14 +1385,79 @@ fn record_move_complete(inner: &Inner, ctl: &mut AutoplayController, label: &str
 }
 
 fn autoplay_fail(inner: &Inner, ctl: &mut AutoplayController, msg: String) {
-    ctl.auto = false;
+    // An interruption pauses execution but must not clear the user's Auto
+    // checkbox. Only explicit user actions (unchecking Auto / leaving Play
+    // mode) clear it.
     ctl.auto_running = false;
     ctl.status = "stopped".into();
     ctl.message = Some(msg.clone());
     ctl.last_error = Some(msg.clone());
     ctl.in_flight = None;
     ctl.next_auto_at = None;
-    inner.log.log("warn", &format!("autoplay stopped: {msg}"));
+    inner.log.log("warn", &format!("autoplay paused: {msg}"));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_action_command(
+    inner: &Inner,
+    paths: &GamePaths,
+    latest: &Latest,
+    ctl: &mut AutoplayController,
+    action: PlayAction,
+    label: String,
+    context: String,
+) -> Result<(), String> {
+    let _ = std::fs::remove_file(ack_path(paths));
+    set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
+
+    let id = ctl.next_id;
+    ctl.next_id += 1;
+    let now = now_ms();
+    let command = ActionCommand {
+        protocol: ACTION_PROTOCOL_VERSION,
+        id,
+        ts_ms: now,
+        action: action.clone(),
+        expected: Some(ExpectedState {
+            seq: Some(latest.seq),
+            fingerprint: Some(latest.fingerprint.clone()),
+            mod_sig: latest.mod_sig.clone(),
+            phase: latest.summary.phase.clone(),
+        }),
+        note: Some(label.clone()),
+    };
+    write_json_atomic(&command_path(paths), &command)?;
+    ctl.in_flight = Some(InFlight {
+        id,
+        expected_fingerprint: latest.fingerprint.clone(),
+        sent_ms: now,
+        label: label.clone(),
+        context,
+        ack_received: false,
+        post_state_seen: false,
+    });
+    ctl.status = "playing".into();
+    ctl.message = Some(format!("Playing {label}"));
+    ctl.last_error = None;
+    ctl.next_auto_at = None;
+    inner.log.log(
+        "info",
+        &format!("autoplay command id={id} action={action:?} label={label}"),
+    );
+    trace_write(
+        inner,
+        &serde_json::json!({
+            "type": "action_command",
+            "ts": now,
+            "id": id,
+            "state_seq": latest.seq,
+            "fingerprint": latest.fingerprint,
+            "decision_fingerprint": latest.decision_fingerprint,
+            "label": label,
+            "action": action,
+        }),
+    );
+    Ok(())
 }
 
 fn execute_cycle(
@@ -1380,12 +1472,67 @@ fn execute_cycle(
     if let Some(msg) = action_capability_error(Some(latest)) {
         return Err(msg);
     }
-    if latest.summary.phase == "game_over" || latest.summary.run_won {
-        return Err("Run complete — no moves to play.".into());
+    match latest.summary.phase.as_str() {
+        "win_screen" => {
+            if !ctl.goes_into_endless {
+                return Err(
+                    "Run won — press Endless Mode in Balatro (or enable 'Goes into endless')."
+                        .into(),
+                );
+            }
+            let context = format!("Ante {} win screen", latest.summary.ante.max(8));
+            return send_action_command(
+                inner,
+                paths,
+                latest,
+                ctl,
+                PlayAction::ContinueEndless,
+                "Enter Endless Mode".into(),
+                context,
+            );
+        }
+        "game_over" => {
+            if !ctl.start_new_runs {
+                return Err(
+                    "Run over — start a new run in Balatro (or enable 'Start new runs').".into(),
+                );
+            }
+            if latest.summary.deck_key.is_empty() || !(1..=8).contains(&latest.summary.stake) {
+                return Err("Cannot start a new run: deck/stake missing from game state.".into());
+            }
+            let action = PlayAction::StartNewRun {
+                back: latest.summary.deck_key.clone(),
+                stake: latest.summary.stake as u8,
+                seed: None,
+            };
+            let context = format!("New run: {}", latest.summary.deck_key);
+            return send_action_command(
+                inner,
+                paths,
+                latest,
+                ctl,
+                action,
+                "Start new run".into(),
+                context,
+            );
+        }
+        _ => {}
     }
+    if latest.summary.phase == "game_over" || latest.summary.phase == "win_screen" {
+        return Err("No model action on this screen.".into());
+    }
+    let input = latest
+        .input
+        .as_ref()
+        .ok_or_else(|| "No model observation for this screen.".to_string())?;
 
-    let plan = if latest.summary.phase == "round_eval" {
-        cash_out_move(&latest.summary, &latest.input).map_err(|e| e.to_string())?
+    let (play_action, label, context) = if latest.summary.phase == "round_eval" {
+        let plan = cash_out_move(&latest.summary, input).map_err(|e| e.to_string())?;
+        (
+            plan.play,
+            plan.action.label.clone(),
+            history_context(&latest.summary, latest.blind_on_deck.as_deref()),
+        )
     } else {
         ctl.status = "thinking".into();
         ctl.message = Some("Thinking…".into());
@@ -1402,72 +1549,16 @@ fn execute_cycle(
             return Ok(());
         }
         ctl.reorder_memory.observe(&latest.summary);
-        plan_recommendation(
-            &rec,
-            &latest.summary,
-            &latest.input,
-            &mut ctl.reorder_memory,
+        let plan = plan_recommendation(&rec, &latest.summary, input, &mut ctl.reorder_memory)
+            .map_err(|e| e.to_string())?;
+        (
+            plan.play,
+            plan.action.label.clone(),
+            history_context(&latest.summary, latest.blind_on_deck.as_deref()),
         )
-        .map_err(|e| e.to_string())?
     };
 
-    let _ = std::fs::remove_file(ack_path(paths));
-    set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
-
-    let id = ctl.next_id;
-    ctl.next_id += 1;
-    let now = now_ms();
-    let command = ActionCommand {
-        protocol: ACTION_PROTOCOL_VERSION,
-        id,
-        ts_ms: now,
-        action: plan.play.clone(),
-        expected: Some(ExpectedState {
-            seq: Some(latest.seq),
-            fingerprint: Some(latest.fingerprint.clone()),
-            mod_sig: latest.mod_sig.clone(),
-            phase: latest.summary.phase.clone(),
-        }),
-        note: Some(plan.action.label.clone()),
-    };
-    write_json_atomic(&command_path(paths), &command)?;
-    let label = plan.action.label.clone();
-    let context = history_context(&latest.summary, latest.blind_on_deck.as_deref());
-    ctl.in_flight = Some(InFlight {
-        id,
-        expected_fingerprint: latest.fingerprint.clone(),
-        sent_ms: now,
-        label: label.clone(),
-        context,
-        ack_received: false,
-        post_state_seen: false,
-    });
-    ctl.status = "playing".into();
-    ctl.message = Some(format!("Playing {label}"));
-    ctl.last_error = None;
-    ctl.next_auto_at = None;
-    inner.log.log(
-        "info",
-        &format!(
-            "autoplay command id={id} action={} picks={:?} label={label}",
-            plan.action.action, plan.action.picks
-        ),
-    );
-    trace_write(
-        inner,
-        &serde_json::json!({
-            "type": "action_command",
-            "ts": now,
-            "id": id,
-            "state_seq": latest.seq,
-            "fingerprint": latest.fingerprint,
-            "decision_fingerprint": latest.decision_fingerprint,
-            "label": label,
-            "action": plan.play,
-            "source": format!("{:?}", plan.source).to_lowercase(),
-        }),
-    );
-    Ok(())
+    send_action_command(inner, paths, latest, ctl, play_action, label, context)
 }
 
 fn autoplay_tick(inner: &Arc<Inner>) {
@@ -1635,19 +1726,15 @@ fn autoplay_tick(inner: &Arc<Inner>) {
         return;
     };
     if latest.stale {
-        autoplay_fail(
-            inner,
-            &mut ctl,
-            "Game state is stale — autoplay stopped.".into(),
-        );
+        // A stale state is usually a closed game or a paused transition. Keep
+        // Auto armed and waiting so the next valid state resumes automatically.
+        ctl.status = "waiting".into();
+        ctl.message = Some("Waiting for game state…".into());
+        ctl.next_auto_at = None;
         return;
     }
     if let Some(msg) = action_capability_error(Some(&latest)) {
         autoplay_fail(inner, &mut ctl, msg);
-        return;
-    }
-    if latest.summary.phase == "game_over" || latest.summary.run_won {
-        autoplay_fail(inner, &mut ctl, "Run complete — autoplay stopped.".into());
         return;
     }
     if let Err(msg) = execute_cycle(inner, &paths, &latest, &mut ctl) {
@@ -1721,23 +1808,57 @@ fn watcher_loop(inner: Arc<Inner>) {
                         input,
                         stale,
                     } => {
-                        if let Err(e) = validate_input(&input) {
-                            set_watch(inner.as_ref(), "error", Some(e.to_string()));
+                        let screen = envelope.screen.clone();
+                        let validation: std::result::Result<Option<PolicyInput>, String> =
+                            if let Some(screen) = screen.as_deref() {
+                                if screen == "win_screen" || screen == "game_over" {
+                                    Ok(None)
+                                } else {
+                                    Err(format!("unknown control screen {screen:?}"))
+                                }
+                            } else if let Some(input) = input.as_ref() {
+                                validate_input(input)
+                                    .map(|_| Some(input.clone()))
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                Err(
+                                    "state file has neither a screen nor a parseable observation"
+                                        .into(),
+                                )
+                            };
+                        if let Err(e) = validation {
+                            set_watch(inner.as_ref(), "error", Some(e));
                         } else {
-                            let mut summary = decode_state(&input);
-                            summary.last_tarot_planet = envelope.last_tarot_planet();
-                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                            for v in &input.obs {
-                                v.to_bits().hash(&mut hasher);
-                            }
-                            for v in &input.sel {
-                                v.to_bits().hash(&mut hasher);
-                            }
-                            input.mask.hash(&mut hasher);
-                            input.specs.hash(&mut hasher);
-                            input.hctx.hash(&mut hasher);
-                            let fingerprint = format!("{:016x}", hasher.finish());
-                            let decision_fingerprint = decision_fingerprint(&input);
+                            let (summary, input_opt, fingerprint, decision_fingerprint) =
+                                if let Some(screen) = screen.clone() {
+                                    let summary =
+                                        StateSummary::control(&screen, envelope.control.as_ref());
+                                    let mut hasher =
+                                        std::collections::hash_map::DefaultHasher::new();
+                                    screen.hash(&mut hasher);
+                                    envelope.control.hash(&mut hasher);
+                                    envelope.seq.hash(&mut hasher);
+                                    let fingerprint = format!("{:016x}", hasher.finish());
+                                    (summary, None, fingerprint.clone(), fingerprint)
+                                } else {
+                                    let input = input.expect("validated input");
+                                    let mut summary = decode_state(&input);
+                                    summary.last_tarot_planet = envelope.last_tarot_planet();
+                                    let mut hasher =
+                                        std::collections::hash_map::DefaultHasher::new();
+                                    for v in &input.obs {
+                                        v.to_bits().hash(&mut hasher);
+                                    }
+                                    for v in &input.sel {
+                                        v.to_bits().hash(&mut hasher);
+                                    }
+                                    input.mask.hash(&mut hasher);
+                                    input.specs.hash(&mut hasher);
+                                    input.hctx.hash(&mut hasher);
+                                    let fingerprint = format!("{:016x}", hasher.finish());
+                                    let decision_fingerprint = decision_fingerprint(&input);
+                                    (summary, Some(input), fingerprint, decision_fingerprint)
+                                };
                             let previous_key =
                                 inner.latest.lock().ok().and_then(|l| {
                                     l.as_ref().map(|l| (l.seq, l.fingerprint.clone()))
@@ -1748,7 +1869,7 @@ fn watcher_loop(inner: Arc<Inner>) {
                                 ts: envelope.ts,
                                 profile: envelope.profile.clone(),
                                 game_version: envelope.game_version.clone(),
-                                input,
+                                input: input_opt,
                                 summary,
                                 stale,
                                 fingerprint,
@@ -1777,6 +1898,8 @@ fn watcher_loop(inner: Arc<Inner>) {
                                         "mod_version": envelope.mod_version,
                                         "action_protocol": envelope.action_protocol,
                                         "mod_sig": envelope.mod_sig,
+                                        "screen": envelope.screen,
+                                        "control": envelope.control,
                                         "fingerprint": new_key.1,
                                         "decision_fingerprint": decision_fingerprint,
                                         "state": envelope.state,
@@ -1871,6 +1994,13 @@ fn get_app_info(state: State<'_, AppState>) -> AppInfo {
         lovely_version: LOVELY_VERSION.into(),
         bundled_mod_hash: bundled_mod_hash(),
         registry_url: DEFAULT_REGISTRY_URL.into(),
+        ai_runs_count: state
+            .inner
+            .settings
+            .lock()
+            .ok()
+            .map(|s| s.ai_runs_count)
+            .unwrap_or(false),
     }
 }
 
@@ -1947,6 +2077,7 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
                 hf_card_url: e.card_url(&reg.hf_repo),
                 author: e.author.clone(),
                 author_url: e.author_url.clone(),
+                benchmarks: e.benchmarks.clone(),
                 selected,
                 installed_revisions: revisions,
             });
@@ -1998,6 +2129,7 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
             hf_card_url: None,
             author: String::new(),
             author_url: String::new(),
+            benchmarks: None,
             selected,
             installed_revisions: revisions,
         });
@@ -2248,6 +2380,17 @@ fn install_companion_mod_inner(
         report
             .warnings
             .push(format!("Could not update Steam launch options: {e}"));
+    }
+    let ai_runs_count = inner
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.ai_runs_count)
+        .unwrap_or(false);
+    if let Err(e) = set_mod_ai_runs_count(&paths.save_dir, ai_runs_count) {
+        report
+            .warnings
+            .push(format!("Could not write AI-run counting setting: {e}"));
     }
     cleanup_autoplay_files(&paths);
     reset_autoplay_controller(inner);
@@ -2731,7 +2874,13 @@ fn recommend_for_latest(
         }
     };
 
-    match engine.recommend(&latest.input, &model_id, &display) {
+    let Some(input) = latest.input.as_ref() else {
+        return Err((
+            "control_screen".into(),
+            "No model recommendation is available on this screen.".into(),
+        ));
+    };
+    match engine.recommend(input, &model_id, &display) {
         Ok(mut rec) => {
             rec.state.highlighted = rec
                 .action
@@ -2767,7 +2916,7 @@ fn recommend_for_latest(
                     "value": rec.value,
                     "inference_ms": rec.inference_ms,
                     "alternate_action": rec.alternate_action,
-                    "reorder_may_matter": latest.input.reorder_may_matter,
+                    "reorder_may_matter": latest.input.as_ref().is_some_and(|i| i.reorder_may_matter),
                 }),
             );
             Ok(rec)
@@ -2851,7 +3000,7 @@ fn play_move(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
         return Err("An action is already in progress.".into());
     }
     if ctl.mode != PlayMode::Play {
-        return Err("Switch to Barlo plays first.".into());
+        return Err("Switch to Play mode first.".into());
     }
     ensure_installed_actions(inner, &paths)?;
     if let Err(msg) = execute_cycle(inner, &paths, &latest, &mut ctl) {
@@ -2890,7 +3039,7 @@ fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplaySta
         ctl.last_error = None;
         ctl.next_auto_at = None;
         set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
-        inner.log.log("info", "play mode: Barlo plays");
+        inner.log.log("info", "play mode: play");
     } else {
         let had_flight = ctl.in_flight.take().is_some();
         ctl.mode = PlayMode::Ask;
@@ -2908,7 +3057,7 @@ fn set_play_mode(state: State<'_, AppState>, mode: String) -> Result<AutoplaySta
                 .log
                 .log("warn", "switched to Ask mode while an action was in flight");
         }
-        inner.log.log("info", "play mode: Ask Barlo");
+        inner.log.log("info", "play mode: advise");
     }
     drop(ctl);
     Ok(autoplay_status(inner))
@@ -2922,7 +3071,7 @@ fn set_auto_play(state: State<'_, AppState>, auto: bool) -> Result<AutoplayStatu
         .lock()
         .map_err(|_| "autoplay lock poisoned".to_string())?;
     if auto && ctl.mode != PlayMode::Play {
-        return Err("Switch to Barlo plays first.".into());
+        return Err("Switch to Play mode first.".into());
     }
     if auto {
         let paths = require_paths(inner)?;
@@ -2969,7 +3118,7 @@ fn start_autoplay(state: State<'_, AppState>) -> Result<AutoplayStatus, String> 
         .lock()
         .map_err(|_| "autoplay lock poisoned".to_string())?;
     if ctl.mode != PlayMode::Play {
-        return Err("Switch to Barlo plays first.".into());
+        return Err("Switch to Play mode first.".into());
     }
     if !ctl.auto {
         return Err("Turn on Auto first.".into());
@@ -3003,7 +3152,7 @@ fn stop_autoplay(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
     ctl.next_auto_at = None;
     let _ = std::fs::remove_file(command_path(&paths));
     let _ = std::fs::remove_file(ack_path(&paths));
-    // Stay in Barlo plays mode; manual Play next move remains available.
+    // Stay in Play mode; manual Play next move remains available.
     if ctl.mode == PlayMode::Play {
         set_mod_actions_allowed(&paths.save_dir, true).map_err(|e| e.to_string())?;
     }
@@ -3194,6 +3343,63 @@ fn set_dev_trace(state: State<'_, AppState>, enabled: bool) -> Result<TraceStatu
     }
     inner.save_settings()?;
     Ok(trace_status(inner))
+}
+
+#[tauri::command]
+fn set_auto_run_options(
+    state: State<'_, AppState>,
+    start_new_runs: bool,
+    goes_into_endless: bool,
+) -> Result<AutoplayStatus, String> {
+    let inner = &state.inner;
+    {
+        let mut ctl = inner
+            .autoplay
+            .lock()
+            .map_err(|_| "autoplay lock poisoned".to_string())?;
+        ctl.start_new_runs = start_new_runs;
+        ctl.goes_into_endless = goes_into_endless;
+    }
+    {
+        let mut settings = inner
+            .settings
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        settings.auto_start_new_runs = start_new_runs;
+        settings.auto_goes_into_endless = goes_into_endless;
+    }
+    inner.save_settings()?;
+    inner.log.log(
+        "info",
+        &format!(
+            "auto options: start_new_runs={start_new_runs} goes_into_endless={goes_into_endless}"
+        ),
+    );
+    Ok(autoplay_status(inner))
+}
+
+#[tauri::command]
+fn set_ai_runs_count(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let inner = &state.inner;
+    {
+        let mut settings = inner
+            .settings
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        settings.ai_runs_count = enabled;
+    }
+    inner.save_settings()?;
+    let Some(paths) = inner.paths.lock().ok().and_then(|p| p.clone()) else {
+        return Ok(());
+    };
+    if paths.save_dir.join("barlo_config.json").is_file() {
+        set_mod_ai_runs_count(&paths.save_dir, enabled).map_err(|e| e.to_string())?;
+    }
+    inner.log.log(
+        "info",
+        &format!("AI-supported runs count setting: {enabled}"),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -3524,6 +3730,8 @@ pub fn run() {
             start_autoplay,
             stop_autoplay,
             set_auto_delay,
+            set_auto_run_options,
+            set_ai_runs_count,
             get_dev_trace,
             set_dev_trace,
             get_hide_lovely_console,
@@ -3589,12 +3797,23 @@ mod tests {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.auto_check_updates);
         assert!(old.dismissed_update_version.is_none());
+        assert!(!old.auto_start_new_runs);
+        assert!(!old.auto_goes_into_endless);
+        assert!(!old.ai_runs_count);
         let parsed: Settings = serde_json::from_str(
-            r#"{"auto_check_updates": false, "dismissed_update_version": "1.2.0"}"#,
+            r#"{"auto_check_updates": false, "dismissed_update_version": "1.2.0", "auto_start_new_runs": true, "auto_goes_into_endless": true, "ai_runs_count": true}"#,
         )
         .unwrap();
         assert!(!parsed.auto_check_updates);
         assert_eq!(parsed.dismissed_update_version.as_deref(), Some("1.2.0"));
+        assert!(parsed.auto_start_new_runs);
+        assert!(parsed.auto_goes_into_endless);
+        assert!(parsed.ai_runs_count);
+        let json = serde_json::to_string(&parsed).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.auto_start_new_runs);
+        assert!(back.auto_goes_into_endless);
+        assert!(back.ai_runs_count);
     }
 
     #[test]

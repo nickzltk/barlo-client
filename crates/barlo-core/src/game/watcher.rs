@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::inference::{PolicyInput, observation_from_dump};
+use crate::inference::{PolicyInput, live_config, observation_from_dump_with_config};
 use crate::{Error, Result};
 
 pub const MAX_STATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -37,6 +37,12 @@ pub struct StateEnvelope {
     pub action_protocol: Option<u32>,
     #[serde(default)]
     pub mod_sig: Option<String>,
+    /// Set by the companion mod for non-decision control screens
+    /// (`win_screen`, `game_over`); no model observation is built for these.
+    #[serde(default)]
+    pub screen: Option<String>,
+    #[serde(default)]
+    pub control: Option<Value>,
     pub state: Value,
 }
 
@@ -52,7 +58,7 @@ pub enum WatchEvent {
     /// A new, parsed state and its policy inputs.
     New {
         envelope: StateEnvelope,
-        input: PolicyInput,
+        input: Option<PolicyInput>,
         stale: bool,
     },
     /// Corrupt/truncated or unreadable dump; the watcher retries a few polls
@@ -90,8 +96,9 @@ pub fn is_supported_version(version: Option<&str>) -> bool {
     }
 }
 
-/// Parse the bytes of a state file into an envelope + policy inputs.
-pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
+/// Parse the bytes of a state file into an envelope + optional policy inputs
+/// (control screens such as the win screen/game over have no observation).
+pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, Option<PolicyInput>)> {
     if bytes.len() as u64 > MAX_STATE_BYTES {
         return Err(Error::StateFile(format!(
             "state file is {} bytes (limit {MAX_STATE_BYTES})",
@@ -102,7 +109,9 @@ pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
     let obj = value
         .as_object()
         .ok_or_else(|| Error::StateFile("state file must be a JSON object".into()))?;
-    let is_wrapper = obj.contains_key("seq") && obj.get("state").is_some_and(|s| s.is_object());
+    let is_wrapper = obj.contains_key("seq")
+        && (obj.get("state").is_some_and(|s| s.is_object())
+            || obj.get("screen").is_some_and(|s| s.is_string()));
     let envelope = if is_wrapper {
         let seq = obj
             .get("seq")
@@ -119,6 +128,12 @@ pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
             .and_then(Value::as_str)
             .map(str::to_string);
         let state = obj.get("state").cloned().unwrap_or(Value::Null);
+        let screen = obj
+            .get("screen")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let control = obj.get("control").cloned();
         StateEnvelope {
             seq,
             ts,
@@ -136,6 +151,8 @@ pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
                 .get("mod_sig")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            screen,
+            control,
             state,
         }
     } else {
@@ -171,16 +188,25 @@ pub fn parse_state_bytes(bytes: &[u8]) -> Result<(StateEnvelope, PolicyInput)> {
                 .get("mod_sig")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            screen: None,
+            control: None,
             state: value,
         }
     };
-    let input = observation_from_dump(&envelope.state)?;
+    let input = if envelope.screen.is_some() {
+        None
+    } else {
+        Some(observation_from_dump_with_config(
+            &envelope.state,
+            live_config(),
+        )?)
+    };
     Ok((envelope, input))
 }
 
 /// Read and validate a state file, skipping locked files. `None` when the file
 /// or its lock is absent.
-pub fn read_state_file(state_path: &Path) -> Result<Option<(StateEnvelope, PolicyInput)>> {
+pub fn read_state_file(state_path: &Path) -> Result<Option<(StateEnvelope, Option<PolicyInput>)>> {
     let lock = state_path.with_extension("lock");
     if lock.exists() {
         return Ok(None);

@@ -186,7 +186,11 @@ fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
 
     // The registry mirrors the manifest's contract block. Formats after v1
     // require it, and each format accepts only its own contract.
-    let formats = ["barlo-safetensors-v1", "barlo-safetensors-v2", "barlo-safetensors-v3"];
+    let formats = [
+        "barlo-safetensors-v1",
+        "barlo-safetensors-v2",
+        "barlo-safetensors-v3",
+    ];
     let blocks: Vec<_> = formats.iter().map(|f| contract_block(f)).collect();
     for (i, format) in formats.iter().enumerate() {
         for (j, block) in blocks.iter().enumerate() {

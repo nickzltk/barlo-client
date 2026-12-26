@@ -388,11 +388,7 @@ impl Policy {
                     }
                 })
                 .collect();
-            Some(
-                (0..bins)
-                    .map(|i| (edges[i] + edges[i + 1]) * 0.5)
-                    .collect(),
-            )
+            Some((0..bins).map(|i| (edges[i] + edges[i + 1]) * 0.5).collect())
         } else {
             None
         };
@@ -1144,10 +1140,7 @@ impl Policy {
                     centers.len()
                 )));
             }
-            let max = v_vec
-                .iter()
-                .copied()
-                .fold(f32::NEG_INFINITY, f32::max);
+            let max = v_vec.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let mut sum = 0.0f32;
             let mut weighted = 0.0f32;
             for (&logit, &center) in v_vec.iter().zip(centers) {
@@ -1549,8 +1542,8 @@ mod tests {
         cfg.value_bins = 4;
         cfg.value_range = Some(vec![-2.0, 78.0]);
         let bytes = tiny_tensors(&cfg, ActionSchema::V1);
-        let policy = Policy::from_parts(cfg, ActionSchema::V1, &bytes)
-            .expect("tiny HL-Gauss model loads");
+        let policy =
+            Policy::from_parts(cfg, ActionSchema::V1, &bytes).expect("tiny HL-Gauss model loads");
         let input = blank_input(ActionSchema::V1);
         let out = policy.predict(&input).expect("HL-Gauss model predicts");
         assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);

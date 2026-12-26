@@ -1,11 +1,11 @@
 # Barlo Client companion mod — Lovely-only loader (no Steamodded).
 #
 # Registers the Lua modules and calls require('barlo_client').update(dt) once
-# per frame after the game's own G:update(dt). Read-only in Ask Barlo mode;
-# optional opt-in Barlo plays accepts bounded one-shot action commands.
+# per frame after the game's own G:update(dt). Read-only in Advise mode;
+# optional opt-in Play mode accepts bounded one-shot action commands.
 
 [manifest]
-version = "0.3.0"
+version = "0.4.0"
 dump_lua = true
 priority = 0
 
@@ -32,6 +32,12 @@ name = "barlo_client_state"
 source = "src/act.lua"
 before = "main.lua"
 name = "barlo_client_act"
+
+[[patches]]
+[patches.module]
+source = "src/profile_guard.lua"
+before = "main.lua"
+name = "barlo_client_profile_guard"
 
 [[patches]]
 [patches.module]

@@ -162,7 +162,10 @@ fn matrix_accepts_config_driven_policy_v2_and_rejects_bad_value_heads() {
     assert_eq!(parsed.runtime, "candle-policy-v2");
 
     let mut no_range = v2.clone();
-    no_range["config"].as_object_mut().unwrap().remove("value_range");
+    no_range["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("value_range");
     assert!(ModelManifest::parse_value(&no_range).is_err());
 
     let mut v1_value_bins = exported_manifest("barlo-safetensors-v1");
@@ -329,7 +332,11 @@ fn only_policy_v2_accepts_binned_critic_and_computed_inputs_are_rejected() {
     let binned = exported_manifest("barlo-safetensors-v2");
     ModelManifest::parse_value(&binned).unwrap();
 
-    for format in ["barlo-safetensors-v1", "barlo-safetensors-v2", "barlo-safetensors-v3"] {
+    for format in [
+        "barlo-safetensors-v1",
+        "barlo-safetensors-v2",
+        "barlo-safetensors-v3",
+    ] {
         let mut computed = exported_manifest(format);
         computed["contract"]["required_features"] = json!(["computed-policy-inputs"]);
         let err = ModelManifest::parse_value(&computed)

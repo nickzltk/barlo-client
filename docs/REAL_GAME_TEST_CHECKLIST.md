@@ -101,7 +101,7 @@ application can process it.
 
 ## 7. Recommendation verification
 
-- [ ] Press **What would Barlo do?**
+- [ ] Press **Ask**
 - [ ] Verify that a recommendation is displayed.
 - [ ] Verify that selected cards are highlighted correctly.
 - [ ] Verify that the action description is readable.
@@ -116,25 +116,42 @@ application can process it.
 
 ## 9. Read-only / opt-in action behaviour
 
-- [ ] Verify that in Ask Barlo mode Barlo does not execute game actions.
+- [ ] Verify that in Advise mode the model does not execute game actions.
 - [ ] Verify that Barlo does not modify game saves by itself (outside normal
-      game actions when Barlo plays is explicitly enabled).
+      game actions when Play mode is explicitly enabled).
 - [ ] Verify that normal gameplay continues when the application is open.
-- [ ] Verify that Barlo plays is off by default and requires explicit mode
+- [ ] Verify that Play mode is off by default and requires explicit mode
       selection; Stop is always reachable.
-- [ ] Verify that Barlo plays executes one move per Play move press, and Auto
+- [ ] Verify that Play mode executes one move per Play move press, and Auto
       plays one move per settled state; verify shop, packs, reorder, forced
       card/Death ordering and cash-out.
-- [ ] Verify that an old companion mod (< 0.3.0) disables Barlo plays with a
+- [ ] Verify that an old companion mod (< 0.4.0) disables Play mode with a
       reinstall message.
-- [ ] Verify Setup installs companion mod v0.3.0 (interactive); there is no
+- [ ] Verify win screen: Auto with **Goes into endless** off pauses with Auto
+      still ticked; enabling it and pressing **Start auto-play** presses Endless
+      Mode and continues the run.
+- [ ] Verify game over: Auto with **Starts new runs** off pauses with Auto still
+      ticked; enabling it and pressing **Start auto-play** starts a new run on
+      the same deck/stake.
+- [ ] Verify Auto stays ticked when an action is interrupted (e.g. win screen,
+      game over, stale state, rejected action); only unchecking Auto or leaving
+      Play mode clears it.
+- [ ] Verify Setup checkbox **AI-supported runs count for unlockables, stake
+      stickers, achievements, etc.** is off by default; with it off, a run where
+      the AI plays a move does not change profile unlocks/achievements/stats
+      after the run ends, while player settings and next-run choices are kept.
+      With it on, AI-supported runs count normally.
+- [ ] Verify model-neutral labels (**Advise** / **Play** / **Ask**) and generic
+      model info (win-rate benchmarks from the registry, no hardcoded Barlo
+      model names/rates).
+- [ ] Verify Setup installs companion mod v0.4.0; there is no
       version dropdown or v0.1.0 option.
 - [ ] Verify `reorder_hand` in the real game: the picked cards move to the front
       of the hand in order, nothing is selected, and the next recommendation
       reads the new order.
 - [ ] Verify manual Play always previews (no Preview switch with Auto off),
       Auto arms without playing, **Start auto-play** starts and becomes
-      **STOP**, STOP stays in Barlo plays and returns to Start auto-play, and
+      **STOP**, STOP stays in Play mode and returns to Start auto-play, and
       the Preview toggle appears only when Auto is on. Verify the move delay
       slider updates live while dragging without snapping back.
 - [ ] Verify clicking anywhere on the move strip opens the scrollable full move
@@ -203,7 +220,7 @@ Legend: check exactly one of **Pass** or **Fail** per item, and record notes.
 | 6.7 Standard pack: application processes it | [ ] | [ ] | |
 | 6.8 Buffoon pack: valid state captured | [ ] | [ ] | |
 | 6.8 Buffoon pack: application processes it | [ ] | [ ] | |
-| 7. Press **What would Barlo do?** | [ ] | [ ] | |
+| 7. Press **Ask** | [ ] | [ ] | |
 | 7. Recommendation is displayed | [ ] | [ ] | |
 | 7. Selected cards are highlighted correctly | [ ] | [ ] | |
 | 7. Action description is readable | [ ] | [ ] | |
@@ -214,10 +231,15 @@ Legend: check exactly one of **Pass** or **Fail** per item, and record notes.
 | 9. Ask mode does not execute game actions | [ ] | [ ] | |
 | 9. Barlo does not modify game saves by itself | [ ] | [ ] | |
 | 9. Normal gameplay continues while the application is open | [ ] | [ ] | |
-| 9. Barlo plays off by default; Stop reachable | [ ] | [ ] | |
-| 9. Barlo plays manual/Auto one move per press/state | [ ] | [ ] | |
-| 9. Barlo plays shop/packs/reorder/forced/Death/cash-out | [ ] | [ ] | |
-| 9. Old mod disables Barlo plays with reinstall message | [ ] | [ ] | |
+| 9. Play mode off by default; Stop reachable | [ ] | [ ] | |
+| 9. Play mode manual/Auto one move per press/state | [ ] | [ ] | |
+| 9. Play mode shop/packs/reorder/forced/Death/cash-out | [ ] | [ ] | |
+| 9. Old mod disables Play mode with reinstall message | [ ] | [ ] | |
+| 9. Endless Mode control screen / Auto option | [ ] | [ ] | |
+| 9. New-run control screen / Auto option | [ ] | [ ] | |
+| 9. Auto stays ticked on interruption | [ ] | [ ] | |
+| 9. AI-supported runs count off by default / profile guard | [ ] | [ ] | |
+| 9. Model-neutral labels and registry benchmarks | [ ] | [ ] | |
 | 10. Companion mod uninstalls | [ ] | [ ] | |
 | 10. Barlo-created files are removed | [ ] | [ ] | |
 | 10. Original backed-up files are restored | [ ] | [ ] | |

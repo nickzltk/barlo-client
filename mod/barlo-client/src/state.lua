@@ -216,6 +216,7 @@ end
 function B.stable_state()
   local s = G.STATE
   local S = G.STATES or {}
+  if B.is_win_screen() then return true end
   if s == S.SELECTING_HAND then return G.STATE_COMPLETE and G.buttons ~= nil end
   if s == S.SHOP then return G.STATE_COMPLETE and G.shop ~= nil and G.shop_jokers ~= nil end
   if s == S.BLIND_SELECT then return G.STATE_COMPLETE and G.blind_select ~= nil end
@@ -227,11 +228,57 @@ function B.stable_state()
   return false
 end
 
+function B.is_win_screen()
+  local ok, res = pcall(function()
+    return G and G.OVERLAY_MENU and G.STATE ~= (G.STATES and G.STATES.GAME_OVER)
+      and G.OVERLAY_MENU.get_UIE_by_ID ~= nil
+      and G.OVERLAY_MENU:get_UIE_by_ID('you_win_UI') ~= nil
+  end)
+  return ok and res == true
+end
+
+function B.screen()
+  if not (G and G.GAME and G.STATES) then return nil end
+  if G.STATE == G.STATES.GAME_OVER then return "game_over" end
+  if B.is_win_screen() then return "win_screen" end
+  return nil
+end
+
+function B.is_control_state()
+  return B.screen() ~= nil
+end
+
+function B.control_info()
+  local screen = B.screen()
+  if not screen then return nil end
+  local g = G.GAME
+  local back = nil
+  if g.selected_back and g.selected_back.effect and g.selected_back.effect.center then
+    back = g.selected_back.effect.center.key
+  elseif g.selected_back_key then
+    back = g.selected_back_key.key
+  end
+  return {
+    screen = screen,
+    back = back,
+    stake = g.stake,
+    seed = g.pseudorandom and g.pseudorandom.seed or nil,
+    ante = g.round_resets and g.round_resets.ante or nil,
+    dollars = g.dollars,
+    won = g.won,
+    win_ante = g.win_ante,
+    challenge = g.challenge,
+  }
+end
+
 function B.quiet_now()
   if not (G and G.E_MANAGER and G.CONTROLLER and G.GAME) then return false end
   local locked = false
   for _, v in pairs(G.CONTROLLER.locks or {}) do if v then locked = true end end
-  local paused_or_menu = (G.SETTINGS and G.SETTINGS.paused) or G.OVERLAY_MENU ~= nil
+  -- Win and game-over screens are control states: their overlay/menu is the
+  -- screen itself, not a pause that should block state capture.
+  local paused_or_menu = B.screen() == nil
+    and ((G.SETTINGS and G.SETTINGS.paused) or G.OVERLAY_MENU ~= nil)
   return B.blocking_pending() == 0 and not locked and B.stable_state()
     and (G.GAME.STOP_USE or 0) == 0 and not paused_or_menu
 end
@@ -382,6 +429,8 @@ function B.state_signature()
     add("|")
   end
   add(B.vanilla_state_name())
+  add(B.screen() or "")
+  add(G.GAME.won and "won" or "")
   add(G.GAME.round_resets and G.GAME.round_resets.ante or "")
   add(G.GAME.round or "")
   add(G.GAME.dollars or "")

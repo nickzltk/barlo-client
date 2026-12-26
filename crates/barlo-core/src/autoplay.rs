@@ -20,7 +20,7 @@ use crate::{Error, Result};
 pub const ACTION_PROTOCOL_VERSION: u32 = 1;
 
 /// Oldest mod version that can execute every [`PlayAction`].
-pub const MIN_ACTION_MOD_VERSION: &str = "0.3.0";
+pub const MIN_ACTION_MOD_VERSION: &str = "0.4.0";
 
 /// Whether a companion-mod version/capability pair supports action commands.
 pub fn mod_supports_actions(version: Option<&str>, protocol: Option<u32>) -> bool {
@@ -104,6 +104,18 @@ pub enum PlayAction {
     /// in this order; the other cards keep their order behind them.
     #[serde(rename = "reorder_hand")]
     ReorderHand { cards: Vec<u16> },
+    /// Dismiss the win screen overlay via Endless Mode.
+    #[serde(rename = "continue_endless")]
+    ContinueEndless,
+    /// Start a new run from the game-over screen on the same profile,
+    /// preserving the last run's deck/stake.
+    #[serde(rename = "start_new_run")]
+    StartNewRun {
+        back: String,
+        stake: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<String>,
+    },
 }
 
 /// Expected game state attached to a command. The mod refuses to execute if
@@ -954,14 +966,15 @@ mod tests {
 
     #[test]
     fn checks_mod_action_capability() {
-        assert!(mod_supports_actions(Some("0.3.0"), Some(1)));
-        assert!(mod_supports_actions(Some("0.3.2"), Some(1)));
-        // 0.2.x does not know `reorder_hand`.
+        assert!(mod_supports_actions(Some("0.4.0"), Some(1)));
+        assert!(mod_supports_actions(Some("0.4.2"), Some(1)));
+        // 0.3.x does not know control-screen actions (endless/new run).
+        assert!(!mod_supports_actions(Some("0.3.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.2.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.1.1"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.3.0"), None));
+        assert!(!mod_supports_actions(Some("0.4.0"), None));
         assert!(!mod_supports_actions(None, Some(1)));
-        assert!(!mod_supports_actions(Some("0.3.0"), Some(2)));
+        assert!(!mod_supports_actions(Some("0.4.0"), Some(2)));
     }
 
     #[test]
@@ -997,5 +1010,28 @@ mod tests {
         };
         let back: ActionAck = serde_json::from_str(&serde_json::to_string(&ack).unwrap()).unwrap();
         assert_eq!(ack, back);
+    }
+
+    #[test]
+    fn control_actions_round_trip() {
+        for action in [
+            PlayAction::ContinueEndless,
+            PlayAction::StartNewRun {
+                back: "b_red".into(),
+                stake: 8,
+                seed: None,
+            },
+        ] {
+            let cmd = ActionCommand {
+                protocol: ACTION_PROTOCOL_VERSION,
+                id: 8,
+                ts_ms: 1,
+                action,
+                expected: None,
+                note: None,
+            };
+            let text = serde_json::to_string(&cmd).unwrap();
+            assert_eq!(serde_json::from_str::<ActionCommand>(&text).unwrap(), cmd);
+        }
     }
 }

@@ -45,7 +45,11 @@ fn main() {
     for path in &files {
         let bytes = std::fs::read(path).expect("read dump");
         let (_env, input) = match parse_state_bytes(&bytes) {
-            Ok(v) => v,
+            Ok((env, Some(input))) => (env, input),
+            Ok((_, None)) => {
+                eprintln!("{}: control screen without observation", path.display());
+                continue;
+            }
             Err(e) => {
                 errors.push(format!("{}: parse: {e}", path.display()));
                 continue;

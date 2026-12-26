@@ -16,9 +16,11 @@
 local config = require("barlo_client_config")
 local B = require("barlo_client_state")
 local A = require("barlo_client_act")
+local P = require("barlo_client_profile_guard")
 local json = require("barlo_client_json")
+pcall(P.install_hooks)
 
-local MOD_VERSION = "0.3.0"
+local MOD_VERSION = "0.4.0"
 local ACTION_PROTOCOL = 1
 local COMMAND_MAX_AGE_MS = 5000
 local ACTION_TIMEOUT_SEC = 120
@@ -31,6 +33,7 @@ local state = {
   last_config_read = -1000,
   enabled = config.enabled ~= false,
   allow_actions = false,
+  ai_runs_count = config.ai_runs_count == true,
   poll_ms = tonumber(config.poll_ms) or 200,
   last_error = nil,
   last_cmd_id = nil,
@@ -59,6 +62,8 @@ local function read_config()
     end
     local allow = text:match('"allow_actions"%s*:%s*(%a+)')
     state.allow_actions = allow == "true"
+    local ai_count = text:match('"ai_runs_count"%s*:%s*(%a+)')
+    state.ai_runs_count = ai_count == "true"
     local poll = tonumber(text:match('"poll_ms"%s*:%s*(%d+)'))
     if poll and poll >= 50 then state.poll_ms = poll end
   end
@@ -89,6 +94,14 @@ local function write_state(increment_seq)
   if not ok then return false, tostring(err) end
   local write_ok, write_err = pcall(function()
     local next_seq = increment_seq and (state.seq + 1) or state.seq
+    local screen = B.screen()
+    local state_tbl = nil
+    if screen then
+      local sok, st = pcall(B.state_table)
+      if sok then state_tbl = st end
+    else
+      state_tbl = B.state_table()
+    end
     local payload = {
       seq = next_seq,
       ts = now_ms(),
@@ -97,7 +110,9 @@ local function write_state(increment_seq)
       mod_version = MOD_VERSION,
       action_protocol = ACTION_PROTOCOL,
       mod_sig = B.state_signature(),
-      state = B.state_table(),
+      screen = screen,
+      control = screen and B.control_info() or nil,
+      state = state_tbl or json.null,
     }
     local encoded = json.encode(payload)
     if #encoded > 8 * 1024 * 1024 then
@@ -200,6 +215,13 @@ local function begin_command(cmd)
     write_ack(cmd, false, A.error_text(prep_or_err), false)
     return false
   end
+  -- A run that uses AI stops counting for the rest of that run unless the
+  -- user opted in (default off, matching upstream AnteZero's "Bot runs count").
+  -- start_new_run protects the new run after Game:start_run has released the
+  -- previous one (see step_action).
+  if cmd.action.type ~= "start_new_run" then
+    P.protect(state.ai_runs_count)
+  end
   remove_file("barlo_cmd.json")
   state.last_cmd_id = cmd.id
   state.act = {
@@ -240,17 +262,31 @@ local function step_action(t)
         state.act = nil
         return
       end
+      if act.cmd.action and act.cmd.action.type == "start_new_run" then
+        P.protect(state.ai_runs_count)
+      end
       write_ack(act.cmd, true, nil, false)
       act.phase = "post_settle"
       act.frames = 0
       act.executed_at = t
     end
   elseif act.phase == "ready" then
+    if act.cmd.action and act.cmd.action.type == "start_new_run" then
+      -- Release the previous run's protection before deleting its save and
+      -- starting the new run; re-protect the new run below.
+      P.release()
+    end
     local ok, err = pcall(A.execute, act.prep)
     if not ok then
+      if act.cmd.action and act.cmd.action.type == "start_new_run" then
+        P.protect(state.ai_runs_count)
+      end
       write_ack(act.cmd, false, A.error_text(err), false)
       state.act = nil
       return
+    end
+    if act.cmd.action and act.cmd.action.type == "start_new_run" then
+      P.protect(state.ai_runs_count)
     end
     write_ack(act.cmd, true, nil, false)
     act.phase = "post_settle"
@@ -291,6 +327,7 @@ local function update(dt)
     if t - state.last_config_read > 1.0 then
       state.last_config_read = t
       pcall(read_config)
+      pcall(P.install_hooks)
     end
     if not state.enabled then return end
 
@@ -309,7 +346,8 @@ local function update(dt)
 
     if B.quiet >= 3 then
       local dok, decision = pcall(B.is_decision_state)
-      if dok and decision then
+      local cok, control = pcall(B.is_control_state)
+      if (dok and decision) or (cok and control) then
         if state.allow_actions then
           local cmd = read_command_file()
           if cmd and begin_command(cmd) then

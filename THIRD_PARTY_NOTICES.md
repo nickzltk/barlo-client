@@ -20,6 +20,11 @@ Used by Barlo Client:
 - `mod/barlo-client/src/state.lua` and `mod/barlo-client/src/json.lua` are
   adapted from upstream `mod/src/state.lua` and `mod/src/json.lua` into a
   standalone Lovely-only mod (field-for-field compatible `az_state` dump).
+- `mod/barlo-client/src/act.lua` is adapted from upstream `mod/src/act.lua`
+  (bounded action validation/execution subset), and
+  `mod/barlo-client/src/profile_guard.lua` ports the profile/save protection
+  from upstream `mod/src/{bot,core}.lua` for the default-off AI-run counting
+  setting.
 - `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}` port upstream
   `agent/src/antezero_agent/models/{policy.py,layers.py,hand_select.py}` to
   Rust/candle.

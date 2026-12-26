@@ -4,9 +4,9 @@ Desktop app for the [Barlo](https://github.com/nickzltk/barlo) Balatro AI:
 
 - download and switch between published Barlo models
 - read your running Balatro game (advisor-first **Client Bridge Mod**, set up
-  automatically with Lovely when Balatro is found; optional opt-in **Barlo
-  plays** mode can execute the recommended move, default off)
-- press **"What would Barlo do?"** for the model's recommended play in plain words
+  automatically with Lovely when Balatro is found; optional opt-in **Play**
+  mode can execute the recommended move, default off)
+- press **Ask** for the selected model's recommended play in plain words
 - lightweight: Tauri 2 + Rust, CPU `candle` inference, no Python/torch needed at runtime
 
 Targets: Windows and Linux for now (Tauri app + automatically installed Client
@@ -51,7 +51,7 @@ mismatched recommendation.
   `4475dadcdebca50653143f1a6d8185f82c69ddc3`, MIT) with one added method,
   `BalEnv::from_game`, to build the exact 8,282-float observation from a live
   state dump without taking an action, and the `REORDER_HAND` action
-  (`barlo-env-v2`), which only models of format `barlo-safetensors-v2` use.
+  (`barlo-env-v2`), which only models of format `barlo-safetensors-v3` use.
 - `crates/barlo-core`:
   - state file watcher (lock/seq/stale/corrupt-retry/size-cap) and friendly
     observation decoder
@@ -68,13 +68,16 @@ mismatched recommendation.
     setup with backups/restore (no install choice; Error/Retry states, explicit
     uninstall opts out of auto-reinstall until Repair), health check, local
     rotating logs
-- `mod/barlo-client/`: Lovely-only Lua companion mod v0.3.0 (UI name: Client
-  Bridge Mod; no Steamodded), read-only in Ask Barlo mode. Writes an atomic `barlo_state.json` wrapper at
-  settled decision points; optional opt-in **Barlo plays** mode accepts bounded
-  one-shot action commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`)
-  after explicit user selection. Syntax/smoke
-  and action-module tests run with LuaJIT; real-game Barlo plays execution is
-  still pending manual verification.
+- `mod/barlo-client/`: Lovely-only Lua companion mod v0.4.0 (UI name: Client
+  Bridge Mod; no Steamodded), read-only in Advise mode. Writes an atomic
+  `barlo_state.json` wrapper at settled decision points, including win/game-over
+  control screens; optional opt-in **Play** mode accepts bounded one-shot action
+  commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`) after explicit
+  user selection, including Endless Mode and starting a new run. By default a
+  run stops counting toward the profile/unlocks/achievements as soon as the AI
+  plays a move in it (opt-in setting to let AI-supported runs count). Syntax/smoke,
+  action-module and profile-guard tests run with LuaJIT; real-game Play execution
+  is still pending manual verification.
 - Developer trace (optional, Settings): appends JSONL state/recommendation/action
   records to `<app data>/traces/trace-*.jsonl` for offline replay in
   `barlo-internal`; off by default.
@@ -93,10 +96,10 @@ mismatched recommendation.
   (`scripts/export_inference.py`, `scripts/publish_model.py`,
   `scripts/sign_registry.py`, `models/registry.json.minisig`). The live
   `models/registry.json` now carries the v1.1 `safetensors_*`/`model_json_*`/
-  `format` fields and all three models download and load directly from it.
+  `format` fields and all published models download and load directly from it.
 - Real-game validation of the companion mod (Lovely + Balatro 1.0.1o) still
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
-  `PLAN.md`. Barlo plays (Client Bridge Mod 0.3.0) has unit/Lua/fake-channel tests
+  `PLAN.md`. Play mode (Client Bridge Mod 0.4.0) has unit/Lua/fake-channel tests
   but still needs the real-game autoplay checklist (`docs/AUTOPLAY_PLAN.md`).
 - Auto-update code/release workflow is implemented (`tauri-plugin-updater`,
   `plugins.updater`, signed updater artifacts + generated `latest.json`,

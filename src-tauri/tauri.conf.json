@@ -26,8 +26,8 @@
     "active": true,
     "targets": "all",
     "category": "Utility",
-    "shortDescription": "Balatro AI advisor powered by Barlo",
-    "longDescription": "Download Barlo models, read your running Balatro game and ask 'What would Barlo do?' \u2014 all locally.",
+    "shortDescription": "Balatro AI advisor for the selected model",
+    "longDescription": "Download models, read your running Balatro game and ask the selected model for a recommendation \u2014 all locally.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

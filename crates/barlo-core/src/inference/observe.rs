@@ -84,10 +84,10 @@ impl PolicyInput {
 /// hide face-down cards, no softlocks, no joker-reorder mask. The hand reorder
 /// is on (`barlo-env-v2`); [`PolicyInput::for_schema`] leaves it out for models
 /// of action schema v1.
-pub fn eval_config() -> BalConfig {
+fn observation_config(endless_ante: i32) -> BalConfig {
     BalConfig {
         max_steps: 3000,
-        endless_ante: 8,
+        endless_ante,
         disable_softlocks: true,
         hide_face_down: true,
         reorder_mask: false,
@@ -109,16 +109,40 @@ pub fn eval_config() -> BalConfig {
     }
 }
 
+/// Published evaluation config (stops at the ante-8 win).
+pub fn eval_config() -> BalConfig {
+    observation_config(8)
+}
+
+/// Live-game config: the published models were trained with endless_ante=16
+/// and the observation/legal mask is identical before the win; keeping the
+/// environment non-terminal at the win screen lets the client cash out and
+/// continue into Endless Mode.
+pub fn live_config() -> BalConfig {
+    observation_config(16)
+}
+
 /// Build the policy inputs from an `az_state` dump (the value inside the
 /// watcher's wrapper, or the upstream AnteZero dump itself).
 pub fn observation_from_dump(dump: &serde_json::Value) -> Result<PolicyInput> {
+    observation_from_dump_with_config(dump, eval_config())
+}
+
+pub fn observation_from_dump_with_config(
+    dump: &serde_json::Value,
+    cfg: BalConfig,
+) -> Result<PolicyInput> {
     let game = SimGame::from_dump(dump)?;
-    observation_from_game(game)
+    observation_from_game_with_config(game, cfg)
 }
 
 /// Build the policy inputs from an already parsed simulator game.
 pub fn observation_from_game(game: Game) -> Result<PolicyInput> {
-    let mut env = BalEnv::from_game(game, eval_config()).map_err(|e| Error::Sim(e.to_string()))?;
+    observation_from_game_with_config(game, eval_config())
+}
+
+pub fn observation_from_game_with_config(game: Game, cfg: BalConfig) -> Result<PolicyInput> {
+    let mut env = BalEnv::from_game(game, cfg).map_err(|e| Error::Sim(e.to_string()))?;
     let mut obs = vec![0.0f32; OBS_LEN];
     let mut sel = vec![0.0f32; SEL_LEN];
     let mut mask = vec![0u8; N_ACTIONS];

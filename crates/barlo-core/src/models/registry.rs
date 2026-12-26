@@ -72,6 +72,9 @@ pub struct ModelEntry {
     pub license: String,
     #[serde(default)]
     pub attribution: String,
+    /// Optional generic benchmark metadata shown in the model info panel.
+    #[serde(default)]
+    pub benchmarks: Option<Value>,
     // Registry v1.1 client fields (backwards compatible).
     #[serde(default)]
     pub safetensors_file: Option<String>,
@@ -399,9 +402,7 @@ fn validate_entry(id: &str, entry: &ModelEntry) -> Result<()> {
         ("source_url", &entry.source_url),
     ] {
         if !url.is_empty() && !is_safe_http_url(url) {
-            return Err(Error::Model(format!(
-                "model {id} has an invalid {name}"
-            )));
+            return Err(Error::Model(format!("model {id} has an invalid {name}")));
         }
     }
     if !entry.author_url.is_empty() && entry.author.trim().is_empty() {

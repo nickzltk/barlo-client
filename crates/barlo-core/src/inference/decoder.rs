@@ -104,6 +104,70 @@ pub struct StateSummary {
     pub highlighted: Vec<usize>,
 }
 
+impl StateSummary {
+    /// Minimal summary for a mod control screen (win screen/game over) that
+    /// has no model observation.
+    pub fn control(phase: &str, control: Option<&serde_json::Value>) -> Self {
+        let get_i64 = |key: &str| -> i64 {
+            control
+                .and_then(|c| c.get(key))
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0)
+        };
+        let get_str = |key: &str| -> String {
+            control
+                .and_then(|c| c.get(key))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let stake = get_i64("stake");
+        StateSummary {
+            phase: phase.to_string(),
+            ante: get_i64("ante"),
+            round: 0,
+            dollars: get_i64("dollars"),
+            hands_left: 0,
+            discards_left: 0,
+            chips: 0.0,
+            blind_chips: 0.0,
+            blind: String::new(),
+            is_boss: false,
+            blind_disabled: false,
+            blind_mult: 1.0,
+            hand_size: 0,
+            joker_slots: 0,
+            consumable_slots: 0,
+            reroll_cost: 0.0,
+            deck_key: get_str("back"),
+            stake,
+            stake_name: if stake > 0 {
+                format!("Stake {stake}")
+            } else {
+                String::new()
+            },
+            hands_played: 0,
+            hand_levels: std::collections::BTreeMap::new(),
+            hand: Vec::new(),
+            jokers: Vec::new(),
+            consumables: Vec::new(),
+            shop: Vec::new(),
+            vouchers: Vec::new(),
+            boosters: Vec::new(),
+            pack: Vec::new(),
+            pack_choices: 0,
+            deck_size: 0,
+            run_won: control
+                .and_then(|c| c.get("won"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(phase == "win_screen"),
+            last_tarot_planet: None,
+            forced: Vec::new(),
+            highlighted: Vec::new(),
+        }
+    }
+}
+
 pub(crate) fn pretty_key(key: &str) -> String {
     if key.is_empty() {
         return String::new();
@@ -936,6 +1000,30 @@ mod tests {
         let bonus = decode_card(&row, Some(0)).expect("bonus card");
         assert_eq!(bonus.label, "9♥");
         assert_eq!(bonus.enhancement.as_deref(), Some("Bonus"));
+    }
+
+    #[test]
+    fn control_summary_reads_control_screen_fields() {
+        let control = serde_json::json!({
+            "screen": "game_over",
+            "back": "b_blue",
+            "stake": 8,
+            "ante": 5,
+            "dollars": 12,
+            "won": false,
+        });
+        let summary = StateSummary::control("game_over", Some(&control));
+        assert_eq!(summary.phase, "game_over");
+        assert_eq!(summary.deck_key, "b_blue");
+        assert_eq!(summary.stake, 8);
+        assert_eq!(summary.ante, 5);
+        assert_eq!(summary.dollars, 12);
+        assert!(!summary.run_won);
+
+        let win = StateSummary::control("win_screen", None);
+        assert_eq!(win.phase, "win_screen");
+        assert!(win.run_won);
+        assert!(win.deck_key.is_empty());
     }
 
     #[test]

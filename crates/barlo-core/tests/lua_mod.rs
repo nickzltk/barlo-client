@@ -21,6 +21,7 @@ fn companion_mod_lua_files_load() {
         "mod/barlo-client/src/json.lua",
         "mod/barlo-client/src/state.lua",
         "mod/barlo-client/src/act.lua",
+        "mod/barlo-client/src/profile_guard.lua",
     ] {
         let status = Command::new("luajit")
             .arg("-e")
@@ -45,6 +46,7 @@ fn companion_mod_lua_files_load() {
       local cfg = dofile('mod/barlo-client/src/config.lua')
       assert(cfg.enabled == true)
       assert(cfg.allow_actions == false)
+      assert(cfg.ai_runs_count == false)
       local json = require('barlo_client_json')
       local enc = json.encode({seq = 1, state = {a = true}})
       assert(enc:find('"seq":1', 1, true))
@@ -231,6 +233,40 @@ fn companion_mod_action_module_validates_and_orders_cards() {
       A.execute(cprep)
       assert(calls[#calls].name == 'cash_out')
       assert(not pcall(A.prepare, { type = 'buy', index = 9 }))
+
+      -- Control screens: continue_endless and start_new_run.
+      G.P_CENTERS = { b_red = { key = 'b_red', set = 'Back' }, j_joker = { key = 'j_joker', set = 'Joker' } }
+      G.SETTINGS = { paused = true }
+      G.GAME.challenge = nil
+      local endless_calls, start_calls, delete_calls = 0, 0, 0
+      G.FUNCS.exit_overlay_menu = function() endless_calls = endless_calls + 1 end
+      G.delete_run = function() delete_calls = delete_calls + 1 end
+      G.start_run = function(_, args) start_calls = start_calls + 1; G.started = args end
+      Back = function(center) return { center = center } end
+      G.OVERLAY_MENU = { get_UIE_by_ID = function(_, id) return id == 'you_win_UI' and {} or nil end }
+      G.STATE = G.STATES.ROUND_EVAL
+      assert(not pcall(A.prepare, { type = 'play', cards = { 1 } }), 'normal actions fail on win screen')
+      local eprep = A.prepare({ type = 'continue_endless' })
+      assert(eprep and eprep.needs_settle == false)
+      A.execute(eprep)
+      assert(endless_calls == 1)
+      assert(not pcall(A.prepare, { type = 'start_new_run', back = 'b_red', stake = 8 }), 'new run requires game over')
+
+      G.OVERLAY_MENU = nil
+      G.STATE = G.STATES.GAME_OVER
+      assert(not pcall(A.prepare, { type = 'play', cards = { 1 } }), 'normal actions fail on game over')
+      assert(not pcall(A.prepare, { type = 'start_new_run', back = 'j_joker', stake = 8 }))
+      assert(not pcall(A.prepare, { type = 'start_new_run', back = 'b_red', stake = 0 }))
+      assert(not pcall(A.prepare, { type = 'start_new_run', back = 'b_red', stake = 9 }))
+      assert(not pcall(A.prepare, { type = 'start_new_run', back = 'b_red', stake = 8, seed = '' }))
+      local nprep = A.prepare({ type = 'start_new_run', back = 'b_red', stake = 8 })
+      assert(nprep and nprep.needs_settle == false)
+      A.execute(nprep)
+      assert(delete_calls == 1 and start_calls == 1)
+      assert(G.started.stake == 8 and G.started.seed == nil)
+      assert(G.GAME.viewed_back.center.key == 'b_red')
+      G.GAME.challenge = 'c_omelette_1'
+      assert(not pcall(A.prepare, { type = 'start_new_run', back = 'b_red', stake = 8 }), 'challenge runs are refused')
     "#;
     let out = Command::new("luajit")
         .arg("-e")
@@ -265,6 +301,112 @@ fn companion_mod_main_protocol_executes_and_acks_commands() {
     assert!(
         out.status.success(),
         "lua protocol test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn companion_mod_profile_guard_protects_and_restores_profile() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ok = Command::new("luajit")
+        .arg("-v")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("luajit not installed — skipping Lua profile guard test");
+        return;
+    }
+    let script = r#"
+      local saved_calls = 0
+      local function noop() end
+      local function copy(t)
+        if type(t) ~= 'table' then return t end
+        local o = {}
+        for k, v in pairs(t) do o[k] = copy(v) end
+        return o
+      end
+      local red = { key = 'b_red', order = 1, unlocked = true, discovered = true }
+      local blue = { key = 'b_blue', order = 2, unlocked = false, discovered = false }
+      local joker = { key = 'j_joker', order = 1, unlocked = true, discovered = true }
+      local profile = { career_stats = { c_wins = 2 }, MEMORY = { deck = 'Red Deck' }, last_choices = { deck_choice = 'b_red' } }
+      G = {
+        GAME = { won = false },
+        SETTINGS = { profile = 1 },
+        PROFILES = { [1] = profile },
+        P_CENTERS = { b_red = red, b_blue = blue, j_joker = joker },
+        P_BLINDS = {}, P_TAGS = {}, P_SEALS = {},
+        P_LOCKED = { joker },
+        P_CENTER_POOLS = { Back = { red, blue } },
+        SAVE_MANAGER = { channel = { push = function(_, msg) saved_calls = saved_calls + 1; return msg end } },
+        FUNCS = { start_setup_run = function() return 'setup' end, go_to_menu = function() return 'menu' end },
+        UIDEF = { run_setup = function() return 'run_setup' end },
+        FILE_HANDLER = {},
+      }
+      Game = { start_run = function() return 'start' end, main_menu = function() return 'main' end }
+      Controller = { key_hold_update = function() return 'hold' end }
+      convert_save_data, set_discover_tallies, set_profile_progress = noop, noop, noop
+      local unlock_calls, notify_calls, remove_calls = 0, 0, 0
+      unlock_achievement = function() unlock_calls = unlock_calls + 1 end
+      unlock_notify = function() notify_calls = notify_calls + 1 end
+      remove_save = function() remove_calls = remove_calls + 1 end
+      local P = dofile('mod/barlo-client/src/profile_guard.lua')
+      P.install_hooks()
+
+      assert(P.protect(true) == false and not P.protected, 'opt-in counting must not protect')
+      assert(P.protect(false) == true and P.protected, 'default must protect')
+      assert(G.F_NO_SAVING == true)
+      profile.career_stats.c_wins = 9
+      profile.MEMORY.deck = 'Blue Deck'
+      profile.last_choices.deck_choice = 'b_blue'
+      blue.unlocked, blue.discovered = true, true
+      G.P_LOCKED = {}
+      G.GAME.won = true
+      unlock_achievement(); unlock_notify(); remove_save()
+      assert(unlock_calls == 0 and notify_calls == 0 and remove_calls == 0, 'protected hooks must be blocked')
+
+      -- Saves sent while protected carry the player's profile/unlocks and the
+      -- live next-run choices; queued run saves pass through.
+      local progress = P.outgoing({ type = 'save_progress', save_progress = { UDA = {}, SETTINGS = { GAMESPEED = 2 }, PROFILE = profile } })
+      assert(progress and progress.save_progress.PROFILE.career_stats.c_wins == 2)
+      assert(progress.save_progress.PROFILE.MEMORY.deck == 'Blue Deck')
+      assert(progress.save_progress.PROFILE.last_choices.deck_choice == 'b_blue')
+      assert(progress.save_progress.UDA.j_joker == 'ud')
+      assert(progress.save_progress.UDA.b_blue == '')
+      local settings = P.outgoing({ type = 'save_settings', save_settings = { GAMESPEED = 2 }, profile_num = 1, save_profile = profile })
+      assert(settings and settings.save_profile.career_stats.c_wins == 2)
+      assert(settings.save_profile.MEMORY.deck == 'Blue Deck')
+      local run = { type = 'save_run', save_table = { GAME = { round = 1 } } }
+      assert(P.outgoing(run) == run, 'queued player run save passes through')
+      assert(P.outgoing({ type = 'kill' }) == nil, 'other saves are dropped while protected')
+
+      -- The New Run screen sees the player's profile without leaving protection.
+      assert(G.UIDEF.run_setup() == 'run_setup')
+      assert(blue.unlocked == false and profile.career_stats.c_wins == 2 and P.protected)
+
+      -- Leaving the run releases and restores the player's state.
+      assert(Game.start_run() == 'start')
+      assert(not P.protected and G.F_NO_SAVING == nil)
+      assert(profile.career_stats.c_wins == 2 and profile.MEMORY.deck == 'Blue Deck')
+      assert(blue.unlocked == false and G.P_LOCKED[1] == joker and G.GAME.won == false)
+
+      -- Holding R while protected also releases before the game restarts.
+      assert(P.protect(false))
+      profile.career_stats.c_wins = 7
+      local c = { held_key_times = { r = 0.8 }, locks = {} }
+      Controller.key_hold_update(c, 'r', 0.1)
+      assert(not P.protected and profile.career_stats.c_wins == 2)
+    "#;
+    let out = Command::new("luajit")
+        .arg("-e")
+        .arg(script)
+        .current_dir(&root)
+        .output()
+        .expect("run luajit profile guard test");
+    assert!(
+        out.status.success(),
+        "lua profile guard test failed: stdout={} stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

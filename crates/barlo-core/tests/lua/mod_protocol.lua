@@ -1,16 +1,21 @@
 -- LuaJIT protocol/state-machine smoke test for the companion mod main loop.
 -- Run from the repository root by tests/lua_mod.rs.
 package.preload['barlo_client_json'] = function() return dofile('mod/barlo-client/src/json.lua') end
-package.preload['barlo_client_config'] = function() return {enabled = true, allow_actions = false, poll_ms = 200} end
+package.preload['barlo_client_config'] = function() return {enabled = true, allow_actions = false, ai_runs_count = false, poll_ms = 200} end
 local B = {frame = 0, quiet = 0, __sig = 'sig1'}
 function B.vanilla_state_name() return 'SELECTING_HAND' end
 function B.quiet_now() return G.__quiet ~= false end
 function B.is_decision_state() return true end
+function B.is_control_state() return false end
+function B.screen() return nil end
+function B.is_win_screen() return false end
+function B.control_info() return nil end
 function B.state_signature() return B.__sig end
 function B.state_table() return {state = 'SELECTING_HAND'} end
 function B.is_pack_state() return false end
 package.preload['barlo_client_state'] = function() return B end
 package.preload['barlo_client_act'] = function() return dofile('mod/barlo-client/src/act.lua') end
+package.preload['barlo_client_profile_guard'] = function() return {install_hooks = function() end, protect = function() return false end, release = function() end, protected = false} end
 
 local files = {}
 local time = 10.0
@@ -82,4 +87,28 @@ files['barlo_cmd.json'] = string.format('{"protocol":1,"id":8,"ts_ms":%d,"action
 for i=1,5 do M.update(0.016); time = time + 0.016 end
 assert(play_calls == 2, 'disabled mod must not execute actions')
 assert(files['barlo_cmd.json'] ~= nil, 'disabled mod leaves command untouched')
+
+-- Control screen (win screen): no observation, screen/control wrapper, and
+-- continue_endless is accepted with the control phase.
+local control_calls = 0
+B.screen = function() return 'win_screen' end
+B.is_control_state = function() return true end
+B.is_decision_state = function() return false end
+B.is_win_screen = function() return true end
+B.control_info = function() return {screen = 'win_screen', back = 'b_red', stake = 8, ante = 8, won = true} end
+B.state_table = function() error('no observation on control screen') end
+B.__sig = 'sig3'
+G.FUNCS.exit_overlay_menu = function() control_calls = control_calls + 1; B.__sig = 'sig4' end
+files['barlo_config.json'] = '{"enabled":true,"allow_actions":true,"ai_runs_count":false,"poll_ms":200}'
+time = time + 2.0
+for i = 1, 5 do M.update(0.016); time = time + 0.016 end
+assert(files['barlo_state.json']:find('"screen":"win_screen"', 1, true), 'control screen missing from wrapper')
+assert(files['barlo_state.json']:find('"state":null', 1, true), 'control screen should have null state')
+sec, frac = math.modf(time)
+now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
+files['barlo_cmd.json'] = string.format('{"protocol":1,"id":10,"ts_ms":%d,"action":{"type":"continue_endless"},"expected":{"mod_sig":"sig3","phase":"win_screen"}}', now)
+for i = 1, 12 do M.update(0.016); time = time + 0.016 end
+assert(control_calls == 1, 'continue_endless should execute once, got ' .. tostring(control_calls))
+local ack10 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
+assert(ack10.ok == true and ack10.id == 10, 'bad control ack ' .. files['barlo_cmd_ack.json'])
 print('main protocol ok')

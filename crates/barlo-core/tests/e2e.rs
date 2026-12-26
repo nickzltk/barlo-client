@@ -45,7 +45,7 @@ fn state_file_to_friendly_recommendation() {
         } => {
             assert_eq!(envelope.seq, 42);
             assert_eq!(envelope.game_version.as_deref(), Some("1.0.1o"));
-            (envelope, input, stale)
+            (envelope, input.expect("observation"), stale)
         }
         other => panic!("expected New, got {other:?}"),
     };
@@ -103,7 +103,10 @@ fn real_t1_reorders_offer_non_reorder_alternative_or_are_replaced() {
             .join("../../tests/data/t1")
             .join(name);
         let bytes = std::fs::read(&path).expect("read T1 fixture");
-        let (_, input) = parse_state_bytes(&bytes).expect("parse T1 fixture");
+        let input = parse_state_bytes(&bytes)
+            .expect("parse T1 fixture")
+            .1
+            .expect("observation");
         let rec = engine
             .recommend(&input, "barlo-green", "Barlo Green")
             .expect("recommend");
