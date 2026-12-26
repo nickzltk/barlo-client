@@ -40,6 +40,7 @@ not acceptable.
 - Contract/release order: bump `barlo/CONTRACTS.md` + version stamps → land
   client support for the new schema/arch first (with rejection/backward tests)
   → only then can the public repo publish models requiring it.
-- Keep the vendored `vendor/antezero-sim` patch minimal (`BalEnv::from_game`);
+- Keep the vendored `vendor/antezero-sim` patch minimal (`BalEnv::from_game`
+  and the `barlo-env-v2` patch from `barlo/patches/antezero-env-v2.patch`);
   simulator/observation contract changes come from a coordinated version bump,
   not ad-hoc edits here.

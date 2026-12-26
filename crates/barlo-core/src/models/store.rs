@@ -7,10 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::download::{download_verified, verify_sha256_file};
-use super::registry::{
-    HF_BASE_URL, MAX_MODEL_JSON_BYTES, ModelEntry, Registry, SUPPORTED_MODEL_FORMAT,
-};
-use crate::compat::ModelManifest;
+use super::registry::{HF_BASE_URL, MAX_MODEL_JSON_BYTES, ModelEntry, Registry};
+use crate::compat::{ModelManifest, supported_format};
 use crate::{Error, Result};
 
 const READY_MARKER: &str = ".barlo-ready.json";
@@ -106,7 +104,7 @@ impl ModelStore {
         if m.model_id != model_id || m.revision != revision {
             return false;
         }
-        if !m.format.is_empty() && m.format != SUPPORTED_MODEL_FORMAT {
+        if !m.format.is_empty() && supported_format(&m.format).is_err() {
             return false;
         }
         let weights = dir.join(WEIGHTS_FILE);
@@ -156,7 +154,7 @@ impl ModelStore {
                 "ready marker identity mismatch for {model_id} @ {revision}"
             )));
         }
-        if !marker.format.is_empty() && marker.format != SUPPORTED_MODEL_FORMAT {
+        if !marker.format.is_empty() && supported_format(&marker.format).is_err() {
             return Err(Error::Model(format!(
                 "unsupported model format {:?} in ready marker for {model_id} @ {revision}",
                 marker.format
@@ -720,7 +718,7 @@ mod tests {
     use std::thread;
 
     const WEIGHTS: &[u8] = b"foo";
-    const FORMAT: &str = SUPPORTED_MODEL_FORMAT;
+    const FORMAT: &str = crate::compat::FORMAT_V1;
 
     fn manifest_for(weights: &[u8], format: &str) -> Vec<u8> {
         format!(
@@ -767,6 +765,7 @@ mod tests {
                 state: None,
                 required_features: None,
                 optional_features: None,
+                contract: None,
             },
         );
         Registry {

@@ -18,7 +18,7 @@ local B = require("barlo_client_state")
 local A = require("barlo_client_act")
 local json = require("barlo_client_json")
 
-local MOD_VERSION = "0.2.0"
+local MOD_VERSION = "0.3.0"
 local ACTION_PROTOCOL = 1
 local COMMAND_MAX_AGE_MS = 5000
 local ACTION_TIMEOUT_SEC = 120

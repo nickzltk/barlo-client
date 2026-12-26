@@ -92,6 +92,21 @@ fn live_registry_downloads_all_models_and_loads_candle() {
     }
 }
 
+/// The contract block that barlo's exporter writes for a format.
+fn contract_block(version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": format!("barlo-actions-{version}"),
+        "env_schema": format!("barlo-env-{version}"),
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {"id": "policy", "version": 1},
+        "runtime": "candle-policy-v1",
+        "state": {"kind": "stateless"},
+        "required_features": [],
+        "optional_features": []
+    })
+}
+
 #[test]
 fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
     // Legacy v1 entry (no mirrored contract fields) stays downloadable.
@@ -102,7 +117,7 @@ fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
     // Old-client gates: format bump and min_client_version bump.
     let new_format = sample_registry(1, "rev1", true).replace(
         "\"format\":\"barlo-safetensors-v1\"",
-        "\"format\":\"barlo-safetensors-v2\"",
+        "\"format\":\"barlo-safetensors-v3\"",
     );
     let reg = parse_registry(&new_format).unwrap();
     let reason = reg
@@ -163,6 +178,28 @@ fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
         assert!(reason.contains("update Barlo Client"), "{reason}");
     }
 
+    // The registry mirrors the manifest's contract block. Format v2 needs it.
+    let v1_block = contract_block("v1");
+    let v2_block = contract_block("v2");
+    for (format, block, ok) in [
+        ("barlo-safetensors-v1", Some(&v1_block), true),
+        ("barlo-safetensors-v2", Some(&v2_block), true),
+        ("barlo-safetensors-v1", Some(&v2_block), false),
+        ("barlo-safetensors-v2", Some(&v1_block), false),
+        ("barlo-safetensors-v2", None, false),
+    ] {
+        let mut reg = parse_registry(&sample_registry(1, "rev1", true)).unwrap();
+        let entry = reg.models.get_mut("barlo-green").unwrap();
+        entry.format = Some(format.into());
+        entry.contract = block.cloned();
+        assert_eq!(
+            entry.is_downloadable(),
+            ok,
+            "{format} {block:?}: {:?}",
+            entry.unavailable_reason()
+        );
+    }
+
     // Download refuses an incompatible entry before any network access.
     let dir = tempfile::tempdir().unwrap();
     let store = ModelStore::new(dir.path().join("appdata"));
@@ -183,7 +220,7 @@ fn update_tracker_does_not_notify_incompatible_revisions() {
     let rev2 = sample_registry(1, "rev2", true);
     let incompatible = parse_registry(&rev2.replace(
         "\"format\":\"barlo-safetensors-v1\"",
-        "\"format\":\"barlo-safetensors-v2\"",
+        "\"format\":\"barlo-safetensors-v3\"",
     ))
     .unwrap();
     assert!(tracker.pending_updates(&incompatible).is_empty());
@@ -205,7 +242,7 @@ fn installed_legacy_revision_stays_usable_when_registry_latest_is_incompatible()
     let store = ModelStore::new(dir.path().join("appdata"));
     install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
     let mut reg = parse_registry(&sample_registry(1, "rev2", true)).unwrap();
-    reg.models.get_mut("barlo-green").unwrap().format = Some("barlo-safetensors-v2".into());
+    reg.models.get_mut("barlo-green").unwrap().format = Some("barlo-safetensors-v3".into());
     let verified = store
         .verify_ready_revision("barlo-green", "rev1", Some(&reg))
         .unwrap();

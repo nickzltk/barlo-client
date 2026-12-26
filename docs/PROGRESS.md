@@ -47,12 +47,12 @@ contract it does not understand (`barlo/CONTRACTS.md` protocol; `PLAN.md`
 
 | Contract | Supported by this client | Enforcement |
 |---|---|---|
-| Artifact format (C6) | `barlo-safetensors-v1` | registry `format` gate + `ModelManifest` validation |
+| Artifact format (C6) | `barlo-safetensors-v1`, `barlo-safetensors-v2` (each with exactly its own schemas) | registry `format` + `contract` gates + `ModelManifest` validation |
 | Architecture (C3) | `policy` `v1` — config-driven `d_model`/`layers`/`heads` (baseline `d_model=384`, `layers=8`, `heads=12`; scalar `value_bins=0`, `deck_emb=true`) | manifest arch/config validation + full tensor-shape validation in `Policy::load`; tiny synthetic torch-vs-candle parity test |
 | Runtime | `candle` (Rust CPU) | manifest `runtime` validation |
 | Observation (C1) | `v1` — 8,282 floats + 44 selection floats | manifest `obs_schema` + inference `validate_input` |
-| Actions (C2) | `v1` — 152 action ids + 32 selection verbs | manifest `action_schema` + `validate_action_schema` + decoder |
-| Environment (C5) | `v1` — sim commit `4475dadcdebca50653143f1a6d8185f82c69ddc3` | manifest `env_schema`/`sim_commit` + pinned vendored sim |
+| Actions (C2) | `v1` — 152 action ids + 32 selection verbs; `v2` — v1 + `REORDER_HAND` (153 + 33). A v1 model gets exactly the v1 prefix | manifest `action_schema` + `validate_action_schema` + decoder |
+| Environment (C5) | `v1` — sim commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`; `v2` — that commit + the hand reorder patch | manifest `env_schema`/`sim_commit` + pinned vendored sim |
 | State | stateless | manifest `state`; stateful models rejected |
 | Required features | none | manifest `required_features`; unknown required features rejected |
 | Legacy manifests | v1 baseline (no new contract fields) | accepted only after full legacy format/arch/config/tensor validation |
@@ -64,9 +64,12 @@ contract it does not understand (`barlo/CONTRACTS.md` protocol; `PLAN.md`
 - New client + old model: legacy v1 manifests are accepted as the explicit v1
   baseline; future incompatible contracts must either get versioned
   encoder/decoder support or be refused.
-- Golden parity fixtures live per architecture + observation schema at
-  `tests/data/parity/<arch-id>-<arch-version>/obs-<obs-schema>/golden_fixture.jsonl`
-  (current: `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl`).
+- Golden parity fixtures live per architecture + schemas at
+  `tests/data/parity/<arch-id>-<arch-version>/obs-<obs-schema>/golden_fixture.jsonl`,
+  in a folder `actions-<action-schema>` there for action schemas after v1
+  (current: `tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl`). No v2
+  model exists yet, so `obs-v1/actions-v2/` holds only the torch answers of a
+  tiny synthetic model; the first real v2 model needs its own golden fixture.
 - Compatibility tests: `crates/barlo-core/tests/compat_matrix.rs`,
   `crates/barlo-core/src/compat.rs`, `crates/barlo-core/tests/models.rs`,
   `crates/barlo-core/src/inference/engine.rs` and `tests/parity.rs`.
@@ -92,7 +95,8 @@ Not planned now (PLAN §10).
 
 - Upstream `sim` crate did not expose a way to build the observation from a
   dumped `Game`; we vendored the crate and added `BalEnv::from_game` (13 lines
-  + doc comment). Keep that patch minimal when re-pinning upstream.
+  + doc comment). Keep that patch minimal when re-pinning upstream. The crate
+  also has the `barlo-env-v2` patch from the public `barlo` repo.
 - `scripts/export_inference.py` now lives in the public `barlo` repo alongside
   `scripts/publish_model.py`, `scripts/sign_registry.py` and
   `models/registry.json.minisig`. The live registry carries the v1.1

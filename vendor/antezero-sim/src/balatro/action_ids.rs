@@ -9,10 +9,10 @@ use crate::num;
 
 /// The number of actions: the length of the mask that
 /// [`BalEnv::write_all_obs`](super::BalEnv::write_all_obs) writes.
-pub const N_ACTIONS: usize = 152;
+pub const N_ACTIONS: usize = 153;
 /// The number of selection verbs, the actions that take cards (see
 /// [`sel_verb_index`]).
-pub const N_SEL_VERBS: usize = 32;
+pub const N_SEL_VERBS: usize = 33;
 /// The ints in a verb's row of the selection specs: the fewest and the most
 /// cards to pick, and the cards that can be picked first as a bit set.
 pub const SPEC_WIDTH: usize = 3;
@@ -79,7 +79,14 @@ pub const ACT_REORDER_JOKERS: usize = ACT_JOKER_BACK + MAX_JOKERS;
 /// can still be completed to that hand, and the picks can stop once they
 /// hold it; cards picked after that are free.
 pub const ACT_PLAY_HAND: usize = ACT_REORDER_JOKERS + 1;
-const _: () = assert!(ACT_PLAY_HAND + (N_HANDS - 1) == N_ACTIONS);
+/// Move the picked hand cards to the front of the hand, in pick order: the
+/// cards held while a hand is played score from left to right. Legal while a
+/// hand is selected, only with
+/// [`BalConfig::hand_reorder`](super::BalConfig::hand_reorder), where the
+/// order of the held cards can change what a play does, and once until
+/// another action than a reorder is taken.
+pub const ACT_REORDER_HAND: usize = ACT_PLAY_HAND + (N_HANDS - 1);
+const _: () = assert!(ACT_REORDER_HAND + 1 == N_ACTIONS);
 
 pub(super) const SEL_VERB_PLAY: usize = 0;
 pub(super) const SEL_VERB_DISCARD: usize = 1;
@@ -87,12 +94,14 @@ pub(super) const SEL_VERB_USE_CONS: usize = 2;
 pub(super) const SEL_VERB_PICK: usize = SEL_VERB_USE_CONS + MAX_CONS;
 pub(super) const SEL_VERB_REORDER_JOKERS: usize = SEL_VERB_PICK + MAX_PACK;
 pub(super) const SEL_VERB_PLAY_HAND: usize = SEL_VERB_REORDER_JOKERS + 1;
-const _: () = assert!(SEL_VERB_PLAY_HAND + (N_HANDS - 1) == N_SEL_VERBS);
+pub(super) const SEL_VERB_REORDER_HAND: usize = SEL_VERB_PLAY_HAND + (N_HANDS - 1);
+const _: () = assert!(SEL_VERB_REORDER_HAND + 1 == N_SEL_VERBS);
 
 /// The number of action `a` among the selection verbs, the actions that take
 /// cards: [`ACT_PLAY`], [`ACT_DISCARD`], the ten [`ACT_USE_CONS`] and the
-/// eight [`ACT_PICK`] actions, [`ACT_REORDER_JOKERS`] and the eleven
-/// [`ACT_PLAY_HAND`] actions, in this order. `None` for any other action.
+/// eight [`ACT_PICK`] actions, [`ACT_REORDER_JOKERS`], the eleven
+/// [`ACT_PLAY_HAND`] actions and [`ACT_REORDER_HAND`], in this order. `None`
+/// for any other action.
 #[inline]
 #[must_use]
 pub fn sel_verb_index(a: usize) -> Option<usize> {
@@ -108,6 +117,8 @@ pub fn sel_verb_index(a: usize) -> Option<usize> {
         Some(SEL_VERB_REORDER_JOKERS)
     } else if (ACT_PLAY_HAND..ACT_PLAY_HAND + N_HANDS - 1).contains(&a) {
         Some(SEL_VERB_PLAY_HAND + (a - ACT_PLAY_HAND))
+    } else if a == ACT_REORDER_HAND {
+        Some(SEL_VERB_REORDER_HAND)
     } else {
         None
     }
@@ -125,6 +136,8 @@ pub(super) fn sel_verb_action(v: usize) -> usize {
         ACT_PICK + (v - SEL_VERB_PICK)
     } else if v == SEL_VERB_REORDER_JOKERS {
         ACT_REORDER_JOKERS
+    } else if v == SEL_VERB_REORDER_HAND {
+        ACT_REORDER_HAND
     } else {
         ACT_PLAY_HAND + (v - SEL_VERB_PLAY_HAND)
     }

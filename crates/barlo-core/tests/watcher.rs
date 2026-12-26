@@ -35,7 +35,7 @@ fn parses_wrapper_and_raw_dump() {
     assert_eq!(env.profile.as_deref(), Some("1"));
     assert_eq!(env.game_version.as_deref(), Some("1.0.1o"));
     assert_eq!(input.obs.len(), 8282);
-    assert_eq!(input.mask.len(), 152);
+    assert_eq!(input.mask.len(), 153);
     assert!(input.mask.iter().any(|&m| m != 0));
 
     // Raw upstream az_state dump is accepted too.

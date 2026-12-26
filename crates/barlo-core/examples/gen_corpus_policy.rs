@@ -6,7 +6,7 @@
 
 use std::io::Write;
 
-use barlo_core::inference::{Policy, eval_config, observation_from_game};
+use barlo_core::inference::{ActionSchema, Policy, eval_config, observation_from_game};
 use base64::Engine;
 use sim::balatro::BalEnv;
 
@@ -33,7 +33,8 @@ fn main() {
     ];
     let mut total = 0usize;
     for seed in seeds {
-        let cfg = eval_config();
+        let mut cfg = eval_config();
+        cfg.hand_reorder = policy.schema() == ActionSchema::V2;
         let mut env = BalEnv::try_new(cfg).expect("env");
         env.reset(seed);
         let mut decision = 0usize;
@@ -51,11 +52,13 @@ fn main() {
             let input = barlo_core::inference::PolicyInput {
                 obs: obs.clone(),
                 sel: sel.clone(),
-                mask: mask.clone(),
-                specs: specs.clone(),
+                mask,
+                specs,
                 hctx: hctx.clone(),
                 reorder_may_matter: env.reorder_may_matter(),
-            };
+            }
+            .for_schema(policy.schema())
+            .expect("the model's action schema");
             // Ensure our observation helper agrees with the direct env buffer.
             if decision == 0 {
                 let check = observation_from_game(env.game().clone()).expect("obs");
@@ -67,8 +70,8 @@ fn main() {
                     "decision": decision,
                     "obs": b64_f32(&obs),
                     "sel": b64_f32(&sel),
-                    "mask": mask,
-                    "specs": specs,
+                    "mask": input.mask,
+                    "specs": input.specs,
                     "hctx": hctx,
                 });
                 writeln!(out, "{line}").expect("write");

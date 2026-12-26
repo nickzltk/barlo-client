@@ -304,7 +304,7 @@ function installedModVersion(dash) {
 
 function installedSupportsActions(dash) {
   const v = installedModVersion(dash);
-  return !!v && versionAtLeast(v, "0.2.0");
+  return !!v && versionAtLeast(v, "0.3.0");
 }
 
 function actionCapabilityNotice(state) {
@@ -320,9 +320,9 @@ function actionCapabilityNotice(state) {
   }
   if (state.can_act) return "";
   if (!state.mod_version || !state.action_protocol) {
-    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.2.0 loads, then try Barlo plays.";
+    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.3.0 loads, then try Barlo plays.";
   }
-  return "Barlo plays needs Client Bridge Mod 0.2.0 or newer. Repair it in Setup, then fully restart Balatro.";
+  return "Barlo plays needs Client Bridge Mod 0.3.0 or newer. Repair it in Setup, then fully restart Balatro.";
 }
 
 function renderToasts() {
@@ -1291,6 +1291,11 @@ function entityCardHtml(card, index, opts) {
   return `<div class="${classes.join(" ")}" title="${esc(tip)}">${badge}<div class="entity-title">${entityLabelHtml(card, opts.group)}</div>${detail}${metaText ? `<span class="sub-tag">${esc(metaText)}</span>` : ""}${cost}</div>`;
 }
 
+// Moves cards without playing them: the jokers, or the cards held in hand.
+function isReorder(action) {
+  return !!action && (action.action === "REORDER_JOKERS" || action.action === "REORDER_HAND");
+}
+
 function actionPickArea(action) {
   if (!action) return "none";
   if (action.pick_area) return action.pick_area;
@@ -1300,7 +1305,7 @@ function actionPickArea(action) {
 
 function actionHighlightIndices(action) {
   if (!action) return [];
-  if (action.action === "REORDER_JOKERS") return (action.picks || []).filter((p) => p >= 0);
+  if (isReorder(action)) return (action.picks || []).filter((p) => p >= 0);
   if (action.order && action.order.length) return action.order.map((s) => s.from - 1).filter((i) => i >= 0);
   return (action.picks || []).filter((p) => p >= 0);
 }
@@ -1310,7 +1315,7 @@ function actionOrderHtml(action) {
   const slots = action.order
     .map((slot, i) => {
       const moved = slot.from !== i + 1;
-      return `<span class="order-slot ${(moved || action.action !== "REORDER_JOKERS") ? "moved" : ""}"><span class="slot-label">${esc(slot.label)}</span></span>`;
+      return `<span class="order-slot ${(moved || !isReorder(action)) ? "moved" : ""}"><span class="slot-label">${esc(slot.label)}</span></span>`;
     })
     .join("");
   return `<div class="order-row">${slots}</div>`;
@@ -1325,12 +1330,30 @@ function reorderSatisfied(action, summary) {
   return jokers.every((c, i) => c.label === target[i]);
 }
 
+// The hand card each place of a REORDER_HAND target takes, as order keys. The
+// positions count in the hand the recommendation was made for.
+function handTargetKeys(rec) {
+  const hand = (rec.state && rec.state.hand) || [];
+  return (rec.action.order || []).map((slot) => cardOrderKey(hand[slot.from - 1]));
+}
+
+function handReorderDone(rec, summary) {
+  const target = handTargetKeys(rec);
+  const hand = (summary && summary.hand) || [];
+  return target.length > 0 && target.length === hand.length && hand.every((c, i) => cardOrderKey(c) === target[i]);
+}
+
+function reorderDone(rec, summary) {
+  if (rec.action.action === "REORDER_HAND") return handReorderDone(rec, summary);
+  const target = (rec.action.order || []).map((slot) => slot.label).join(">");
+  const seen = S.jokerSeenOrders instanceof Set && S.jokerSeenOrders.has(target);
+  return reorderSatisfied(rec.action, summary) || seen;
+}
+
 function visibleRecommendation(rec, summary) {
   if (!rec) return null;
-  if (rec.action && rec.action.action === "REORDER_JOKERS") {
-    const target = (rec.action.order || []).map((slot) => slot.label).join(">");
-    const seen = S.jokerSeenOrders instanceof Set && S.jokerSeenOrders.has(target);
-    if (reorderSatisfied(rec.action, summary) || seen) {
+  if (isReorder(rec.action)) {
+    if (reorderDone(rec, summary)) {
       const alt = rec.alternate_action;
       if (!alt || !alt.action) return null;
       return {
@@ -1373,7 +1396,7 @@ function selectedEntityIndex(action, group) {
 
 function actionToneForRec(rec, action, role) {
   if (action && action.action === "DISCARD") return "discard";
-  if (action && action.action === "REORDER_JOKERS") return "yellow";
+  if (isReorder(action)) return "yellow";
   return "blue";
 }
 
@@ -1475,7 +1498,13 @@ function handRowHtml(summary, rec) {
   const handAction = handEntry && handEntry.action;
   const tone = handEntry && handEntry.tone;
   const selected = new Set();
-  if (handAction) {
+  if (handAction && handAction.action === "REORDER_HAND") {
+    // Mark the cards that are not where the target order has them.
+    const target = handTargetKeys(rec);
+    hand.forEach((card, i) => {
+      if (cardOrderKey(card) !== target[i]) selected.add(i);
+    });
+  } else if (handAction) {
     if (handAction.order && handAction.order.length) {
       const used = new Set();
       for (const slot of handAction.order) {
@@ -1551,7 +1580,7 @@ function recBoxHtml(rec, dash) {
   const handOrderChanged = S.recHandKey != null && handOrderKey(S.state) !== S.recHandKey;
   const jokerOrderChanged = S.recJokerKey != null && jokerOrderKey(S.state) !== S.recJokerKey;
   const needsRefresh = (action) =>
-    (isHandPlayAction(action) && handOrderChanged) || (action.action === "REORDER_JOKERS" && jokerOrderChanged);
+    ((isHandPlayAction(action) || action.action === "REORDER_HAND") && handOrderChanged) || (action.action === "REORDER_JOKERS" && jokerOrderChanged);
   const primaryHtml = recCardHtml(rec, primary, rec.confidence, "primary", "Recommended", needsRefresh(primary));
   const altHtml = alt
     ? recCardHtml(rec, alt.action, alt.confidence, "alt", "Alternative", needsRefresh(alt.action))
@@ -2290,7 +2319,7 @@ function helperSetupSetupCardHtml(dash) {
     <details style="margin-top:12px">
       <summary>Details & advanced</summary>
       <div class="small muted" style="margin-top:8px;line-height:1.7">
-        <div>Client Bridge Mod: ${health && health.installed ? "v" + esc(health.mod_version || "0.2.0") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
+        <div>Client Bridge Mod: ${health && health.installed ? "v" + esc(health.mod_version || "?") + " installed" : "not installed"} · Lovely injector: v${esc((S.info && S.info.lovely_version) || "0.10.0")}</div>
         ${hs.error ? `<div class="mono" style="word-break:break-word">Last error: ${esc(hs.error)}</div>` : ""}
       </div>
       <label class="check-row tiny-check" style="margin-top:10px" title="Adds --disable-console to Balatro's Steam launch options (and the macOS Lovely launcher). Restart Steam if it was already open.">

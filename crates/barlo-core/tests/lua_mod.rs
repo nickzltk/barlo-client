@@ -180,6 +180,34 @@ fn companion_mod_action_module_validates_and_orders_cards() {
       local same_ok = pcall(A.prepare, { type = 'reorder_jokers', order = { 1, 2, 3 } })
       assert(not same_ok)
 
+      -- Reorder hand: the picks go to the front, the rest keep their order.
+      local function hand_keys()
+        local keys = {}
+        for i, c in ipairs(G.hand.cards) do keys[i] = c.key end
+        return table.concat(keys)
+      end
+      local function five()
+        G.hand = area({ card('A', 'c_base', 1), card('B', 'c_base', 2), card('C', 'c_base', 3),
+          card('D', 'c_base', 4), card('E', 'c_base', 5) })
+      end
+      for _, case in ipairs({
+        { { 3, 2 }, 'CBADE' }, { { 5 }, 'EABCD' }, { { 2, 4, 1 }, 'BDACE' },
+        { { 5, 4, 3, 2, 1 }, 'EDCBA' }, { { 1, 5 }, 'AEBCD' },
+      }) do
+        five()
+        A.execute(A.prepare({ type = 'reorder_hand', cards = case[1] }))
+        assert(hand_keys() == case[2], hand_keys())
+      end
+      for _, bad in ipairs({ {}, { 0 }, { 6 }, { 2, 2 }, { 1.5 }, { 'x' } }) do
+        five()
+        assert(not pcall(A.prepare, { type = 'reorder_hand', cards = bad }))
+        assert(hand_keys() == 'ABCDE')
+      end
+      assert(not pcall(A.prepare, { type = 'reorder_hand' }))
+      G.STATE = G.STATES.SHOP
+      assert(not pcall(A.prepare, { type = 'reorder_hand', cards = { 2 } }))
+      assert(hand_keys() == 'ABCDE')
+
       -- Blind selection actions prepare and execute.
       G.STATE = G.STATES.BLIND_SELECT
       local bprep = A.prepare({ type = 'select_blind' })

@@ -4,28 +4,38 @@
 //! compatibility protocol. A client must fail closed before loading or running
 //! a model whose contract it does not fully understand.
 //!
-//! New manifests declare their full contract (`arch`, `runtime`, `obs_schema`,
-//! `action_schema`, `env_schema`/`sim_commit`, `state`, features, `config`,
-//! `tensors`). Manifests published before those fields existed are accepted as
-//! the explicit **legacy v1 baseline** only when they have no new-style field
-//! and pass the v1 format/arch/config/tensor checks.
+//! Manifests and registry entries declare their full contract in a `contract`
+//! block (`arch`, `runtime`, `obs_schema`, `action_schema`, `env_schema`,
+//! `sim_commit`, `state`, features). The `format` is the gate that older
+//! clients check, so it fixes the schemas a contract may have; a format after
+//! v1 needs the block. v1 manifests published before the block existed are
+//! accepted as the explicit **legacy v1 baseline** only when they have no
+//! contract field at all and pass the v1 format/arch/config/tensor checks.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::inference::ActionSchema;
 use crate::models::registry::version_at_least;
 use crate::{CLIENT_VERSION, Error, Result};
 
-/// Artifact packaging format supported by this client (contract C6 v1).
-pub const SUPPORTED_FORMAT: &str = "barlo-safetensors-v1";
+/// The first artifact packaging format (contract C6 v1).
+pub const FORMAT_V1: &str = "barlo-safetensors-v1";
+/// The formats this client runs, each with the action and environment schema
+/// (C2, C5) of its models. v2 adds the hand reorder.
+pub const SUPPORTED_FORMATS: [(&str, ActionSchema, &str); 2] = [
+    (FORMAT_V1, ActionSchema::V1, "v1"),
+    ("barlo-safetensors-v2", ActionSchema::V2, "v2"),
+];
 /// Only transformer family this client implements (contract C3 v1).
 pub const SUPPORTED_ARCH_ID: &str = "policy";
 pub const SUPPORTED_ARCH_VERSION: &str = "v1";
 /// Runtime implementation this client ships (Rust/candle CPU).
 pub const SUPPORTED_RUNTIME: &str = "candle";
-/// Observation / action / environment contract versions (C1, C2, C5 v1).
+/// Observation contract version (C1), and the action / environment versions
+/// (C2, C5) of a v1 manifest that spells them out without a `contract` block.
 pub const SUPPORTED_OBS_SCHEMA: &str = "v1";
 pub const SUPPORTED_ACTION_SCHEMA: &str = "v1";
 pub const SUPPORTED_ENV_SCHEMA: &str = "v1";
@@ -82,6 +92,68 @@ fn require_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Result
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| invalid(format!("missing or empty string field `{key}`")))
+}
+
+/// The action and environment schema of the models of a format.
+pub fn supported_format(format: &str) -> Result<(ActionSchema, &'static str)> {
+    SUPPORTED_FORMATS
+        .iter()
+        .find(|(name, _, _)| *name == format)
+        .map(|&(_, action, env)| (action, env))
+        .ok_or_else(|| {
+            let names: Vec<&str> = SUPPORTED_FORMATS.iter().map(|f| f.0).collect();
+            unsupported(format!(
+                "artifact format {format:?} is not supported (supported: {})",
+                names.join(", ")
+            ))
+        })
+}
+
+/// Validate the `contract` block of a manifest or a registry entry of format
+/// `format` and return its optional features. Every field is required, no
+/// other is allowed, and every value must be the one this client implements.
+pub fn validate_contract_block(format: &str, contract: &Value) -> Result<Vec<String>> {
+    let (action, env) = supported_format(format)?;
+    let Some(obj) = contract.as_object() else {
+        return Err(invalid("`contract` must be an object"));
+    };
+    let expected = [
+        ("obs_schema", json!("barlo-obs-v1")),
+        (
+            "action_schema",
+            json!(format!("barlo-actions-{}", action.name())),
+        ),
+        ("env_schema", json!(format!("barlo-env-{env}"))),
+        ("sim_commit", json!(SUPPORTED_SIM_COMMIT)),
+        ("arch", json!({"id": SUPPORTED_ARCH_ID, "version": 1})),
+        ("runtime", json!("candle-policy-v1")),
+        ("state", json!({"kind": SUPPORTED_STATE})),
+    ];
+    for (field, supported) in &expected {
+        let value = obj
+            .get(*field)
+            .ok_or_else(|| invalid(format!("missing field `contract.{field}`")))?;
+        if value != supported {
+            return Err(unsupported(format!(
+                "contract {field} {value} is not supported for format {format} (supported: {supported})"
+            )));
+        }
+    }
+    let features = ["required_features", "optional_features"];
+    if let Some(key) = obj
+        .keys()
+        .find(|k| !features.contains(&k.as_str()) && !expected.iter().any(|(f, _)| f == k))
+    {
+        return Err(unsupported(format!("unknown contract field {key:?}")));
+    }
+    for feature in parse_features(obj, "required_features", true)? {
+        if !SUPPORTED_REQUIRED_FEATURES.contains(&feature.as_str()) {
+            return Err(unsupported(format!(
+                "required feature {feature:?} is not supported by this client"
+            )));
+        }
+    }
+    parse_features(obj, "optional_features", true)
 }
 
 fn normalize_version(raw: &str) -> Option<&'static str> {
@@ -454,11 +526,7 @@ impl ModelManifest {
             return Err(invalid("model.json must be a JSON object"));
         };
         let format = require_str(obj, "format")?.to_string();
-        if format != SUPPORTED_FORMAT {
-            return Err(unsupported(format!(
-                "artifact format {format:?} is not supported (supported: {SUPPORTED_FORMAT})"
-            )));
-        }
+        let (action, env) = supported_format(&format)?;
 
         // Legacy v1 manifests predate the explicit contract fields. Only
         // accept them when none of the new-style fields are present at all.
@@ -480,6 +548,43 @@ impl ModelManifest {
             .ok_or_else(|| invalid("missing required field `config`"))?;
         let tensors = parse_tensors(obj)?;
         let _ = parse_optional_min_client_version(obj)?;
+
+        if let Some(contract) = obj.get("contract") {
+            if has_new_marker {
+                return Err(invalid(
+                    "contract fields are declared both inside and outside `contract`",
+                ));
+            }
+            let optional_features = validate_contract_block(&format, contract)?;
+            let arch = ArchContract {
+                id: SUPPORTED_ARCH_ID.to_string(),
+                version: SUPPORTED_ARCH_VERSION.to_string(),
+            };
+            if obj.get("arch").is_some_and(|a| a != SUPPORTED_ARCH_ID) {
+                return Err(invalid("`arch` does not match `contract.arch`"));
+            }
+            validate_config_basic(&config, &arch)?;
+            return Ok(ModelManifest {
+                format,
+                arch,
+                runtime: SUPPORTED_RUNTIME.to_string(),
+                obs_schema: SUPPORTED_OBS_SCHEMA.to_string(),
+                action_schema: action.name().to_string(),
+                env_schema: env.to_string(),
+                sim_commit: Some(SUPPORTED_SIM_COMMIT.to_string()),
+                state: SUPPORTED_STATE.to_string(),
+                required_features: Vec::new(),
+                optional_features,
+                config,
+                tensors,
+                legacy_v1: false,
+            });
+        }
+        if format != FORMAT_V1 {
+            return Err(invalid(format!(
+                "format {format} requires a `contract` block"
+            )));
+        }
 
         if !has_new_marker {
             if let Some(arch) = obj.get("arch")
@@ -774,7 +879,7 @@ mod tests {
         assert!(err.contains("update Barlo Client"), "{err}");
 
         let mut bad_format = legacy_manifest();
-        bad_format["format"] = json!("barlo-safetensors-v2");
+        bad_format["format"] = json!("barlo-safetensors-v3");
         let err = ModelManifest::parse_value(&bad_format)
             .unwrap_err()
             .to_string();

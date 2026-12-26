@@ -1,8 +1,8 @@
-//! A native implementation of `RLBalatro`'s lean-actions environment: 152
-//! discrete actions, 32 of them selection verbs that take cards, plays that
-//! declare their poker hand, steps without a decision taken by the
-//! environment itself, episodes that start from recorded games, and its
-//! observation of 8282 floats.
+//! A native implementation of `RLBalatro`'s lean-actions environment, with
+//! one action more, [`ACT_REORDER_HAND`]: 153 discrete actions, 33 of them
+//! selection verbs that take cards, plays that declare their poker hand,
+//! steps without a decision taken by the environment itself, episodes that
+//! start from recorded games, and its observation of 8282 floats.
 
 mod action_ids;
 mod bal_config;

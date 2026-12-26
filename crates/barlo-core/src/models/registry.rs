@@ -13,13 +13,14 @@ use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::compat::validate_mirrored_contract;
+use crate::compat::{
+    FORMAT_V1, supported_format, validate_contract_block, validate_mirrored_contract,
+};
 use crate::{CLIENT_VERSION, Error, Result};
 
 pub const DEFAULT_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/nickzltk/barlo/main/models/registry.json";
 pub const SUPPORTED_REGISTRY_VERSION: u32 = 1;
-pub const SUPPORTED_MODEL_FORMAT: &str = "barlo-safetensors-v1";
 pub const MAX_MODEL_JSON_BYTES: u64 = 2 * 1024 * 1024;
 /// Minisign Ed25519 public key embedded in the binary as the registry trust
 /// root (`models/registry.json.pub` in the barlo repo).
@@ -77,7 +78,10 @@ pub struct ModelEntry {
     pub format: Option<String>,
     #[serde(default)]
     pub min_client_version: Option<String>,
-    // Optional mirrored compatibility contract (new-style entries).
+    /// The manifest's `contract` block.
+    #[serde(default)]
+    pub contract: Option<Value>,
+    // Contract fields mirrored outside the block (v1 entries only).
     #[serde(default)]
     pub arch: Option<Value>,
     #[serde(default)]
@@ -270,10 +274,10 @@ impl ModelEntry {
                     .into(),
             );
         }
-        if self.format.as_deref() != Some(SUPPORTED_MODEL_FORMAT) {
+        let format = self.format.as_deref().unwrap_or_default();
+        if supported_format(format).is_err() {
             return Some(format!(
-                "This model uses unsupported format {:?}; this app supports {SUPPORTED_MODEL_FORMAT} — update Barlo Client.",
-                self.format.as_deref().unwrap_or_default()
+                "This model uses unsupported format {format:?} — update Barlo Client."
             ));
         }
         if let Some(min) = self.min_client_version.as_deref()
@@ -282,6 +286,19 @@ impl ModelEntry {
             return Some(format!(
                 "This model needs Barlo Client v{min} or newer (you have v{CLIENT_VERSION}) — update Barlo Client."
             ));
+        }
+        match &self.contract {
+            Some(contract) => {
+                if let Err(e) = validate_contract_block(format, contract) {
+                    return Some(e.to_string());
+                }
+            }
+            None if format != FORMAT_V1 => {
+                return Some(format!(
+                    "This model's registry entry of format {format} is missing its contract."
+                ));
+            }
+            None => {}
         }
         if let Err(e) = validate_mirrored_contract(
             self.arch.as_ref(),

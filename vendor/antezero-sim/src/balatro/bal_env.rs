@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use super::action_ids::{
-    ACT_CASH_OUT, ACT_PLAY, ACT_REORDER_JOKERS, ACT_REROLL_BOSS, ACT_SELECT_BLIND, ACT_SKIP_BLIND,
-    MAX_PICKS, N_ACTIONS, SEL_VERB_DISCARD, SEL_VERB_PICK, SEL_VERB_USE_CONS,
-    decode_non_select_action, hand_verb_target, sel_verb_index, simple_action, verb_card,
+    ACT_CASH_OUT, ACT_PLAY, ACT_REORDER_HAND, ACT_REORDER_JOKERS, ACT_REROLL_BOSS,
+    ACT_SELECT_BLIND, ACT_SKIP_BLIND, MAX_PICKS, N_ACTIONS, SEL_VERB_DISCARD, SEL_VERB_PICK,
+    SEL_VERB_USE_CONS, decode_non_select_action, hand_verb_target, sel_verb_index, simple_action,
+    verb_card,
 };
 use super::bal_config::{BalConfig, ConfigError};
 use super::bal_step_info::BalStepInfo;
@@ -44,6 +45,8 @@ pub struct BalEnv {
     /// The jokers were reordered since the last other action: one reorder
     /// per decision.
     jokers_reordered: bool,
+    /// The hand was reordered since the last action other than a reorder.
+    hand_reordered: bool,
     start: Option<Start>,
     episode_start: Option<i32>,
     core_cache: Option<CoreCtx>,
@@ -78,11 +81,23 @@ enum Move<'a> {
     Plain(usize),
     /// [`ACT_REORDER_JOKERS`] with the jokers to move to the front.
     ReorderJokers(&'a [usize]),
+    /// [`ACT_REORDER_HAND`] with the hand cards to move to the front.
+    ReorderHand(&'a [usize]),
     /// A selection verb with its cards.
     Select {
         action: usize,
         selection: Selection<'a>,
     },
+}
+
+/// The moves `(from, to)` that bring the cards at the positions `order` to the
+/// front, in that order.
+fn moves_to_front(order: &[usize]) -> impl Iterator<Item = (u8, u8)> + '_ {
+    order.iter().enumerate().filter_map(|(k, &picked)| {
+        // Every earlier pick from its right has moved this card one place right.
+        let earlier = order[..k].iter().filter(|&&e| e > picked).count();
+        (picked + earlier != k).then(|| (num::byte(picked + earlier), num::byte(k)))
+    })
 }
 
 impl BalEnv {
@@ -105,6 +120,7 @@ impl BalEnv {
             steps: 0,
             endless: false,
             jokers_reordered: false,
+            hand_reordered: false,
             start: None,
             episode_start: None,
             core_cache: None,
@@ -138,6 +154,7 @@ impl BalEnv {
             steps: 0,
             endless: false,
             jokers_reordered: false,
+            hand_reordered: false,
             start: None,
             episode_start: None,
             core_cache: None,
@@ -182,6 +199,7 @@ impl BalEnv {
         self.steps = 0;
         self.endless = self.start.is_some() && self.g.run_won() && self.cfg.endless();
         self.jokers_reordered = false;
+        self.hand_reordered = false;
         self.rewards.start(&self.g.areas);
         if let Some(start) = &self.start {
             self.recorder.start_from(&start.point.script);
@@ -213,6 +231,7 @@ impl BalEnv {
             core: self.core_cache.as_ref(),
             cfg: &self.cfg,
             jokers_reordered: self.jokers_reordered,
+            hand_reordered: self.hand_reordered,
         }
     }
 
@@ -389,6 +408,7 @@ impl BalEnv {
                 return;
             }
             self.jokers_reordered = false;
+            self.hand_reordered = false;
             if self.g.flow.state == State::RoundEval && prev_state != State::RoundEval {
                 self.rewards
                     .blind_beaten(&self.cfg, &self.g.run, self.endless, info);
@@ -402,7 +422,8 @@ impl BalEnv {
     /// positions in pick order, or joker positions for
     /// [`ACT_REORDER_JOKERS`], each allowed by
     /// [`pick_rule`](Self::pick_rule) after the ones before it. The forced
-    /// cards are always included and are not listed. Any other action
+    /// cards are always included and are not listed, but for
+    /// [`ACT_REORDER_HAND`], which selects nothing. Any other action
     /// ignores `cards`.
     ///
     /// An action that the mask does not allow, or cards that the rule does
@@ -423,7 +444,7 @@ impl BalEnv {
         };
         let mut order = [0usize; MAX_HAND];
         let mut len = 0;
-        if a != ACT_REORDER_JOKERS {
+        if a != ACT_REORDER_JOKERS && a != ACT_REORDER_HAND {
             for (i, pc) in self.g.areas.hand.cards.iter().take(MAX_HAND).enumerate() {
                 if pc.forced.is_locked() {
                     order[len] = i;
@@ -459,6 +480,8 @@ impl BalEnv {
         let order = &order[..len];
         let mv = if a == ACT_REORDER_JOKERS {
             Move::ReorderJokers(order)
+        } else if a == ACT_REORDER_HAND {
+            Move::ReorderHand(order)
         } else {
             Move::Select {
                 action: a,
@@ -526,19 +549,15 @@ impl BalEnv {
     /// Each move takes one joker from further right, so the other jokers
     /// keep their order behind them.
     fn reorder_jokers(&mut self, order: &[usize]) {
-        for (k, &picked) in order.iter().enumerate() {
-            // Every earlier pick from its right has moved this joker one place right.
-            let from = picked
-                + order[..k]
-                    .iter()
-                    .filter(|&&earlier| earlier > picked)
-                    .count();
-            if from != k {
-                self.reorder(Action::MoveJoker {
-                    from: num::byte(from),
-                    to: num::byte(k),
-                });
-            }
+        for (from, to) in moves_to_front(order) {
+            self.reorder(Action::MoveJoker { from, to });
+        }
+    }
+
+    /// The same for the hand cards at the positions `order`.
+    fn reorder_hand(&mut self, order: &[usize]) {
+        for (from, to) in moves_to_front(order) {
+            self.reorder(Action::MoveHand { from, to });
         }
     }
 
@@ -575,6 +594,11 @@ impl BalEnv {
                 info.reward -= self.cfg.toggle_cost;
                 self.reorder_jokers(order);
                 self.auto_advance(&mut info);
+            }
+            Move::ReorderHand(order) => {
+                self.hand_reordered = true;
+                info.reward -= self.cfg.toggle_cost;
+                self.reorder_hand(order);
             }
             Move::Select { action, selection } => {
                 self.step_valid_action(action, Some(selection), &mut info);
@@ -632,6 +656,7 @@ impl BalEnv {
 
         if sim_act.is_some_and(|act| self.exec_action(act)) {
             self.jokers_reordered = false;
+            self.hand_reordered = false;
         } else {
             info.illegal = true;
         }

@@ -637,18 +637,18 @@ pub struct FriendlyAction {
     /// Which state area `picks` index into: `"hand"`, `"jokers"` or `"none"`.
     #[serde(default)]
     pub pick_area: String,
-    /// Visual target order (full joker order for `REORDER_JOKERS`, pick order
-    /// for hand-card actions). Empty when there is no meaningful order.
+    /// Visual target order (full joker or hand order for a reorder, pick order
+    /// for other hand-card actions). Empty when there is no meaningful order.
     #[serde(default)]
     pub order: Vec<OrderSlot>,
 }
 
-/// Apply `ACT_REORDER_JOKERS` semantics: the picked joker positions move to
-/// the front in pick order; the remaining jokers keep their relative order
-/// behind them. Returns the picked labels (in pick order) and the full
-/// resulting joker order as `OrderSlot`s.
-fn reorder_joker_labels(picks: &[i32], jokers: &[Card]) -> (Vec<String>, Vec<OrderSlot>) {
-    let n = jokers.len();
+/// Apply the semantics of a reorder of the jokers or the hand: the picked
+/// positions move to the front in pick order; the other cards keep their
+/// relative order behind them. Returns the picked labels (in pick order) and
+/// the full resulting order as `OrderSlot`s.
+fn reorder_labels(picks: &[i32], cards: &[Card]) -> (Vec<String>, Vec<OrderSlot>) {
+    let n = cards.len();
     let mut seen = vec![false; n];
     let mut order = Vec::with_capacity(n);
     let mut picked = Vec::new();
@@ -659,7 +659,7 @@ fn reorder_joker_labels(picks: &[i32], jokers: &[Card]) -> (Vec<String>, Vec<Ord
         if i < n && !seen[i] {
             seen[i] = true;
             order.push(i);
-            picked.push(jokers[i].label.clone());
+            picked.push(cards[i].label.clone());
         }
     }
     for (i, used) in seen.iter().enumerate() {
@@ -671,7 +671,7 @@ fn reorder_joker_labels(picks: &[i32], jokers: &[Card]) -> (Vec<String>, Vec<Ord
         .into_iter()
         .map(|i| OrderSlot {
             from: i + 1,
-            label: jokers[i].label.clone(),
+            label: cards[i].label.clone(),
         })
         .collect();
     (picked, full)
@@ -689,7 +689,7 @@ pub fn decode_action(
     let names = action_names();
     let Some(action_name) = names.get(action_index).cloned() else {
         return Err(Error::Inference(format!(
-            "unknown action index {action_index}; this client supports action schema v1 ({} actions) — update Barlo Client",
+            "unknown action index {action_index}; this client supports {} actions — update Barlo Client",
             names.len()
         )));
     };
@@ -701,10 +701,17 @@ pub fn decode_action(
         || action_name.starts_with("USE_CONS_")
         || action_name.starts_with("PICK_")
         || action_name.starts_with("BUY_USE_")
+        || action_name == "REORDER_HAND"
     {
         "hand"
     } else {
         "none"
+    };
+    // A reorder moves cards without selecting any, so it adds no forced card.
+    let reorder = match action_name.as_str() {
+        "REORDER_JOKERS" => Some(reorder_labels(picks, &state.jokers)),
+        "REORDER_HAND" => Some(reorder_labels(picks, &state.hand)),
+        _ => None,
     };
     let forced_slots: Vec<usize> = if pick_area == "hand" {
         state
@@ -716,7 +723,9 @@ pub fn decode_action(
     } else {
         Vec::new()
     };
-    let picked: Vec<String> = if pick_area == "hand" {
+    let picked: Vec<String> = if let Some((picked, _)) = &reorder {
+        picked.clone()
+    } else if pick_area == "hand" {
         let mut out: Vec<String> = forced_slots
             .iter()
             .map(|&i| state.hand[i].label.clone())
@@ -730,12 +739,12 @@ pub fn decode_action(
             }
         }
         out
-    } else if pick_area == "jokers" {
-        reorder_joker_labels(picks, &state.jokers).0
     } else {
         Vec::new()
     };
-    let order: Vec<OrderSlot> = if pick_area == "hand" {
+    let order: Vec<OrderSlot> = if let Some((_, order)) = reorder {
+        order
+    } else if pick_area == "hand" {
         let mut out: Vec<OrderSlot> = forced_slots
             .iter()
             .map(|&i| OrderSlot {
@@ -755,8 +764,6 @@ pub fn decode_action(
             }
         }
         out
-    } else if pick_area == "jokers" {
-        reorder_joker_labels(picks, &state.jokers).1
     } else {
         Vec::new()
     };
@@ -876,13 +883,18 @@ pub fn decode_action(
             "END_SHOP" => "Leave shop".into(),
             "REROLL" => "Reroll shop".into(),
             "SKIP_PACK" => "Skip pack".into(),
-            "REORDER_JOKERS" => {
+            "REORDER_JOKERS" | "REORDER_HAND" => {
+                let (name, cards) = if action_name == "REORDER_HAND" {
+                    ("Hand", "hand")
+                } else {
+                    ("Joker", "jokers")
+                };
                 let unchanged = !order.is_empty()
                     && order.iter().enumerate().all(|(i, slot)| slot.from == i + 1);
                 if unchanged {
-                    "Joker order is already set".into()
+                    format!("{name} order is already set")
                 } else {
-                    "Reorder jokers to".into()
+                    format!("Reorder {cards} to")
                 }
             }
             _ => action_name.clone(),

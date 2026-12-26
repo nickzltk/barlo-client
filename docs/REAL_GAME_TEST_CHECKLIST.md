@@ -125,10 +125,13 @@ application can process it.
 - [ ] Verify that Barlo plays executes one move per Play move press, and Auto
       plays one move per settled state; verify shop, packs, reorder, forced
       card/Death ordering and cash-out.
-- [ ] Verify that an old companion mod (< 0.2.0) disables Barlo plays with a
+- [ ] Verify that an old companion mod (< 0.3.0) disables Barlo plays with a
       reinstall message.
-- [ ] Verify Setup installs companion mod v0.2.0 (interactive); there is no
+- [ ] Verify Setup installs companion mod v0.3.0 (interactive); there is no
       version dropdown or v0.1.0 option.
+- [ ] Verify `reorder_hand` in the real game: the picked cards move to the front
+      of the hand in order, nothing is selected, and the next recommendation
+      reads the new order.
 - [ ] Verify manual Play always previews (no Preview switch with Auto off),
       Auto arms without playing, **Start auto-play** starts and becomes
       **STOP**, STOP stays in Barlo plays and returns to Start auto-play, and

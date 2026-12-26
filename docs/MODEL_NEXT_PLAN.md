@@ -94,7 +94,8 @@ contract bump before syncing the client, but the expected client changes are:
 - Policy compatibility: model `obs_extras: true` + `deck_stats: true`;
   new `ObsExtras` MLP is zero-last-layer so v2 checkpoints are bit-identical
   at init (missing keys `dstats.*` / `extras.*`). Old clients must reject
-  obs-v2 models via a new `format` and/or raised `min_client_version` once
+  obs-v2 models via a new `format` (not `barlo-safetensors-v2`, which is the hand
+  reorder) and/or raised `min_client_version` once
   published; new clients should support old obs-v1 models as before.
 - Do not update the client vendored sim until internal freezes the obs-v2
   commit after training/eval; then port the exact worktree patch, regenerate

@@ -21,13 +21,13 @@ use crate::models::download::download_verified;
 use crate::{Error, Result};
 
 pub const MOD_ID: &str = "barlo-client";
-pub const MOD_VERSION: &str = "0.2.0";
+pub const MOD_VERSION: &str = "0.3.0";
 pub const MOD_VERSION_READONLY: &str = "0.1.0";
 pub const MOD_VERSION_CHOICES: [&str; 2] = [MOD_VERSION, MOD_VERSION_READONLY];
 pub const LOVELY_VERSION: &str = "0.10.0";
 const MANIFEST_FILE: &str = "barlo_mod_manifest.json";
 
-const MOD_FILES_V020: [(&str, &str); 7] = [
+const MOD_FILES: [(&str, &str); 7] = [
     (
         "lovely.toml",
         include_str!("../../../../mod/barlo-client/lovely.toml"),
@@ -87,7 +87,7 @@ const MOD_FILES_V010: [(&str, &str); 6] = [
 
 pub fn mod_files_for(version: &str) -> Result<&'static [(&'static str, &'static str)]> {
     match version {
-        MOD_VERSION => Ok(&MOD_FILES_V020),
+        MOD_VERSION => Ok(&MOD_FILES),
         MOD_VERSION_READONLY => Ok(&MOD_FILES_V010),
         other => Err(Error::ModInstall(format!(
             "unsupported companion mod version {other:?}"
@@ -413,7 +413,7 @@ pub fn fetch_lovely_archive(platform: Platform, app_data_dir: &Path) -> Result<V
     Ok(std::fs::read(&dest)?)
 }
 
-/// Full one-click install of the default (v0.2.0 interactive) companion mod.
+/// Full one-click install of the default (interactive) companion mod.
 pub fn install_mod(paths: &GamePaths, app_data_dir: &Path) -> Result<InstallReport> {
     install_mod_version(paths, app_data_dir, MOD_VERSION)
 }
@@ -545,7 +545,7 @@ fn install_mod_inner(
     };
     let mut backups = Vec::new();
 
-    // Switching versions (0.2.0 <-> 0.1.0) removes files that belonged to the
+    // Switching versions removes files that belonged to the
     // previously installed version and are not part of the selected one.
     if let Some(prev) = previous.as_ref() {
         for prior in &prev.files {
@@ -1140,7 +1140,7 @@ pub fn managed_files(paths: &GamePaths, app_data_dir: &Path) -> Vec<(PathBuf, bo
         .as_ref()
         .map(|m| m.mod_version.as_str())
         .unwrap_or(MOD_VERSION);
-    let files = mod_files_for(version).unwrap_or(&MOD_FILES_V020);
+    let files = mod_files_for(version).unwrap_or(&MOD_FILES);
     for (rel, _) in files {
         out.push((paths.mods_dir.join(MOD_ID).join(rel), true));
     }
@@ -1172,7 +1172,7 @@ pub fn managed_files(paths: &GamePaths, app_data_dir: &Path) -> Vec<(PathBuf, bo
 }
 
 pub fn mod_file_sha(rel: &str) -> Result<String> {
-    let (_, content) = MOD_FILES_V020
+    let (_, content) = MOD_FILES
         .iter()
         .find(|(r, _)| *r == rel)
         .ok_or_else(|| Error::ModInstall(format!("unknown mod file {rel}")))?;
@@ -1183,7 +1183,7 @@ pub fn mod_file_sha(rel: &str) -> Result<String> {
 pub fn bundled_mod_hash() -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    let mut files: Vec<(&str, &str)> = MOD_FILES_V020.to_vec();
+    let mut files: Vec<(&str, &str)> = MOD_FILES.to_vec();
     files.sort_by_key(|(r, _)| *r);
     for (rel, content) in files {
         hasher.update(rel.as_bytes());

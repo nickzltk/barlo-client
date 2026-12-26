@@ -3,15 +3,16 @@
 
 use super::action_ids::{
     ACT_BUY, ACT_BUY_USE, ACT_CASH_OUT, ACT_DISCARD, ACT_END_SHOP, ACT_OPEN, ACT_PICK, ACT_PLAY,
-    ACT_PLAY_HAND, ACT_REDEEM, ACT_REORDER_JOKERS, ACT_REROLL, ACT_REROLL_BOSS, ACT_SELECT_BLIND,
-    ACT_SELL_CONS, ACT_SELL_JOKER, ACT_SKIP_BLIND, ACT_SKIP_PACK, ACT_USE_CONS, MAX_PICKS,
-    N_ACTIONS, N_SEL_VERBS, SEL_VERB_PICK, SEL_VERB_REORDER_JOKERS, SEL_VERB_USE_CONS, SPEC_WIDTH,
-    hand_verb_target, sel_verb_action, verb_card,
+    ACT_PLAY_HAND, ACT_REDEEM, ACT_REORDER_HAND, ACT_REORDER_JOKERS, ACT_REROLL, ACT_REROLL_BOSS,
+    ACT_SELECT_BLIND, ACT_SELL_CONS, ACT_SELL_JOKER, ACT_SKIP_BLIND, ACT_SKIP_PACK, ACT_USE_CONS,
+    MAX_PICKS, N_ACTIONS, N_SEL_VERBS, SEL_VERB_PICK, SEL_VERB_REORDER_HAND,
+    SEL_VERB_REORDER_JOKERS, SEL_VERB_USE_CONS, SPEC_WIDTH, hand_verb_target, sel_verb_action,
+    verb_card,
 };
 use super::bal_config::BalConfig;
 use super::hand_eval::{CoreCtx, HS_ANY, MAX_HAND, N_HANDS, Picks, core_rule};
 use super::obs::{MAX_BOOST, MAX_CONS, MAX_JOKERS, MAX_PACK, MAX_SHOP, MAX_VOUCH};
-use super::order_mask::order_may_matter;
+use super::order_mask::{held_order_may_matter, order_may_matter};
 use super::script::skip_refused;
 use crate::actions::Action;
 use crate::card::{AnyCard, Card, CardMask, Kind, PlayingCard};
@@ -38,6 +39,8 @@ pub(super) struct Legal<'a> {
     pub(super) cfg: &'a BalConfig,
     /// The jokers were reordered since the last other action.
     pub(super) jokers_reordered: bool,
+    /// The hand was reordered since the last action other than a reorder.
+    pub(super) hand_reordered: bool,
 }
 
 fn needs_target(card: &Card) -> bool {
@@ -96,6 +99,9 @@ impl Legal<'_> {
                 m[ACT_PLAY_HAND + h] = u8::from((av >> h) & 1 != 0);
             }
             m[ACT_DISCARD] = u8::from(nh > 0 && self.g.round.discards_left > 0.0);
+            m[ACT_REORDER_HAND] = u8::from(
+                self.cfg.hand_reorder && !self.hand_reordered && held_order_may_matter(self.g),
+            );
         }
         if st == State::BlindSelect {
             m[ACT_SELECT_BLIND] = 1;
@@ -237,6 +243,13 @@ impl Legal<'_> {
         }
         let hc = &self.g.areas.hand.cards;
         let nh = hc.len().min(MAX_HAND);
+        if v == SEL_VERB_REORDER_HAND {
+            return Some(SelSpec {
+                lo: 1,
+                hi: nh.min(MAX_PICKS),
+                eligible: CardMask::first(nh).bits(),
+            });
+        }
         let target_card = if (SEL_VERB_USE_CONS..SEL_VERB_PICK + MAX_PACK).contains(&v) {
             Some(verb_card(&self.g.areas, v)?)
         } else {

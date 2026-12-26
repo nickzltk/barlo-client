@@ -2,7 +2,7 @@
 //!
 //! This module deliberately contains no game I/O: it converts a model
 //! recommendation into a validated, serialisable `PlayAction` and provides
-//! the joker-order loop memory used by the advisor/autoplay planner. The
+//! the reorder loop memory used by the advisor/autoplay planner. The
 //! companion mod remains the only component that executes actions.
 
 use std::collections::HashSet;
@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::inference::{
-    FriendlyAction, PolicyInput, Recommendation, StateSummary, action_names, decode_action,
+    FriendlyAction, PolicyInput, Recommendation, StateSummary, action_names, decision_fingerprint,
+    decode_action,
 };
 use crate::{Error, Result};
 
@@ -18,8 +19,8 @@ use crate::{Error, Result};
 /// mod. Bump when the action payload or ack format changes incompatibly.
 pub const ACTION_PROTOCOL_VERSION: u32 = 1;
 
-/// Mod version that first supports the action protocol.
-pub const MIN_ACTION_MOD_VERSION: &str = "0.2.0";
+/// Oldest mod version that can execute every [`PlayAction`].
+pub const MIN_ACTION_MOD_VERSION: &str = "0.3.0";
 
 /// Whether a companion-mod version/capability pair supports action commands.
 pub fn mod_supports_actions(version: Option<&str>, protocol: Option<u32>) -> bool {
@@ -99,6 +100,10 @@ pub enum PlayAction {
     /// area (a permutation of `1..=jokers.len()`).
     #[serde(rename = "reorder_jokers")]
     ReorderJokers { order: Vec<u16> },
+    /// The hand cards (1-based positions) to move to the front of the hand,
+    /// in this order; the other cards keep their order behind them.
+    #[serde(rename = "reorder_hand")]
+    ReorderHand { cards: Vec<u16> },
 }
 
 /// Expected game state attached to a command. The mod refuses to execute if
@@ -178,7 +183,8 @@ fn parse_trailing_index(name: &str, prefix: &str) -> Result<u16> {
 fn hand_cards(action: &FriendlyAction, summary: &StateSummary) -> Result<Vec<u16>> {
     let hand_len = summary.hand.len();
     let mut cards: Vec<u16> = Vec::new();
-    if !action.order.is_empty() {
+    // The order of a hand reorder is the whole hand, not the cards it moves.
+    if !action.order.is_empty() && action.action != "REORDER_HAND" {
         for slot in &action.order {
             if slot.from == 0 || slot.from > hand_len {
                 return Err(Error::Inference(format!(
@@ -263,7 +269,7 @@ pub fn plan_action(
     let names = action_names();
     let Some(expected_name) = names.get(action_index) else {
         return Err(Error::Inference(format!(
-            "unknown action index {action_index}; this client supports action schema v1"
+            "unknown action index {action_index}"
         )));
     };
     if expected_name != &action.action {
@@ -397,6 +403,14 @@ pub fn plan_action(
             order.push(pos);
         }
         PlayAction::ReorderJokers { order }
+    } else if name == "REORDER_HAND" {
+        let cards = hand_cards(action, summary)?;
+        if cards.is_empty() {
+            return Err(Error::Inference(
+                "REORDER_HAND has no card to move to the front".into(),
+            ));
+        }
+        PlayAction::ReorderHand { cards }
     } else {
         // Includes JOKER_RIGHT_/JOKER_FRONT_/JOKER_BACK_ (never legal in the
         // simulator mask) and any future/unknown action name.
@@ -447,12 +461,23 @@ pub fn reorder_satisfied(action: &FriendlyAction, summary: &StateSummary) -> boo
     reorder_target_key(action) == joker_order_key(summary)
 }
 
-/// Per-shop/per-blind memory of joker orders observed in the game. Used to
-/// suppress ping-pong reorder recommendations.
+/// Per-shop/per-blind memory of joker orders observed in the game, and the
+/// last hand reorder. Used to suppress ping-pong reorder recommendations.
 #[derive(Clone, Debug, Default)]
 pub struct ReorderMemory {
     context: Option<String>,
     seen: HashSet<String>,
+    /// The decision at which the hand was last reordered and the hand's order
+    /// before that.
+    hand_reorder: Option<(String, String)>,
+}
+
+/// The cards of the hand in order, as the policy sees them.
+fn hand_order_key(input: &PolicyInput) -> String {
+    let rows = crate::inference::group("hand")
+        .and_then(|g| input.obs.get(g.offset..g.offset + g.rows * g.cols))
+        .unwrap_or_default();
+    format!("{rows:?}")
 }
 
 impl ReorderMemory {
@@ -476,6 +501,22 @@ impl ReorderMemory {
         self.seen.insert(reorder_target_key(action));
     }
 
+    /// Whether the hand was already reordered at this decision: one reorder
+    /// until another action is taken, as in the simulator. The decision
+    /// fingerprint ignores the order of the hand; an unchanged order means the
+    /// reorder did not reach the game.
+    fn hand_already_reordered(&self, input: &PolicyInput) -> bool {
+        self.hand_reorder
+            .as_ref()
+            .is_some_and(|(decision, before)| {
+                *decision == decision_fingerprint(input) && *before != hand_order_key(input)
+            })
+    }
+
+    fn mark_hand_reorder(&mut self, input: &PolicyInput) {
+        self.hand_reorder = Some((decision_fingerprint(input), hand_order_key(input)));
+    }
+
     pub fn context(&self) -> Option<&str> {
         self.context.as_deref()
     }
@@ -495,12 +536,14 @@ fn promoted_alternate(rec: &Recommendation) -> Result<(usize, FriendlyAction)> {
 }
 
 /// Turn a recommendation into a validated executable move, applying the
-/// joker-order loop rules:
+/// reorder loop rules:
 ///
-/// * a reorder whose target already matches the current order, or was already
-///   seen in this shop/blind context, is not executed; the best non-reorder
-///   alternate is used instead;
-/// * a fresh reorder is allowed and its target is recorded;
+/// * a joker reorder whose target already matches the current order, or was
+///   already seen in this shop/blind context, is not executed; the best
+///   non-reorder alternate is used instead;
+/// * the hand is reordered at most once until another action is taken; after
+///   that the alternate is used;
+/// * a fresh reorder is allowed and recorded;
 /// * non-reorder recommendations convert directly.
 pub fn plan_recommendation(
     rec: &Recommendation,
@@ -508,28 +551,27 @@ pub fn plan_recommendation(
     input: &PolicyInput,
     memory: &mut ReorderMemory,
 ) -> Result<PlannedMove> {
-    if rec.action.action == "REORDER_JOKERS" {
-        let satisfied = reorder_satisfied(&rec.action, summary);
-        let seen = memory.is_seen_target(&rec.action);
-        if satisfied || seen {
-            let (index, action) = promoted_alternate(rec)?;
-            let play = plan_action(index, &action, summary, input)?;
-            return Ok(PlannedMove {
-                action_index: index,
-                action,
-                play,
-                source: PlanSource::Alternate,
-            });
+    let done = match rec.action.action.as_str() {
+        "REORDER_JOKERS" => {
+            reorder_satisfied(&rec.action, summary) || memory.is_seen_target(&rec.action)
         }
-        let play = plan_action(rec.action_index, &rec.action, summary, input)?;
+        "REORDER_HAND" => memory.hand_already_reordered(input),
+        _ => false,
+    };
+    if done {
+        let (index, action) = promoted_alternate(rec)?;
+        let play = plan_action(index, &action, summary, input)?;
         return Ok(PlannedMove {
-            action_index: rec.action_index,
-            action: rec.action.clone(),
+            action_index: index,
+            action,
             play,
-            source: PlanSource::Primary,
+            source: PlanSource::Alternate,
         });
     }
     let play = plan_action(rec.action_index, &rec.action, summary, input)?;
+    if rec.action.action == "REORDER_HAND" {
+        memory.mark_hand_reorder(input);
+    }
     Ok(PlannedMove {
         action_index: rec.action_index,
         action: rec.action.clone(),
@@ -673,7 +715,7 @@ mod tests {
         let input = all_legal_input();
         let names = action_names();
         for (index, name) in names.iter().enumerate() {
-            let picks: Vec<i32> = if name == "REORDER_JOKERS" {
+            let picks: Vec<i32> = if name == "REORDER_JOKERS" || name == "REORDER_HAND" {
                 vec![19, 18]
             } else if name == "PLAY"
                 || name == "DISCARD"
@@ -737,6 +779,61 @@ mod tests {
                 ]
             }
         );
+    }
+
+    #[test]
+    fn hand_reorder_moves_only_the_picks_and_happens_once_per_decision() {
+        let index = |name: &str| action_names().iter().position(|n| n == name).unwrap();
+        let mut summary = sample_summary();
+        summary.forced = vec![0];
+        let mut input = all_legal_input();
+        let hand = crate::inference::group("hand").unwrap();
+        for slot in 0..3 {
+            input.obs[hand.offset + slot * hand.cols] = slot as f32 + 1.0;
+        }
+
+        // A forced card is not moved: the reorder selects nothing.
+        let reorder = decode_action(index("REORDER_HAND"), &[2, 1], &summary).unwrap();
+        assert_eq!(reorder.label, "Reorder hand to");
+        assert_eq!(reorder.picked, vec!["H3", "H2"]);
+        assert_eq!(reorder.order.len(), summary.hand.len());
+        let rec = Recommendation {
+            action_index: index("REORDER_HAND"),
+            action: reorder,
+            confidence: 0.5,
+            value: 1.0,
+            state: summary.clone(),
+            model_id: "test".into(),
+            model_display_name: "Test".into(),
+            inference_ms: 1.0,
+            illegal: false,
+            alternate_action: Some(crate::inference::AlternateAction {
+                action_index: index("DISCARD"),
+                action: decode_action(index("DISCARD"), &[0], &summary).unwrap(),
+                confidence: 0.4,
+                value: 0.9,
+            }),
+        };
+        let mut memory = ReorderMemory::default();
+        let mut plan = |input: &PolicyInput| {
+            plan_recommendation(&rec, &summary, input, &mut memory)
+                .unwrap()
+                .play
+        };
+        let moved = PlayAction::ReorderHand { cards: vec![3, 2] };
+        assert_eq!(plan(&input), moved);
+        // The game never saw the command: it is sent again.
+        assert_eq!(plan(&input), moved);
+        // The hand has a new order: another reorder would be the second one.
+        let mut after = input.clone();
+        after.obs.swap(hand.offset, hand.offset + 2 * hand.cols);
+        assert!(matches!(plan(&after), PlayAction::Discard { .. }));
+        // Another action was taken since: the hand can be reordered again.
+        after.obs[0] += 1.0;
+        assert_eq!(plan(&after), moved);
+
+        let text = serde_json::to_string(&moved).unwrap();
+        assert_eq!(text, r#"{"type":"reorder_hand","cards":[3,2]}"#);
     }
 
     #[test]
@@ -857,12 +954,14 @@ mod tests {
 
     #[test]
     fn checks_mod_action_capability() {
-        assert!(mod_supports_actions(Some("0.2.0"), Some(1)));
-        assert!(mod_supports_actions(Some("0.2.3"), Some(1)));
+        assert!(mod_supports_actions(Some("0.3.0"), Some(1)));
+        assert!(mod_supports_actions(Some("0.3.2"), Some(1)));
+        // 0.2.x does not know `reorder_hand`.
+        assert!(!mod_supports_actions(Some("0.2.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.1.1"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.2.0"), None));
+        assert!(!mod_supports_actions(Some("0.3.0"), None));
         assert!(!mod_supports_actions(None, Some(1)));
-        assert!(!mod_supports_actions(Some("0.2.0"), Some(2)));
+        assert!(!mod_supports_actions(Some("0.3.0"), Some(2)));
     }
 
     #[test]

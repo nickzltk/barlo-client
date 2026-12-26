@@ -1,9 +1,11 @@
 use barlo_core::game::parse_state_bytes;
 use barlo_core::inference::{
-    Card, OrderSlot, PolicyInput, action_names, decision_fingerprint, decode_action, decode_state,
-    eval_config, observation_from_dump, observation_from_game,
+    ActionSchema, Card, OrderSlot, PolicyInput, action_names, decision_fingerprint, decode_action,
+    decode_state, eval_config, observation_from_dump, observation_from_game,
 };
-use sim::balatro::BalEnv;
+use sim::balatro::{ACT_REORDER_HAND, BalConfig, BalEnv, SelSpec, sel_verb_index};
+use sim::data::Joker;
+use sim::inject::Inject;
 use sim::{Action, Back, CardMask, Game, Stake, State};
 
 fn env_obs(env: &mut BalEnv) -> PolicyInput {
@@ -21,6 +23,141 @@ fn env_obs(env: &mut BalEnv) -> PolicyInput {
         hctx,
         reorder_may_matter: env.reorder_may_matter(),
     }
+}
+
+/// A first hand with jokers that make the order of the held cards count.
+fn held_order_game(seed: &str) -> Game {
+    let mut game = Game::new_run(seed, Back::Red, Stake::White);
+    for joker in [Joker::RaisedFist, Joker::ShootTheMoon, Joker::Baron] {
+        game.inject(Inject::joker(joker));
+    }
+    game.step(Action::SelectBlind).expect("select blind");
+    game
+}
+
+/// What an environment without the hand reorder (`barlo-env-v1`) gives.
+fn v1_config() -> BalConfig {
+    BalConfig {
+        hand_reorder: false,
+        ..eval_config()
+    }
+}
+
+#[test]
+fn v1_models_get_exactly_the_input_of_the_v1_environment() {
+    // An environment without the option has the same lengths with the added
+    // action never legal, so compare through the same projection and check
+    // that the projection drops only the added action.
+    let same = |new: &PolicyInput, old: &PolicyInput, at: &str| {
+        assert_eq!(new.schema().unwrap(), ActionSchema::V2);
+        assert_eq!(old.mask[ACT_REORDER_HAND], 0, "{at}");
+        let v1 = new.for_schema(ActionSchema::V1).unwrap();
+        assert_eq!(v1, old.for_schema(ActionSchema::V1).unwrap(), "{at}");
+        assert_eq!((v1.mask.len(), v1.specs.len()), (152, 32 * 3));
+        assert_eq!(v1.mask[..], new.mask[..152]);
+        assert_eq!(v1.specs[..], new.specs[..32 * 3]);
+        assert!(v1.for_schema(ActionSchema::V2).is_err(), "no upgrade");
+    };
+
+    // Whole games of random moves, in both environments at once.
+    let mut decisions = 0;
+    for n in 0..40u64 {
+        let seed = format!("V1SAME{n}");
+        let mut new = BalEnv::try_new(eval_config()).expect("env");
+        let mut old = BalEnv::try_new(v1_config()).expect("env");
+        new.reset(&seed);
+        old.reset(&seed);
+        let mut random = n + 1;
+        let mut below = |n: usize| {
+            random = random
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (random >> 33) as usize % n
+        };
+        for step in 0..300 {
+            let input = env_obs(&mut new);
+            same(&input, &env_obs(&mut old), &format!("{seed} step {step}"));
+            decisions += 1;
+            let legal: Vec<usize> = (0..152).filter(|&a| input.mask[a] != 0).collect();
+            let action = legal[below(legal.len())];
+            let mut picks = Vec::new();
+            if let Some(v) = sel_verb_index(action) {
+                let spec = SelSpec {
+                    lo: input.specs[v * 3] as usize,
+                    hi: input.specs[v * 3 + 1] as usize,
+                    eligible: input.specs[v * 3 + 2] as u32,
+                };
+                let mut taken = 0u32;
+                for k in 0..5 {
+                    let rule = old.pick_rule(v, &spec, taken, k);
+                    if rule.cards == 0 || (k >= spec.lo && rule.can_stop) {
+                        break;
+                    }
+                    let cards: Vec<i32> = (0..24).filter(|i| rule.cards >> i & 1 != 0).collect();
+                    let pick = cards[below(cards.len())];
+                    picks.push(pick);
+                    taken |= 1 << pick;
+                }
+            }
+            let end = new.step_select(action as i32, &picks);
+            let old_end = old.step_select(action as i32, &picks);
+            assert_eq!(end.terminated, old_end.terminated);
+            if end.terminated || end.truncated {
+                break;
+            }
+        }
+    }
+    assert!(decisions > 100, "only {decisions} decisions compared");
+
+    // Hands where the reorder is offered.
+    let mut offered = 0;
+    for i in 0..40 {
+        let seed = format!("HELD{i}");
+        let mut new = BalEnv::from_game(held_order_game(&seed), eval_config()).unwrap();
+        let mut old = BalEnv::from_game(held_order_game(&seed), v1_config()).unwrap();
+        let input = env_obs(&mut new);
+        same(&input, &env_obs(&mut old), &seed);
+        offered += usize::from(input.mask[ACT_REORDER_HAND]);
+    }
+    assert!(offered >= 5, "offered in {offered} hands");
+}
+
+#[test]
+fn hand_reorder_is_decoded_as_the_full_target_order() {
+    let game = (0..40)
+        .map(|i| held_order_game(&format!("HELD{i}")))
+        .find(|g| {
+            let input = observation_from_game(Game::from_dump(&g.to_dump()).unwrap()).unwrap();
+            input.mask[ACT_REORDER_HAND] != 0
+        })
+        .expect("a hand whose held order counts");
+    let mut env = BalEnv::from_game(game, eval_config()).unwrap();
+    let input = env_obs(&mut env);
+    let state = decode_state(&input);
+    let labels: Vec<String> = state.hand.iter().map(|c| c.label.clone()).collect();
+
+    let action = decode_action(ACT_REORDER_HAND, &[2, 1], &state).unwrap();
+    assert_eq!(action.action, "REORDER_HAND");
+    assert_eq!(action.pick_area, "hand");
+    assert_eq!(action.label, "Reorder hand to");
+    let from: Vec<usize> = action.order.iter().map(|s| s.from).collect();
+    assert_eq!(from[..4], [3, 2, 1, 4]);
+    assert_eq!(from.len(), labels.len());
+
+    // The simulator ends up in the order that was shown.
+    assert!(!env.step_select(ACT_REORDER_HAND as i32, &[2, 1]).illegal);
+    let after = env_obs(&mut env);
+    let moved: Vec<String> = decode_state(&after)
+        .hand
+        .iter()
+        .map(|c| c.label.clone())
+        .collect();
+    let shown: Vec<String> = action.order.iter().map(|s| s.label.clone()).collect();
+    assert_eq!(moved, shown);
+    assert_ne!(moved, labels);
+
+    let same = decode_action(ACT_REORDER_HAND, &[0, 1], &state).unwrap();
+    assert_eq!(same.label, "Hand order is already set");
 }
 
 #[test]
@@ -338,7 +475,7 @@ fn decoder_renders_friendly_state_and_actions() {
     let same = decode_action(reorder_idx, &[0, 1, 2], &joker_state_with_three).unwrap();
     assert_eq!(same.label, "Joker order is already set");
 
-    // Every action name in schema v1 decodes, and an out-of-range action is a
+    // Every action name decodes, and an out-of-range action is a
     // hard error (never a fallback label).
     for i in 0..action_names().len() {
         assert!(

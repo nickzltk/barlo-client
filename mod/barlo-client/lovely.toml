@@ -5,7 +5,7 @@
 # optional opt-in Barlo plays accepts bounded one-shot action commands.
 
 [manifest]
-version = "0.2.0"
+version = "0.3.0"
 dump_lua = true
 priority = 0
 

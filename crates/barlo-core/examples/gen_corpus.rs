@@ -4,6 +4,10 @@
 //! Usage:
 //!   cargo run -p barlo-core --example gen_corpus -- <out.jsonl> [max_states_per_seed]
 //!
+//! The rows have the newest action schema. Random play rarely owns the jokers
+//! that make the order of the held cards count, so the last rows are first
+//! hands with such jokers, where `REORDER_HAND` is legal.
+//!
 //! Each line: {"seed","decision","obs"(base64 f32 LE),"sel","mask","specs","hctx"}.
 //! `scripts/make_golden.py` feeds these to the upstream torch policy and
 //! appends the reference action/picks/value.
@@ -12,7 +16,10 @@ use std::io::Write;
 
 use barlo_core::inference::{eval_config, observation_from_game};
 use base64::Engine;
-use sim::balatro::{BalEnv, SelSpec, sel_verb_index};
+use sim::balatro::{ACT_REORDER_HAND, BalEnv, SelSpec, sel_verb_index};
+use sim::data::{Back, Joker};
+use sim::inject::Inject;
+use sim::{Action, Game, Stake};
 
 fn b64_f32(v: &[f32]) -> String {
     let mut bytes = Vec::with_capacity(v.len() * 4);
@@ -52,7 +59,7 @@ fn random_picks(
         eligible: specs[v * 3 + 2] as u32,
     };
     let mut prefix: u32 = 0;
-    if action != sim::balatro::ACT_REORDER_JOKERS {
+    if action != sim::balatro::ACT_REORDER_JOKERS && action != sim::balatro::ACT_REORDER_HAND {
         for (i, &h) in hctx.iter().take(24).enumerate() {
             if (h & (1 << 9)) != 0 {
                 prefix |= 1 << i;
@@ -173,5 +180,32 @@ fn main() {
             env.game().flow.state
         );
     }
-    eprintln!("wrote {total} states to {out_path}");
+    let mut held = 0usize;
+    for i in 0..200 {
+        if held == limit {
+            break;
+        }
+        let seed = format!("HELD{i}");
+        let mut game = Game::new_run(&seed, Back::Red, Stake::White);
+        for joker in [Joker::RaisedFist, Joker::ShootTheMoon, Joker::Baron] {
+            game.inject(Inject::joker(joker));
+        }
+        game.step(Action::SelectBlind).expect("select blind");
+        let input = observation_from_game(game).expect("observe");
+        if input.mask[ACT_REORDER_HAND] != 0 {
+            let line = serde_json::json!({
+                "seed": seed,
+                "decision": 0,
+                "obs": b64_f32(&input.obs),
+                "sel": b64_f32(&input.sel),
+                "mask": input.mask,
+                "specs": input.specs,
+                "hctx": input.hctx,
+            });
+            writeln!(out, "{line}").expect("write");
+            held += 1;
+        }
+    }
+    total += held;
+    eprintln!("wrote {total} states to {out_path}, {held} with a legal hand reorder");
 }

@@ -211,6 +211,13 @@ local function validate_action(a)
     end
     if same then fail("jokers are already in the target order") end
     return { action = a, kind = k, order = order, needs_settle = false }
+  elseif k == "reorder_hand" then
+    -- Moves the cards to the front of the hand in this order. It selects
+    -- nothing, so a forced card needs no place in it.
+    require_phase("SELECTING_HAND")
+    local cards = validate_cards(a.cards, k)
+    if #cards == 0 then fail("reorder_hand requires at least one card") end
+    return { action = a, kind = k, cards = cards, needs_settle = false }
   else
     fail("unknown action type " .. tostring(k))
   end
@@ -345,6 +352,10 @@ function A.execute(prep)
     for i, pos in ipairs(prep.order) do new[i] = old[pos] end
     for i = 1, #new do old[i] = new[i] end
     if G.jokers.set_ranks then G.jokers:set_ranks() end
+  elseif k == "reorder_hand" then
+    local moved = {}
+    for i, pos in ipairs(prep.cards) do moved[i] = G.hand.cards[pos] end
+    for i, c in ipairs(moved) do move_hand_at(hand_pos(c), i) end
   else
     fail("unknown prepared action " .. tostring(k))
   end

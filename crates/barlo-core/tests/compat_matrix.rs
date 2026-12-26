@@ -35,6 +35,79 @@ fn new_manifest() -> Value {
     })
 }
 
+/// A manifest as barlo's exporter writes it: the contract in a `contract` block.
+fn exported_manifest(version: &str) -> Value {
+    let mut manifest = legacy_manifest();
+    manifest["format"] = json!(format!("barlo-safetensors-{version}"));
+    manifest["contract"] = json!({
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": format!("barlo-actions-{version}"),
+        "env_schema": format!("barlo-env-{version}"),
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {"id": "policy", "version": 1},
+        "runtime": "candle-policy-v1",
+        "state": {"kind": "stateless"},
+        "required_features": [],
+        "optional_features": []
+    });
+    manifest
+}
+
+#[test]
+fn matrix_accepts_the_exported_contract_of_each_format_only() {
+    for version in ["v1", "v2"] {
+        let parsed = ModelManifest::parse_value(&exported_manifest(version)).unwrap();
+        assert!(!parsed.legacy_v1);
+        assert_eq!(parsed.obs_schema, "v1");
+        assert_eq!(parsed.action_schema, version);
+        assert_eq!(parsed.env_schema, version);
+
+        let other = if version == "v1" { "v2" } else { "v1" };
+        for (field, value) in [
+            ("obs_schema", json!("barlo-obs-v2")),
+            ("action_schema", json!(format!("barlo-actions-{other}"))),
+            ("env_schema", json!(format!("barlo-env-{other}"))),
+            ("sim_commit", json!("deadbeef")),
+            ("arch", json!({"id": "policy", "version": 2})),
+            ("runtime", json!("onnx")),
+            ("state", json!({"kind": "stateful"})),
+            ("required_features", json!(["last_tarot_planet"])),
+            ("surprise", json!(1)),
+        ] {
+            let mut manifest = exported_manifest(version);
+            manifest["contract"][field] = value;
+            let err = ModelManifest::parse_value(&manifest)
+                .expect_err(field)
+                .to_string();
+            assert!(err.contains("update Barlo Client"), "{field}: {err}");
+        }
+        for field in [
+            "obs_schema",
+            "action_schema",
+            "env_schema",
+            "sim_commit",
+            "arch",
+            "runtime",
+            "state",
+            "required_features",
+            "optional_features",
+        ] {
+            let mut manifest = exported_manifest(version);
+            manifest["contract"].as_object_mut().unwrap().remove(field);
+            assert!(ModelManifest::parse_value(&manifest).is_err(), "{field}");
+        }
+        // The contract may not be declared twice.
+        let mut both = exported_manifest(version);
+        both["action_schema"] = json!("v1");
+        assert!(ModelManifest::parse_value(&both).is_err());
+    }
+
+    // Only v1 manifests may predate the contract block.
+    let mut bare = exported_manifest("v2");
+    bare.as_object_mut().unwrap().remove("contract");
+    assert!(ModelManifest::parse_value(&bare).is_err());
+}
+
 #[test]
 fn matrix_accepts_legacy_and_explicit_v1_contracts() {
     let legacy = ModelManifest::parse_value(&legacy_manifest()).unwrap();
@@ -56,7 +129,7 @@ fn matrix_rejects_every_unsupported_contract_dimension() {
     let cases: Vec<(&str, Mutation)> = vec![
         (
             "format",
-            Box::new(|v| v["format"] = json!("barlo-safetensors-v2")),
+            Box::new(|v| v["format"] = json!("barlo-safetensors-v3")),
         ),
         (
             "arch id",
