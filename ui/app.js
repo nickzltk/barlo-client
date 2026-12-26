@@ -2388,10 +2388,10 @@ function modelCardHtml(m) {
         </div>
         ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
         ${!m.downloadable && m.unavailable_reason ? `<div class="small muted" style="margin-top:10px">${esc(m.unavailable_reason)}${hasInstalled ? " Your installed revision stays active and usable." : ""}</div>` : ""}
-        ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
       </div>
       <div class="model-winrate-box">${esc(winrateText)}</div>
     </div>
+    ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
   </div>`;
 }
 
