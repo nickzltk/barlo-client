@@ -226,3 +226,25 @@ fn matrix_validates_mirrored_registry_contract_metadata() {
     .to_string();
     assert!(err.contains("update Barlo Client"), "{err}");
 }
+
+#[test]
+fn existing_formats_reject_binned_critic_and_computed_inputs() {
+    // Supporting hand reorder (v2) does not imply support for a different
+    // critic head or required computed observation features.
+    for version in ["v1", "v2"] {
+        let mut binned = exported_manifest(version);
+        binned["config"]["value_bins"] = json!(64);
+        binned["config"]["value_range"] = json!([-2.0, 42.0]);
+        let err = ModelManifest::parse_value(&binned)
+            .expect_err("binned critic needs a supported contract")
+            .to_string();
+        assert!(err.contains("value_bins=64"), "{err}");
+
+        let mut computed = exported_manifest(version);
+        computed["contract"]["required_features"] = json!(["computed-policy-inputs"]);
+        let err = ModelManifest::parse_value(&computed)
+            .expect_err("computed inputs must not be silently omitted")
+            .to_string();
+        assert!(err.contains("computed-policy-inputs"), "{err}");
+    }
+}
