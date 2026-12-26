@@ -3,8 +3,7 @@ name: Release installers
 # Builds signed-updater, unsigned-OS per-user installers for Windows + Linux
 # on a v* tag (and on manual dispatch). OS code signing is deferred; updater
 # artifacts are signed with TAURI_SIGNING_PRIVATE_KEY and latest.json is
-# generated for the Tauri updater. See PLAN.md §5.6 and
-# docs/AUTO_UPDATE_CLEANUP_PLAN.md.
+# generated for the Tauri updater.
 on:
   push:
     tags: ["v*"]

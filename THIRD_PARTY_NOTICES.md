@@ -27,7 +27,8 @@ Used by Barlo Client:
   setting.
 - `crates/barlo-core/src/inference/{policy.rs,hand_select.rs}` port upstream
   `agent/src/antezero_agent/models/{policy.py,layers.py,hand_select.py}` to
-  Rust/candle.
+  Rust/candle; `inference/entity.rs` ports the AnteZero v0.2.0 entity policy
+  architecture to Rust/candle.
 - `crates/barlo-core/src/inference/ids.json` is copied from upstream
   `agent/src/antezero_agent/ids.json` (center/blind vocabulary).
 - The action/observation layout constants mirror upstream
@@ -87,14 +88,12 @@ Published Barlo model weights are downloaded from Hugging Face
 checkpoint is a fine-tune of the upstream AnteZero Run95 checkpoint.
 
 Attributed community models may be downloaded from
-`nickzltk/barlo-client-community` (selected via the signed registry). The
-first such model is **AnteZero-16M** by **happyPydog**
-(<https://huggingface.co/happyPydog/AnteZero-16M>), an independently trained
-reproduction of AnteZero Large using the upstream AnteZero simulator and policy
-architecture (commit `4475dadc…`, MIT). Barlo distributes a format-converted
-safetensors copy of the original weights with attribution; the original
-author's license terms should be checked before further reuse. The in-app
-model list links back to the original author/model page.
+`nickzltk/barlo-client-community` (selected via the signed registry). This
+includes **AnteZero-16M** by **happyPydog**
+(<https://huggingface.co/happyPydog/AnteZero-16M>) and **AnteZero v0.2.0** by
+**namecallfilter** (<https://github.com/namecallfilter/antezero/releases/tag/v0.2.0>).
+Both are redistributed as attributed format conversions of the original
+weights; the in-app model list links back to the original authors and sources.
 
 ## Balatro
 
