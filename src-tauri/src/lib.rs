@@ -3922,6 +3922,16 @@ mod tests {
     }
 
     #[test]
+    fn autoplay_run_options_default_off() {
+        let settings = Settings::default();
+        assert!(!settings.auto_start_new_runs);
+        assert!(!settings.auto_goes_into_endless);
+        let ctl = AutoplayController::default();
+        assert!(!ctl.start_new_runs);
+        assert!(!ctl.goes_into_endless);
+    }
+
+    #[test]
     fn lovely_console_notice_only_when_mismatched_and_steam_running() {
         assert!(lovely_console_notice_for(false, true).is_some());
         assert!(lovely_console_notice_for(true, true).is_none());
