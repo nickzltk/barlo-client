@@ -303,6 +303,8 @@ input[type="range"] { accent-color: var(--accent); }
   overflow-y: auto;
 }
 .play-middle { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: center; overflow-y: auto; }
+.play-area.blind-select-area { position: relative; }
+.play-area.blind-select-area .play-middle { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .play-hints { flex: 0 0 14px; height: 14px; overflow: hidden; }
 .rec-area { width: 100%; min-height: 132px; }
 .meta-box { flex: 0 0 200px; width: 200px; border: 1px solid var(--line); background: #101213; padding: 10px 11px; align-self: flex-start; }
@@ -449,12 +451,14 @@ input[type="range"] { accent-color: var(--accent); }
 .history-context { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
 
 /* Models / setup / settings content */
+.model-card-body { display: flex; align-items: stretch; gap: 14px; }
+.model-card-main { flex: 1 1 auto; min-width: 0; }
 .model-card .head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .model-card .name-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .model-card .name { font-size: 14px; font-weight: 700; }
 .model-author { white-space: nowrap; }
-.model-winrate-box { width: 112px; height: 30px; flex: 0 0 112px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line2); background: var(--panel2); font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; }
-.models-winrate-head { margin-left: auto; width: 112px; text-align: right; font-size: 10.5px; color: var(--muted); padding: 2px 0 4px; }
+.model-winrate-box { width: 120px; flex: 0 0 120px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line2); background: var(--panel2); font-size: 20px; font-weight: 700; color: var(--text); white-space: nowrap; padding: 8px 6px; text-align: center; }
+.models-winrate-head { margin-left: auto; text-align: right; font-size: 10.5px; color: var(--muted); padding: 2px 0 4px; white-space: nowrap; }
 .model-card .headline { color: var(--muted); font-size: 11.5px; margin-top: 3px; line-height: 1.4; }
 .model-card .desc { color: var(--muted); font-size: 11.5px; margin: 6px 0; line-height: 1.45; }
 .model-card .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }

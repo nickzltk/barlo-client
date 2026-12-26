@@ -1721,9 +1721,10 @@ function playAreaBodyHtml(summary, visible) {
 
 function playLayoutHtml(summary, rec) {
   const visible = visibleRecommendation(rec, summary);
+  const areaClass = summary.phase === "blind_select" ? "play-area blind-select-area" : "play-area";
   return `<div class="play-layout">
     <div class="play-main">
-      <div class="play-area">
+      <div class="${areaClass}">
         <div class="play-top">
           ${jokersRowHtml(summary, visible)}
           ${entityRowHtml("Consumables", "consumables", summary.consumables, visible)}
@@ -2365,22 +2366,26 @@ function modelCardHtml(m) {
     : "";
   const winrateText = m.coming_soon ? "N/A" : fmtRate(modelGoldWinRate(m));
   return `<div class="card model-card">
-    <div class="head">
-      <div class="name-line">
-        <span class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</span>
-        ${authorLine}
+    <div class="model-card-body">
+      <div class="model-card-main">
+        <div class="head">
+          <div class="name-line">
+            <span class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</span>
+            ${authorLine}
+          </div>
+        </div>
+        <div class="actions">
+          ${downloadBtn}
+          ${m.hf_card_url ? `<button class="ghost" data-action="openCard" data-url="${esc(m.hf_card_url)}">Model card</button>` : ""}
+          <button class="secondary" data-action="toggleModelInfo" data-model="${esc(m.id)}">Info</button>
+          ${hasInstalled ? `<button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-name="${esc(modelDisplayName(m))}" data-revisions="${esc(revisions.map((r) => r.revision).join(","))}">Delete</button>` : ""}
+        </div>
+        ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+        ${!m.downloadable && m.unavailable_reason ? `<div class="small muted" style="margin-top:10px">${esc(m.unavailable_reason)}${hasInstalled ? " Your installed revision stays active and usable." : ""}</div>` : ""}
+        ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
       </div>
       <div class="model-winrate-box">${esc(winrateText)}</div>
     </div>
-    <div class="actions">
-      ${downloadBtn}
-      ${m.hf_card_url ? `<button class="ghost" data-action="openCard" data-url="${esc(m.hf_card_url)}">Model card</button>` : ""}
-      <button class="secondary" data-action="toggleModelInfo" data-model="${esc(m.id)}">Info</button>
-      ${hasInstalled ? `<button class="danger" data-action="deleteModel" data-model="${esc(m.id)}" data-name="${esc(modelDisplayName(m))}" data-revisions="${esc(revisions.map((r) => r.revision).join(","))}">Delete</button>` : ""}
-    </div>
-    ${busy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ""}
-    ${!m.downloadable && m.unavailable_reason ? `<div class="small muted" style="margin-top:10px">${esc(m.unavailable_reason)}${hasInstalled ? " Your installed revision stays active and usable." : ""}</div>` : ""}
-    ${S.modelInfo === m.id ? modelInfoHtml(m) : ""}
   </div>`;
 }
 
