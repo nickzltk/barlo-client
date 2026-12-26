@@ -2262,19 +2262,10 @@ const COMING_SOON_MODELS = [
     installed: false,
     selected: false,
     installed_revisions: [],
-    benchmarks: { deck: "yellow", gold_win_rate: 0.6175 },
-    claims: {
-      title: "Win rate — Yellow deck / Gold stake",
-      columns: ["Version", "400-seed blind", "100-game live", "Shop latency"],
-      rows: [
-        { top: true, cells: ["solver_v4 (included champion)", "247 / 400 (61.75%)", "66 / 100 (66.00%)", "188 ms live"] },
-        { divider: true },
-        { cells: ["V4-Iter1 + W16", "237 / 400 (59.25%)", "—", "356 ms"] },
-        { cells: ["V3-Iter2 (Policy + GRPO)", "229 / 400 (57.25%)", "70 / 100 (70.0%)", "119 ms"] },
-        { cells: ["V2 Champ (1-step ValueNet)", "203 / 400 (50.75%)", "—", "105 ms"] },
-      ],
-      note: "Author-reported on Yellow Deck at Gold Stake (unseeded); 100-game live 95% Wilson CI 56.28–74.54%. Not independently reproduced by Barlo.",
-    },
+    benchmarks: { deck: "yellow" },
+    deckTable: [
+      { deck: "Yellow deck", white: null, gold: 0.6175 },
+    ],
   },
 ];
 
@@ -2302,31 +2293,17 @@ function compareModelCards(a, b) {
   return modelDisplayName(a).localeCompare(modelDisplayName(b));
 }
 
-function modelClaimsHtml(m) {
-  const claims = m.claims;
-  if (!claims || !claims.columns || !claims.rows) return "";
-  const cols = claims.columns;
-  const rows = claims.rows
-    .map((row) => {
-      if (row.divider) return `<tr class="bench-divider"><td colspan="${cols.length}"></td></tr>`;
-      const cells = (row.cells || [])
-        .map((cell, i) => (i === cols.length - 1 ? `<td>${esc(cell)}</td>` : `<td>${esc(cell)}</td>`))
-        .join("");
-      return `<tr class="${row.top ? "bench-top" : ""}">${cells}</tr>`;
-    })
-    .join("");
-  const head = cols.map((c) => `<th>${esc(c)}</th>`).join("");
-  return `<div class="model-info">
-    <h3>${esc(claims.title || "Win rate")}</h3>
-    <table class="info-table"><thead><tr>${head}</tr></thead><tbody>
-      ${rows}
-    </tbody></table>
-    ${claims.note ? `<div class="small muted" style="margin-top:6px">${esc(claims.note)}</div>` : ""}
-  </div>`;
-}
-
 function modelInfoHtml(m) {
-  if (m.claims) return modelClaimsHtml(m);
+  if (m.deckTable) {
+    const rows = m.deckTable
+      .map((r) => `<tr><td>${esc(r.deck)}</td><td>${fmtRate(r.white)}</td><td>${fmtRate(r.gold)}</td></tr>`)
+      .join("");
+    return `<div class="model-info">
+      <table class="info-table"><thead><tr><th>Deck</th><th>White</th><th>Gold</th></tr></thead><tbody>
+        ${rows}
+      </tbody></table>
+    </div>`;
+  }
   const bench = m.benchmarks || null;
   const models = (S.dashboard && S.dashboard.models) || [];
   if (isGeneralistModel(m)) {
@@ -2384,16 +2361,16 @@ function modelCardHtml(m) {
   }
   const deckLabel = modelDeckLabel(m);
   const authorLine = m.author && m.author_url
-    ? `<div class="small muted">Made by <a href="${esc(m.author_url)}" data-action="openCard" data-url="${esc(m.author_url)}">${esc(m.author)}</a></div>`
+    ? `<span class="small muted model-author">Made by <a href="${esc(m.author_url)}" data-action="openCard" data-url="${esc(m.author_url)}">${esc(m.author)}</a></span>`
     : "";
-  const goldRate = modelGoldWinRate(m);
+  const winrateText = m.coming_soon ? "N/A" : fmtRate(modelGoldWinRate(m));
   return `<div class="card model-card">
     <div class="head">
-      <div class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</div>
-      <div class="model-card-side">
+      <div class="name-line">
+        <span class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</span>
         ${authorLine}
-        <div class="model-winrate-box">All-deck gold stake winrate: <strong>${fmtRate(goldRate)}</strong></div>
       </div>
+      <div class="model-winrate-box">${esc(winrateText)}</div>
     </div>
     <div class="actions">
       ${downloadBtn}
@@ -2443,6 +2420,7 @@ function modelsView() {
     if (!mainModels.includes(m)) mainModels.push(m);
   }
   mainModels.sort(compareModelCards);
+  html += `<div class="models-winrate-head">all deck gold stake winrate</div>`;
   html += mainModels.map(modelCardHtml).join("");
   if (specialists.length) {
     html += `<div class="card per-deck-card">
