@@ -210,6 +210,23 @@ fn companion_mod_action_module_validates_and_orders_cards() {
       assert(not pcall(A.prepare, { type = 'reorder_hand', cards = { 2 } }))
       assert(hand_keys() == 'ABCDE')
 
+      -- Upstream-style move/sort actions.
+      G.STATE = G.STATES.SELECTING_HAND
+      G.hand = area({ card('A', 'c_base', 1), card('B', 'c_base', 2), card('C', 'c_base', 3) })
+      local mv = A.prepare({ type = 'move_hand', from = 1, to = 3 })
+      A.execute(mv)
+      assert(hand_keys() == 'BCA', hand_keys())
+      local mj = A.prepare({ type = 'move_joker', from = 1, to = 3 })
+      A.execute(mj)
+      assert(G.jokers.cards[1].key == 'J1' and G.jokers.cards[2].key == 'J2' and G.jokers.cards[3].key == 'J3')
+      local sort_calls = {}
+      G.FUNCS.sort_hand_value = function() sort_calls[#sort_calls+1] = 'rank' end
+      G.FUNCS.sort_hand_suit = function() sort_calls[#sort_calls+1] = 'suit' end
+      A.execute(A.prepare({ type = 'sort_hand', by = 'suit' }))
+      assert(sort_calls[#sort_calls] == 'suit')
+      assert(not pcall(A.prepare, { type = 'sort_hand', by = 'bad' }))
+      assert(not pcall(A.prepare, { type = 'move_hand', from = 1, to = 1 }))
+
       -- Blind selection actions prepare and execute.
       G.STATE = G.STATES.BLIND_SELECT
       local bprep = A.prepare({ type = 'select_blind' })

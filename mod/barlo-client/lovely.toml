@@ -5,7 +5,7 @@
 # optional opt-in Play mode accepts bounded one-shot action commands.
 
 [manifest]
-version = "0.4.2"
+version = "0.5.0"
 dump_lua = true
 priority = 0
 

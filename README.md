@@ -68,7 +68,7 @@ mismatched recommendation.
     setup with backups/restore (no install choice; Error/Retry states, explicit
     uninstall opts out of auto-reinstall until Repair), health check, local
     rotating logs
-- `mod/barlo-client/`: Lovely-only Lua companion mod v0.4.2 (UI name: Client
+- `mod/barlo-client/`: Lovely-only Lua companion mod v0.5.0 (UI name: Client
   Bridge Mod; no Steamodded), read-only in Advise mode. Writes an atomic
   `barlo_state.json` wrapper at settled decision points, including win/game-over
   control screens; optional opt-in **Play** mode accepts bounded one-shot action
@@ -99,7 +99,7 @@ mismatched recommendation.
   `format` fields and all published models download and load directly from it.
 - Real-game validation of the companion mod (Lovely + Balatro 1.0.1o) still
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
-  `PLAN.md`. Play mode (Client Bridge Mod 0.4.2) has unit/Lua/fake-channel tests
+  `PLAN.md`. Play mode (Client Bridge Mod 0.5.0) has unit/Lua/fake-channel tests
   but still needs the real-game autoplay checklist (`docs/AUTOPLAY_PLAN.md`).
 - Auto-update code/release workflow is implemented (`tauri-plugin-updater`,
   `plugins.updater`, signed updater artifacts + generated `latest.json`,

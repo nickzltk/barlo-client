@@ -243,6 +243,37 @@ local function validate_action(a)
     local cards = validate_cards(a.cards, k)
     if #cards == 0 then fail("reorder_hand requires at least one card") end
     return { action = a, kind = k, cards = cards, needs_settle = false }
+  elseif k == "move_joker" then
+    local S = G.STATES or {}
+    if not (G.STATE == S.SELECTING_HAND or G.STATE == S.SHOP or G.STATE == S.BLIND_SELECT or is_pack_state()) then
+      fail("move_joker is not allowed in this state")
+    end
+    local n = #(G.jokers and G.jokers.cards or {})
+    local from = validate_index(a.from, "move_joker from")
+    local to = validate_index(a.to, "move_joker to")
+    if from > n or to > n then fail("move_joker position out of range") end
+    if from == to then fail("move_joker requires two different positions") end
+    return { action = a, kind = k, from = from, to = to, needs_settle = false }
+  elseif k == "move_hand" then
+    local S = G.STATES or {}
+    if not (G.STATE == S.SELECTING_HAND or is_pack_state()) then
+      fail("move_hand is not allowed in this state")
+    end
+    local n = #(G.hand and G.hand.cards or {})
+    local from = validate_index(a.from, "move_hand from")
+    local to = validate_index(a.to, "move_hand to")
+    if from > n or to > n then fail("move_hand position out of range") end
+    if from == to then fail("move_hand requires two different positions") end
+    return { action = a, kind = k, from = from, to = to, needs_settle = false }
+  elseif k == "sort_hand" then
+    local S = G.STATES or {}
+    if not (G.STATE == S.SELECTING_HAND or is_pack_state()) then
+      fail("sort_hand is not allowed in this state")
+    end
+    if a.by ~= "rank" and a.by ~= "suit" then
+      fail("sort_hand.by must be 'rank' or 'suit'")
+    end
+    return { action = a, kind = k, by = a.by, needs_settle = false }
   else
     fail("unknown action type " .. tostring(k))
   end
@@ -408,6 +439,18 @@ function A.execute(prep)
     local moved = {}
     for i, pos in ipairs(prep.cards) do moved[i] = G.hand.cards[pos] end
     for i, c in ipairs(moved) do move_hand_at(hand_pos(c), i) end
+  elseif k == "move_joker" then
+    local c = table.remove(G.jokers.cards, prep.from)
+    table.insert(G.jokers.cards, prep.to, c)
+    if G.jokers.set_ranks then G.jokers:set_ranks() end
+  elseif k == "move_hand" then
+    move_hand_at(prep.from, prep.to)
+  elseif k == "sort_hand" then
+    if prep.by == "suit" then
+      if G.FUNCS and G.FUNCS.sort_hand_suit then G.FUNCS.sort_hand_suit() end
+    else
+      if G.FUNCS and G.FUNCS.sort_hand_value then G.FUNCS.sort_hand_value() end
+    end
   else
     fail("unknown prepared action " .. tostring(k))
   end

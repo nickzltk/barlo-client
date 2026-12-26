@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use super::actions::{N_ACTIONS, N_SEL_VERBS, action_names, is_reorder, sel_verbs};
 use super::decoder::{FriendlyAction, StateSummary, decode_action, decode_state};
+use super::entity::{EntityConfig, EntityInput, EntityPolicy, decode_entity_action};
 use super::observe::{OBS_LEN, PolicyInput, SEL_LEN};
 use super::policy::{Policy, PolicyOutput};
+use crate::compat::ModelManifest;
 use crate::{Error, Result};
 
 /// The best action that is not a reorder, shown alongside a meaningful
@@ -21,6 +23,11 @@ pub struct AlternateAction {
 }
 
 /// A model's recommendation for one observed decision point.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EntityActionInfo {
+    pub play: crate::autoplay::PlayAction,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Recommendation {
     pub action_index: usize,
@@ -36,26 +43,128 @@ pub struct Recommendation {
     /// meaningful `REORDER_JOKERS` or `REORDER_HAND`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate_action: Option<AlternateAction>,
+    /// Validated executable action for factored/entity policy families.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_action: Option<EntityActionInfo>,
 }
 
 pub trait InferenceEngine: Send + Sync {
     fn predict(&self, input: &PolicyInput) -> Result<PolicyOutput>;
 }
 
-/// The CPU `candle` implementation.
+/// The CPU `candle` implementation, dispatching by manifest architecture.
+enum EngineKind {
+    Flat(Box<Policy>),
+    Entity(Box<EntityPolicy>),
+}
+
 pub struct CandleEngine {
-    policy: Policy,
+    kind: EngineKind,
 }
 
 impl CandleEngine {
     pub fn load(model_dir: &std::path::Path) -> Result<Self> {
-        Ok(Self {
-            policy: Policy::load(model_dir)?,
-        })
+        let manifest_bytes = std::fs::read(model_dir.join("model.json"))?;
+        let manifest = ModelManifest::parse_bytes(&manifest_bytes)?;
+        let kind = if manifest.arch.id == crate::compat::ARCH_ENTITY_ID {
+            EngineKind::Entity(Box::new(EntityPolicy::load(model_dir)?))
+        } else {
+            EngineKind::Flat(Box::new(Policy::load(model_dir)?))
+        };
+        Ok(Self { kind })
+    }
+
+    pub fn is_entity(&self) -> bool {
+        matches!(self.kind, EngineKind::Entity(_))
+    }
+
+    pub fn entity_config(&self) -> Option<&EntityConfig> {
+        match &self.kind {
+            EngineKind::Entity(p) => Some(p.config()),
+            EngineKind::Flat(_) => None,
+        }
     }
 
     pub fn policy(&self) -> &Policy {
-        &self.policy
+        match &self.kind {
+            EngineKind::Flat(p) => p.as_ref(),
+            EngineKind::Entity(_) => panic!("entity model has no flat policy"),
+        }
+    }
+
+    pub fn predict_entity(&self, input: &EntityInput) -> Result<super::entity::EntityOutput> {
+        match &self.kind {
+            EngineKind::Entity(p) => p.predict(input),
+            EngineKind::Flat(_) => Err(Error::Inference(
+                "selected model is not an entity-policy model".into(),
+            )),
+        }
+    }
+
+    /// Run an entity-policy model and produce the same UI recommendation shape
+    /// as the flat-policy path.
+    pub fn recommend_entity(
+        &self,
+        input: &EntityInput,
+        summary: &StateSummary,
+        model_id: &str,
+        model_display_name: &str,
+    ) -> Result<Recommendation> {
+        let EngineKind::Entity(policy) = &self.kind else {
+            return Err(Error::Inference(
+                "selected model is not an entity-policy model".into(),
+            ));
+        };
+        let t0 = std::time::Instant::now();
+        let mut blocked = vec![false; input.ops.len()];
+        let mut chosen: Option<(
+            super::entity::EntityOutput,
+            FriendlyAction,
+            crate::autoplay::PlayAction,
+        )> = None;
+        for _ in 0..5 {
+            let out = policy.predict_masked(input, Some(&blocked))?;
+            let (action, play) = decode_entity_action(input, out.action, &out, summary)?;
+            let noop_sort = match &play {
+                crate::autoplay::PlayAction::SortHand {
+                    by: crate::autoplay::HandSortBy::Rank,
+                } => super::entity::sort_is_noop(input, sim::card::HandSort::Rank),
+                crate::autoplay::PlayAction::SortHand {
+                    by: crate::autoplay::HandSortBy::Suit,
+                } => super::entity::sort_is_noop(input, sim::card::HandSort::Suit),
+                _ => false,
+            };
+            if noop_sort && blocked.get(out.action).copied() == Some(false) {
+                blocked[out.action] = true;
+                continue;
+            }
+            chosen = Some((out, action, play));
+            break;
+        }
+        let (out, action, play) = chosen.ok_or_else(|| {
+            Error::Inference("entity model only offered no-op reorder actions".into())
+        })?;
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut state = summary.clone();
+        state.highlighted = action
+            .picks
+            .iter()
+            .filter(|&&p| p >= 0)
+            .map(|&p| p as usize)
+            .collect();
+        Ok(Recommendation {
+            action_index: out.action,
+            action,
+            confidence: out.action_prob,
+            value: out.value,
+            state,
+            model_id: model_id.to_string(),
+            model_display_name: model_display_name.to_string(),
+            inference_ms: ms,
+            illegal: false,
+            alternate_action: None,
+            entity_action: Some(EntityActionInfo { play }),
+        })
     }
 
     /// A reorder that leaves the jokers or the hand in their current order.
@@ -78,10 +187,15 @@ impl CandleEngine {
     ) -> Result<Recommendation> {
         validate_input(input)?;
         let t0 = std::time::Instant::now();
+        let EngineKind::Flat(policy) = &self.kind else {
+            return Err(Error::Inference(
+                "entity-policy model requires EntityInput".into(),
+            ));
+        };
         let state = decode_state(input);
-        let mut input = input.for_schema(self.policy.schema())?;
+        let mut input = input.for_schema(policy.schema())?;
         let decide = |input: &PolicyInput| -> Result<(PolicyOutput, Vec<i32>, FriendlyAction)> {
-            let out = self.predict(input)?;
+            let out = policy.predict(input)?;
             let picks = out.picks_clean();
             let action = decode_action(out.action, &picks, &state)?;
             Ok((out, picks, action))
@@ -98,7 +212,7 @@ impl CandleEngine {
         }
         let mut alternate_action = None;
         if is_reorder(&action.action) && !Self::is_noop_reorder(&action) {
-            for (bit, name) in input.mask.iter_mut().zip(self.policy.action_names()) {
+            for (bit, name) in input.mask.iter_mut().zip(policy.action_names()) {
                 if is_reorder(name) {
                     *bit = 0;
                 }
@@ -127,14 +241,19 @@ impl CandleEngine {
             inference_ms: ms,
             illegal: false,
             alternate_action,
+            entity_action: None,
         })
     }
 }
 
 impl InferenceEngine for CandleEngine {
     fn predict(&self, input: &PolicyInput) -> Result<PolicyOutput> {
-        self.policy
-            .predict(&input.for_schema(self.policy.schema())?)
+        match &self.kind {
+            EngineKind::Flat(policy) => policy.predict(&input.for_schema(policy.schema())?),
+            EngineKind::Entity(_) => Err(Error::Inference(
+                "entity-policy model requires EntityInput".into(),
+            )),
+        }
     }
 }
 

@@ -345,3 +345,59 @@ fn only_policy_v2_accepts_binned_critic_and_computed_inputs_are_rejected() {
         assert!(err.contains("computed-policy-inputs"), "{format}: {err}");
     }
 }
+#[test]
+fn matrix_accepts_entity_policy_v4_contract_and_rejects_bad_entity_manifests() {
+    let manifest = json!({
+        "format": "barlo-safetensors-v4",
+        "min_client_version": "1.4.0",
+        "arch": "entity-policy",
+        "config": {
+            "arch": "entity-policy",
+            "d_model": 256,
+            "layers": 6,
+            "heads": 8,
+            "ff_mult": 4,
+            "dropout": 0.0,
+            "play_candidates": 8,
+            "allow_skip": false,
+            "deck_tokens": false,
+            "build_previews": true,
+            "order_gain": true
+        },
+        "contract": {
+            "obs_schema": "barlo-obs-entity-v1",
+            "action_schema": "barlo-actions-factored-v1",
+            "env_schema": "barlo-env-entity-v1",
+            "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+            "arch": {"id": "entity-policy", "version": 1},
+            "runtime": "candle-entity-v1",
+            "state": {"kind": "stateless"},
+            "required_features": [],
+            "optional_features": []
+        },
+        "tensors": {"fx": {"shape": [335, 105], "dtype": "float32"}}
+    });
+    let parsed = ModelManifest::parse_value(&manifest).unwrap();
+    assert_eq!(parsed.arch.id, "entity-policy");
+    assert_eq!(parsed.runtime, "candle-entity-v1");
+    assert_eq!(parsed.obs_schema, "barlo-obs-entity-v1");
+
+    for (field, value) in [
+        ("obs_schema", json!("barlo-obs-v1")),
+        ("action_schema", json!("barlo-actions-v1")),
+        ("env_schema", json!("barlo-env-v1")),
+        ("arch", json!({"id": "policy", "version": 1})),
+        ("runtime", json!("candle-policy-v2")),
+    ] {
+        let mut bad = manifest.clone();
+        bad["contract"][field] = value;
+        let err = ModelManifest::parse_value(&bad).unwrap_err().to_string();
+        assert!(err.contains("update Barlo Client"), "{field}: {err}");
+    }
+    let mut bad = manifest.clone();
+    bad["config"]["heads"] = json!(7);
+    assert!(ModelManifest::parse_value(&bad).is_err());
+    let mut bad = manifest.clone();
+    bad["config"]["play_candidates"] = json!(99);
+    assert!(ModelManifest::parse_value(&bad).is_err());
+}

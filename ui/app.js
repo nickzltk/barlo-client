@@ -325,7 +325,7 @@ function installedModVersion(dash) {
 
 function installedSupportsActions(dash) {
   const v = installedModVersion(dash);
-  return !!v && versionAtLeast(v, "0.4.2");
+  return !!v && versionAtLeast(v, "0.5.0");
 }
 
 function actionCapabilityNotice(state) {
@@ -341,9 +341,9 @@ function actionCapabilityNotice(state) {
   }
   if (state.can_act) return "";
   if (!state.mod_version || !state.action_protocol) {
-    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.2 loads, then try Play mode.";
+    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.5.0 loads, then try Play mode.";
   }
-  return "Play mode needs Client Bridge Mod 0.4.2 or newer. Repair it in Setup, then fully restart Balatro.";
+  return "Play mode needs Client Bridge Mod 0.5.0 or newer. Repair it in Setup, then fully restart Balatro.";
 }
 
 function renderToasts() {

@@ -20,7 +20,7 @@ use crate::{Error, Result};
 pub const ACTION_PROTOCOL_VERSION: u32 = 1;
 
 /// Oldest mod version that can execute every [`PlayAction`].
-pub const MIN_ACTION_MOD_VERSION: &str = "0.4.2";
+pub const MIN_ACTION_MOD_VERSION: &str = "0.5.0";
 
 /// Whether a companion-mod version/capability pair supports action commands.
 pub fn mod_supports_actions(version: Option<&str>, protocol: Option<u32>) -> bool {
@@ -44,6 +44,13 @@ pub fn mod_supports_actions(version: Option<&str>, protocol: Option<u32>) -> boo
         return false;
     };
     v >= min
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HandSortBy {
+    Rank,
+    Suit,
 }
 
 /// A validated game action, in 1-based positions matching the companion mod.
@@ -104,6 +111,15 @@ pub enum PlayAction {
     /// in this order; the other cards keep their order behind them.
     #[serde(rename = "reorder_hand")]
     ReorderHand { cards: Vec<u16> },
+    /// Move one joker to a 1-based destination position.
+    #[serde(rename = "move_joker")]
+    MoveJoker { from: u16, to: u16 },
+    /// Move one hand card to a 1-based destination position.
+    #[serde(rename = "move_hand")]
+    MoveHand { from: u16, to: u16 },
+    /// Sort the hand by rank or suit.
+    #[serde(rename = "sort_hand")]
+    SortHand { by: HandSortBy },
     /// Dismiss the win screen overlay via Endless Mode.
     #[serde(rename = "continue_endless")]
     ContinueEndless,
@@ -563,6 +579,16 @@ pub fn plan_recommendation(
     input: &PolicyInput,
     memory: &mut ReorderMemory,
 ) -> Result<PlannedMove> {
+    if let Some(entity) = &rec.entity_action {
+        // Entity actions are validated against the exact legal op and sim
+        // decode when the recommendation is produced.
+        return Ok(PlannedMove {
+            action_index: rec.action_index,
+            action: rec.action.clone(),
+            play: entity.play.clone(),
+            source: PlanSource::Primary,
+        });
+    }
     let done = match rec.action.action.as_str() {
         "REORDER_JOKERS" => {
             reorder_satisfied(&rec.action, summary) || memory.is_seen_target(&rec.action)
@@ -825,6 +851,7 @@ mod tests {
                 confidence: 0.4,
                 value: 0.9,
             }),
+            entity_action: None,
         };
         let mut memory = ReorderMemory::default();
         let mut plan = |input: &PolicyInput| {
@@ -910,6 +937,7 @@ mod tests {
                 confidence: 0.4,
                 value: 0.9,
             }),
+            entity_action: None,
         };
         let planned = plan_recommendation(&rec, &summary, &input, &mut memory).unwrap();
         assert_eq!(planned.source, PlanSource::Primary);
@@ -966,17 +994,15 @@ mod tests {
 
     #[test]
     fn checks_mod_action_capability() {
-        assert!(mod_supports_actions(Some("0.4.2"), Some(1)));
-        assert!(mod_supports_actions(Some("0.4.3"), Some(1)));
-        // 0.4.0/0.4.1 had control-screen/round-eval command bugs; require 0.4.2.
+        assert!(mod_supports_actions(Some("0.5.0"), Some(1)));
+        assert!(mod_supports_actions(Some("0.5.1"), Some(1)));
+        assert!(!mod_supports_actions(Some("0.4.2"), Some(1)));
         assert!(!mod_supports_actions(Some("0.4.1"), Some(1)));
         assert!(!mod_supports_actions(Some("0.4.0"), Some(1)));
         assert!(!mod_supports_actions(Some("0.3.0"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.2.0"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.1.1"), Some(1)));
-        assert!(!mod_supports_actions(Some("0.4.2"), None));
+        assert!(!mod_supports_actions(Some("0.5.0"), None));
         assert!(!mod_supports_actions(None, Some(1)));
-        assert!(!mod_supports_actions(Some("0.4.2"), Some(2)));
+        assert!(!mod_supports_actions(Some("0.5.0"), Some(2)));
     }
 
     #[test]

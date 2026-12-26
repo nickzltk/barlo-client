@@ -27,6 +27,13 @@ use crate::{CLIENT_VERSION, Error, Result};
 pub const FORMAT_V1: &str = "barlo-safetensors-v1";
 pub const FORMAT_V2: &str = "barlo-safetensors-v2";
 pub const FORMAT_V3: &str = "barlo-safetensors-v3";
+pub const FORMAT_V4: &str = "barlo-safetensors-v4";
+
+pub const OBS_SCHEMA_ENTITY: &str = "barlo-obs-entity-v1";
+pub const ACTION_SCHEMA_FACTORED: &str = "barlo-actions-factored-v1";
+pub const ENV_SCHEMA_ENTITY: &str = "barlo-env-entity-v1";
+pub const ARCH_ENTITY_ID: &str = "entity-policy";
+pub const RUNTIME_ENTITY: &str = "candle-entity-v1";
 
 #[derive(Clone, Copy, Debug)]
 pub struct FormatSpec {
@@ -36,9 +43,15 @@ pub struct FormatSpec {
     pub arch_version: &'static str,
     pub runtime: &'static str,
     pub value_head: bool,
+    pub contract_obs: &'static str,
+    pub contract_action: &'static str,
+    pub contract_env: &'static str,
+    pub contract_sim_commit: &'static str,
+    pub contract_arch_id: &'static str,
+    pub contract_arch_version: u64,
 }
 
-pub const SUPPORTED_FORMATS: [FormatSpec; 3] = [
+pub const SUPPORTED_FORMATS: [FormatSpec; 4] = [
     FormatSpec {
         format: FORMAT_V1,
         action: ActionSchema::V1,
@@ -46,6 +59,12 @@ pub const SUPPORTED_FORMATS: [FormatSpec; 3] = [
         arch_version: "v1",
         runtime: "candle-policy-v1",
         value_head: false,
+        contract_obs: "barlo-obs-v1",
+        contract_action: "barlo-actions-v1",
+        contract_env: "barlo-env-v1",
+        contract_sim_commit: SUPPORTED_SIM_COMMIT,
+        contract_arch_id: "policy",
+        contract_arch_version: 1,
     },
     FormatSpec {
         format: FORMAT_V2,
@@ -54,6 +73,12 @@ pub const SUPPORTED_FORMATS: [FormatSpec; 3] = [
         arch_version: "v2",
         runtime: "candle-policy-v2",
         value_head: true,
+        contract_obs: "barlo-obs-v1",
+        contract_action: "barlo-actions-v1",
+        contract_env: "barlo-env-v1",
+        contract_sim_commit: SUPPORTED_SIM_COMMIT,
+        contract_arch_id: "policy",
+        contract_arch_version: 2,
     },
     FormatSpec {
         format: FORMAT_V3,
@@ -62,6 +87,26 @@ pub const SUPPORTED_FORMATS: [FormatSpec; 3] = [
         arch_version: "v1",
         runtime: "candle-policy-v1",
         value_head: false,
+        contract_obs: "barlo-obs-v1",
+        contract_action: "barlo-actions-v2",
+        contract_env: "barlo-env-v2",
+        contract_sim_commit: SUPPORTED_SIM_COMMIT,
+        contract_arch_id: "policy",
+        contract_arch_version: 1,
+    },
+    FormatSpec {
+        format: FORMAT_V4,
+        action: ActionSchema::V1,
+        env: "entity-v1",
+        arch_version: "v1",
+        runtime: RUNTIME_ENTITY,
+        value_head: false,
+        contract_obs: OBS_SCHEMA_ENTITY,
+        contract_action: ACTION_SCHEMA_FACTORED,
+        contract_env: ENV_SCHEMA_ENTITY,
+        contract_sim_commit: SUPPORTED_SIM_COMMIT,
+        contract_arch_id: ARCH_ENTITY_ID,
+        contract_arch_version: 1,
     },
 ];
 
@@ -71,6 +116,7 @@ pub const SUPPORTED_ARCH_VERSION_V1: &str = "v1";
 pub const SUPPORTED_ARCH_VERSION_V2: &str = "v2";
 pub const SUPPORTED_ARCH_VERSIONS: &[&str] =
     &[SUPPORTED_ARCH_VERSION_V1, SUPPORTED_ARCH_VERSION_V2];
+pub const SUPPORTED_ARCH_IDS: &[&str] = &["policy", ARCH_ENTITY_ID];
 /// Observation contract version (C1), and the action / environment versions
 /// (C2, C5) of a v1 manifest that spells them out without a `contract` block.
 pub const SUPPORTED_OBS_SCHEMA: &str = "v1";
@@ -78,7 +124,7 @@ pub const SUPPORTED_ACTION_SCHEMA: &str = "v1";
 pub const SUPPORTED_ENV_SCHEMA: &str = "v1";
 pub const SUPPORTED_ACTION_SCHEMAS: &[&str] = &["v1", "v2"];
 pub const SUPPORTED_ENV_SCHEMAS: &[&str] = &["v1", "v2"];
-pub const SUPPORTED_RUNTIMES: &[&str] = &["candle-policy-v1", "candle-policy-v2"];
+pub const SUPPORTED_RUNTIMES: &[&str] = &["candle-policy-v1", "candle-policy-v2", RUNTIME_ENTITY];
 pub const SUPPORTED_SIM_COMMIT: &str = "4475dadcdebca50653143f1a6d8185f82c69ddc3";
 /// Required features this client implements. Empty for the current baseline.
 pub const SUPPORTED_REQUIRED_FEATURES: &[&str] = &[];
@@ -145,14 +191,6 @@ pub fn supported_format(format: &str) -> Result<&'static FormatSpec> {
         })
 }
 
-fn contract_arch_version(spec: &FormatSpec) -> u8 {
-    if spec.arch_version == SUPPORTED_ARCH_VERSION_V2 {
-        2
-    } else {
-        1
-    }
-}
-
 /// Validate the `contract` block of a manifest or registry entry of format
 /// `format` and return its optional features. Every field is required, no
 /// other is allowed, and every value must match what this client implements.
@@ -162,16 +200,13 @@ pub fn validate_contract_block(format: &str, contract: &Value) -> Result<Vec<Str
         return Err(invalid("`contract` must be an object"));
     };
     let expected = [
-        ("obs_schema", json!("barlo-obs-v1")),
-        (
-            "action_schema",
-            json!(format!("barlo-actions-{}", spec.action.name())),
-        ),
-        ("env_schema", json!(format!("barlo-env-{}", spec.env))),
-        ("sim_commit", json!(SUPPORTED_SIM_COMMIT)),
+        ("obs_schema", json!(spec.contract_obs)),
+        ("action_schema", json!(spec.contract_action)),
+        ("env_schema", json!(spec.contract_env)),
+        ("sim_commit", json!(spec.contract_sim_commit)),
         (
             "arch",
-            json!({"id": SUPPORTED_ARCH_ID, "version": contract_arch_version(spec)}),
+            json!({"id": spec.contract_arch_id, "version": spec.contract_arch_version}),
         ),
         ("runtime", json!(spec.runtime)),
         ("state", json!({"kind": SUPPORTED_STATE})),
@@ -214,6 +249,7 @@ fn normalize_version(raw: &str) -> Option<&'static str> {
 fn normalize_obs_schema(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "v1" | "barlo-obs-v1" => Some("v1"),
+        "barlo-obs-entity-v1" => Some("entity-v1"),
         _ => None,
     }
 }
@@ -222,6 +258,7 @@ fn normalize_action_schema(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "v1" | "barlo-action-v1" | "barlo-actions-v1" => Some("v1"),
         "2" | "v2" | "barlo-action-v2" | "barlo-actions-v2" => Some("v2"),
+        "barlo-actions-factored-v1" => Some("factored-v1"),
         _ => None,
     }
 }
@@ -230,6 +267,7 @@ fn normalize_env_schema(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "v1" | "barlo-env-v1" => Some("v1"),
         "2" | "v2" | "barlo-env-v2" => Some("v2"),
+        "barlo-env-entity-v1" => Some("entity-v1"),
         _ => None,
     }
 }
@@ -238,12 +276,15 @@ fn normalize_runtime(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "candle" | "barlo-candle-v1" | "candle-policy-v1" => Some("candle-policy-v1"),
         "candle-policy-v2" => Some("candle-policy-v2"),
+        "candle-entity-v1" => Some(RUNTIME_ENTITY),
         _ => None,
     }
 }
 
 fn runtime_for_arch(arch: &ArchContract) -> &'static str {
-    if arch.version == SUPPORTED_ARCH_VERSION_V2 {
+    if arch.id == ARCH_ENTITY_ID {
+        RUNTIME_ENTITY
+    } else if arch.version == SUPPORTED_ARCH_VERSION_V2 {
         "candle-policy-v2"
     } else {
         "candle-policy-v1"
@@ -262,13 +303,16 @@ fn parse_arch_value(arch: &Value) -> Result<ArchContract> {
     };
     let Some(version) = normalize_version(&raw_version) else {
         return Err(unsupported(format!(
-            "architecture {} version {:?} is not supported (supported: {SUPPORTED_ARCH_ID} v1/v2)",
+            "architecture {} version {:?} is not supported (supported: {SUPPORTED_ARCH_IDS:?} v1/v2)",
             id, raw_version
         )));
     };
-    if id != SUPPORTED_ARCH_ID || !SUPPORTED_ARCH_VERSIONS.contains(&version) {
+    if !SUPPORTED_ARCH_IDS.contains(&id.as_str())
+        || (id == "policy" && !SUPPORTED_ARCH_VERSIONS.contains(&version))
+        || (id == ARCH_ENTITY_ID && version != SUPPORTED_ARCH_VERSION_V1)
+    {
         return Err(unsupported(format!(
-            "architecture {id} {version} is not supported (supported: {SUPPORTED_ARCH_ID} v1/v2)"
+            "architecture {id} {version} is not supported (supported: {SUPPORTED_ARCH_IDS:?} v1/v2)"
         )));
     }
     Ok(ArchContract {
@@ -355,6 +399,61 @@ fn validate_value_range(value: &Value, required: bool) -> Result<()> {
     }
 }
 
+fn validate_entity_config_json(obj: &serde_json::Map<String, Value>) -> Result<()> {
+    for key in ["d_model", "layers", "heads"] {
+        if obj.get(key).and_then(Value::as_u64).is_none_or(|n| n == 0) {
+            return Err(invalid(format!(
+                "`config.{key}` must be a positive integer"
+            )));
+        }
+    }
+    if let Some(v) = obj.get("ff_mult")
+        && v.as_u64().is_none_or(|n| n == 0)
+    {
+        return Err(invalid("`config.ff_mult` must be a positive integer"));
+    }
+    let d = obj["d_model"].as_u64().unwrap_or(0);
+    let h = obj["heads"].as_u64().unwrap_or(0);
+    if h == 0 || !d.is_multiple_of(h) {
+        return Err(invalid(format!(
+            "`config.d_model` ({d}) must be divisible by `config.heads` ({h})"
+        )));
+    }
+    if let Some(v) = obj.get("dropout")
+        && v.as_f64().is_none_or(|x| !x.is_finite() || x < 0.0)
+    {
+        return Err(invalid("`config.dropout` must be a non-negative number"));
+    }
+    for key in [
+        "allow_skip",
+        "deck_tokens",
+        "build_previews",
+        "order_gain",
+        "null_sorts",
+    ] {
+        if let Some(v) = obj.get(key)
+            && !v.is_boolean()
+        {
+            return Err(invalid(format!("`config.{key}` must be a boolean")));
+        }
+    }
+    if let Some(v) = obj.get("play_candidates")
+        && v.as_u64().is_none_or(|n| n > 48)
+    {
+        return Err(invalid(
+            "`config.play_candidates` must be an integer in 0..=48",
+        ));
+    }
+    if let Some(v) = obj.get("max_rearranges")
+        && v.as_u64().is_none_or(|n| n > 255)
+    {
+        return Err(invalid(
+            "`config.max_rearranges` must be an integer in 0..=255",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_config_basic(config: &Value, arch: &ArchContract) -> Result<()> {
     let Some(obj) = config.as_object() else {
         return Err(invalid("`config` must be an object"));
@@ -370,6 +469,9 @@ fn validate_config_basic(config: &Value, arch: &ArchContract) -> Result<()> {
             )));
         }
     }
+    if arch.id == ARCH_ENTITY_ID {
+        return validate_entity_config_json(obj);
+    }
     if obj.contains_key("d_model") {
         for key in ["d_model", "layers", "heads"] {
             if obj.get(key).and_then(Value::as_u64).is_none_or(|n| n == 0) {
@@ -380,7 +482,7 @@ fn validate_config_basic(config: &Value, arch: &ArchContract) -> Result<()> {
         }
         let d = obj.get("d_model").and_then(Value::as_u64).unwrap_or(0);
         let h = obj.get("heads").and_then(Value::as_u64).unwrap_or(0);
-        if h == 0 || d % h != 0 {
+        if h == 0 || !d.is_multiple_of(h) {
             return Err(invalid(format!(
                 "`config.d_model` ({d}) must be divisible by `config.heads` ({h})"
             )));
@@ -646,21 +748,37 @@ impl ModelManifest {
             }
             let optional_features = validate_contract_block(&format, contract)?;
             let arch = ArchContract {
-                id: SUPPORTED_ARCH_ID.to_string(),
+                id: spec.contract_arch_id.to_string(),
                 version: spec.arch_version.to_string(),
             };
-            if obj.get("arch").is_some_and(|a| a != SUPPORTED_ARCH_ID) {
+            if obj
+                .get("arch")
+                .is_some_and(|a| a.as_str() != Some(spec.contract_arch_id))
+            {
                 return Err(invalid("`arch` does not match `contract.arch`"));
             }
             validate_config_basic(&config, &arch)?;
+            let is_entity = spec.contract_arch_id == ARCH_ENTITY_ID;
             return Ok(ModelManifest {
                 format,
                 arch,
                 runtime: spec.runtime.to_string(),
-                obs_schema: SUPPORTED_OBS_SCHEMA.to_string(),
-                action_schema: spec.action.name().to_string(),
-                env_schema: spec.env.to_string(),
-                sim_commit: Some(SUPPORTED_SIM_COMMIT.to_string()),
+                obs_schema: if is_entity {
+                    spec.contract_obs.to_string()
+                } else {
+                    SUPPORTED_OBS_SCHEMA.to_string()
+                },
+                action_schema: if is_entity {
+                    spec.contract_action.to_string()
+                } else {
+                    spec.action.name().to_string()
+                },
+                env_schema: if is_entity {
+                    spec.contract_env.to_string()
+                } else {
+                    spec.env.to_string()
+                },
+                sim_commit: Some(spec.contract_sim_commit.to_string()),
                 state: SUPPORTED_STATE.to_string(),
                 required_features: Vec::new(),
                 optional_features,
