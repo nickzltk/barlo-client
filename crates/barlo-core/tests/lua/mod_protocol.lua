@@ -4,7 +4,7 @@ package.preload['barlo_client_json'] = function() return dofile('mod/barlo-clien
 package.preload['barlo_client_config'] = function() return {enabled = true, allow_actions = false, ai_runs_count = false, poll_ms = 200} end
 local B = {frame = 0, quiet = 0, __sig = 'sig1'}
 function B.vanilla_state_name() return 'SELECTING_HAND' end
-function B.quiet_now() return G.__quiet ~= false end
+function B.quiet_now() return G.__quiet ~= false or (B.screen and B.screen() ~= nil) end
 function B.is_decision_state() return true end
 function B.stable_state() return true end
 function B.is_control_state() return false end
@@ -161,25 +161,31 @@ for i = 1, 3 do M.update(0.016); time = time + 0.016 end
 assert(protect_calls == 0, 'stale AI-used marker should not protect')
 assert(files['barlo_ai_used'] == nil, 'stale AI-used marker should be consumed')
 
--- A command must still be read when quiet_now is false because of cosmetic
--- blocking events/locks, as long as the decision state itself is stable.
-G.STATE = G.STATES.SELECTING_HAND
+-- A command must wait while quiet_now is false (e.g. round-eval row events
+-- still pending); executing cash_out early removes G.round_eval and crashes
+-- the game when those queued events fire.
+G.STATE = G.STATES.ROUND_EVAL
 B.screen = function() return nil end
 B.is_control_state = function() return false end
 B.is_decision_state = function() return true end
 B.stable_state = function() return true end
-B.quiet_now = function() return false end
+B.quiet_now = function() return G.__quiet ~= false end
+B.state_table = function() return {state = 'ROUND_EVAL'} end
 B.__sig = 'sig6'
 G.__quiet = false
+local cash_calls = 0
+G.FUNCS.cash_out = function() cash_calls = cash_calls + 1; B.__sig = 'sig7' end
 files['barlo_config.json'] = '{"enabled":true,"allow_actions":true,"ai_runs_count":false,"poll_ms":200}'
 time = time + 2.0
 for i = 1, 5 do M.update(0.016); time = time + 0.016 end
 sec, frac = math.modf(time)
 now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
-local before_play = play_calls
-files['barlo_cmd.json'] = string.format('{"protocol":1,"id":12,"ts_ms":%d,"action":{"type":"play","cards":[1]},"expected":{"mod_sig":"sig6","phase":"selecting_hand"}}', now)
+files['barlo_cmd.json'] = string.format('{"protocol":1,"id":12,"ts_ms":%d,"action":{"type":"cash_out"},"expected":{"mod_sig":"sig6","phase":"selecting_hand"}}', now)
+for i = 1, 5 do M.update(0.016); time = time + 0.016 end
+assert(cash_calls == 0, 'cash_out must not execute while quiet_now is false')
+G.__quiet = true
 for i = 1, 12 do M.update(0.016); time = time + 0.016 end
-assert(play_calls == before_play + 1, 'command should execute while quiet_now is false but state is stable')
+assert(cash_calls == 1, 'cash_out should execute once the game is quiet')
 local ack12 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
-assert(ack12.ok == true and ack12.id == 12, 'bad quiet-fallback ack ' .. files['barlo_cmd_ack.json'])
+assert(ack12.ok == true and ack12.id == 12, 'bad quiet ack ' .. files['barlo_cmd_ack.json'])
 print('main protocol ok')

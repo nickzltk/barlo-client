@@ -39,6 +39,7 @@ const S = {
   autoDelayEditing: false,
   devTrace: { enabled: false, path: null },
   hideLovelyConsole: true,
+  lovelyConsoleNotice: null,
   aiRunsCount: false,
   autoSettingsOpen: false,
   modelMenuOpen: false,
@@ -322,7 +323,7 @@ function installedModVersion(dash) {
 
 function installedSupportsActions(dash) {
   const v = installedModVersion(dash);
-  return !!v && versionAtLeast(v, "0.4.1");
+  return !!v && versionAtLeast(v, "0.4.2");
 }
 
 function actionCapabilityNotice(state) {
@@ -338,9 +339,9 @@ function actionCapabilityNotice(state) {
   }
   if (state.can_act) return "";
   if (!state.mod_version || !state.action_protocol) {
-    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.1 loads, then try Play mode.";
+    return "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.2 loads, then try Play mode.";
   }
-  return "Play mode needs Client Bridge Mod 0.4.1 or newer. Repair it in Setup, then fully restart Balatro.";
+  return "Play mode needs Client Bridge Mod 0.4.2 or newer. Repair it in Setup, then fully restart Balatro.";
 }
 
 function renderToasts() {
@@ -462,6 +463,7 @@ async function loadInitial() {
     S.playMode = (autoplay && autoplay.mode) || "ask";
     S.devTrace = devTrace || S.devTrace;
     S.hideLovelyConsole = typeof hideConsole === "boolean" ? hideConsole : true;
+    S.lovelyConsoleNotice = (dashboard && dashboard.lovely_console_notice) || null;
     S.aiRunsCount = !!(info && info.ai_runs_count);
     updateJokerSeenMemory(state);
     installEventListeners();
@@ -477,6 +479,7 @@ async function loadDashboard() {
     const dashboard = await invoke("get_dashboard");
     if (JSON.stringify(dashboard) !== before) {
       S.dashboard = dashboard;
+      S.lovelyConsoleNotice = (dashboard && dashboard.lovely_console_notice) || null;
       renderIfChanged();
     }
   } catch (e) {
@@ -1067,18 +1070,19 @@ const actions = {
     try {
       const warnings = await invoke("set_hide_lovely_console", { hidden: !!checked });
       S.hideLovelyConsole = !!checked;
+      S.lovelyConsoleNotice = warnings && warnings.length ? warnings.join(" ") : null;
       renderIfChanged(true);
-      if (warnings && warnings.length) {
-        showToast(warnings.join(" "), "bad");
-      } else if (!(S.dashboard && S.dashboard.mod_health && S.dashboard.mod_health.installed)) {
-        showToast("Saved. The setting will apply when the Client Bridge Mod is installed.", "good");
-      } else {
-        showToast(
-          checked
-            ? "Lovely console will be hidden on next Balatro launch (restart Steam if it was open)."
-            : "Lovely console will show on next Balatro launch (restart Steam if it was open).",
-          "good"
-        );
+      if (!(warnings && warnings.length)) {
+        if (!(S.dashboard && S.dashboard.mod_health && S.dashboard.mod_health.installed)) {
+          showToast("Saved. The setting will apply when the Client Bridge Mod is installed.", "good");
+        } else {
+          showToast(
+            checked
+              ? "Lovely console will be hidden on next Balatro launch."
+              : "Lovely console will show on next Balatro launch.",
+            "good"
+          );
+        }
       }
     } catch (e) {
       showToast(String(e && e.message ? e.message : e), "bad");
@@ -2432,6 +2436,7 @@ function helperSetupSetupCardHtml(dash) {
       <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
       <span>Hide Lovely console on Balatro startup (adds --disable-console to Steam launch options)</span>
     </label>
+    ${S.lovelyConsoleNotice ? `<div class="small muted" style="margin-top:6px;margin-left:21px">${esc(S.lovelyConsoleNotice)}</div>` : ""}
     <label class="check-row tiny-check" style="margin-top:10px" title="When off, a run stops counting toward unlocks, stake stickers, achievements and stats as soon as you ask the AI. Enable to let AI-supported runs count normally.">
       <input type="checkbox" ${S.aiRunsCount ? "checked" : ""} onchange="barlo.toggleAiRunsCount(this.checked)" />
       <span>AI-supported runs count for unlockables, stake stickers, achievements, etc.</span>
@@ -2625,6 +2630,7 @@ function renderIfChanged(force) {
     S.historyOpen,
     S.devTrace,
     S.hideLovelyConsole,
+    S.lovelyConsoleNotice,
     S.aiRunsCount,
     S.autoSettingsOpen,
     S.showPerDeck,

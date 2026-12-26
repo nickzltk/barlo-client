@@ -20,7 +20,7 @@ local P = require("barlo_client_profile_guard")
 local json = require("barlo_client_json")
 pcall(P.install_hooks)
 
-local MOD_VERSION = "0.4.1"
+local MOD_VERSION = "0.4.2"
 local ACTION_PROTOCOL = 1
 local COMMAND_MAX_AGE_MS = 5000
 local ACTION_TIMEOUT_SEC = 120
@@ -95,24 +95,6 @@ local function consume_ai_used_marker()
   if ts and math.abs(now_ms() - ts) <= 15000 then
     P.protect(state.ai_runs_count)
   end
-end
-
--- Whether the game is settled enough to read a command / write a state.
--- `B.quiet_now()` is deliberately strict (no blocking events, controller
--- locks or STOP_USE), but cosmetic animations can keep those busy for seconds
--- after the decision state is already complete. The post-settle fallback
--- already writes state in that case, so command handling must use the same
--- stable-state criterion instead of waiting for B.quiet forever.
-local function state_ready()
-  if (B.quiet or 0) >= 3 then return true end
-  local sok, stable = pcall(B.stable_state)
-  if not (sok and stable) then return false end
-  local screen = B.screen and B.screen() or nil
-  if screen then return true end
-  if G and G.SETTINGS and G.SETTINGS.paused then return false end
-  if G and G.OVERLAY_MENU ~= nil then return false end
-  local dok, decision = pcall(B.is_decision_state)
-  return dok and decision
 end
 
 local function game_version()
@@ -296,13 +278,7 @@ local function step_action(t)
     return
   end
   if act.phase == "pre_settle" then
-    act.frames = act.frames + 1
-    local ready = B.quiet >= 3
-    if not ready and act.frames >= 3 then
-      local sok, stable = pcall(B.stable_state)
-      ready = sok and stable
-    end
-    if ready then
+    if B.quiet >= 3 then
       local ok, err = pcall(A.execute, act.prep)
       if not ok then
         write_ack(act.cmd, false, A.error_text(err), false)
@@ -341,17 +317,7 @@ local function step_action(t)
     act.executed_at = t
   elseif act.phase == "post_settle" then
     act.frames = act.frames + 1
-    local settled = B.quiet >= 3
-    if not settled and act.executed_at and (t - act.executed_at) >= 1.0 then
-      -- Fallback for cases where quiet_now stays false (e.g. an overlay or a
-      -- lingering lock) even though the game has visibly advanced.
-      local sok, stable = pcall(B.stable_state)
-      local gok, sig = pcall(B.state_signature)
-      if sok and stable and gok and sig ~= act.pre_sig then
-        settled = true
-      end
-    end
-    if act.frames >= 2 and settled then
+    if act.frames >= 2 and B.quiet >= 3 then
       local wok, werr = write_state(true)
       if not wok then
         write_ack(act.cmd, false, "action ran but state write failed: " .. tostring(werr), true)
@@ -388,6 +354,7 @@ local function update(dt)
       B.quiet = (B.quiet or 0) + 1
     else
       B.quiet = 0
+      state.settled_written = false
     end
 
     if state.act then
@@ -395,7 +362,7 @@ local function update(dt)
       return
     end
 
-    if state_ready() then
+    if B.quiet >= 3 then
       local dok, decision = pcall(B.is_decision_state)
       local cok, control = pcall(B.is_control_state)
       if (dok and decision) or (cok and control) then
@@ -418,10 +385,8 @@ local function update(dt)
           end
         end
       else
-        state.settled_written = false
+        state.settled_written = true
       end
-    else
-      state.settled_written = false
     end
   end)
   if not ok then log("update failed: " .. tostring(err)) end

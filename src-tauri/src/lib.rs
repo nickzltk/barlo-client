@@ -19,8 +19,10 @@ use barlo_core::game::install::{
     set_ai_runs_count as set_mod_ai_runs_count, set_mod_actions_allowed, uninstall_mod,
     write_mod_config,
 };
-use barlo_core::game::paths::macos_lovely_script;
-use barlo_core::game::steam_launch::{balatro_process_running, steam_process_running};
+use barlo_core::game::paths::{STEAM_APP_ID, macos_lovely_script, steam_userdata_configs_for_game};
+use barlo_core::game::steam_launch::{
+    balatro_process_running, disable_console_matches, steam_process_running,
+};
 use barlo_core::game::{
     GamePaths, Platform, StateWatcher, WatchEvent, detect_paths, is_supported_version,
 };
@@ -870,11 +872,40 @@ fn apply_current_lovely_console_setting(inner: &Inner) -> Result<Vec<String>, St
     .map_err(|e| e.to_string())
 }
 
+fn lovely_console_matches(inner: &Inner) -> Option<bool> {
+    let paths = inner.paths.lock().ok().and_then(|p| p.clone())?;
+    load_manifest(&inner.data_dir).ok().flatten()?;
+    let configs = steam_userdata_configs_for_game(&paths);
+    Some(disable_console_matches(
+        &configs,
+        STEAM_APP_ID,
+        inner.hide_lovely_console(),
+    ))
+}
+
+fn lovely_console_notice_for(matches: bool, steam_running: bool) -> Option<String> {
+    if matches || !steam_running {
+        return None;
+    }
+    Some(
+        "Steam is running. Close Steam completely and Barlo Client will apply this change automatically."
+            .into(),
+    )
+}
+
+fn lovely_console_notice(inner: &Inner) -> Option<String> {
+    let matches = lovely_console_matches(inner)?;
+    lovely_console_notice_for(matches, steam_process_running())
+}
+
 /// If Steam is running, localconfig.vdf edits are lost when Steam exits.
 /// Schedule a background thread to apply the current setting once Steam
 /// closes. Returns true when the apply was deferred.
 fn defer_lovely_console_until_steam_exits(inner: &Arc<Inner>) -> bool {
     if !steam_process_running() {
+        return false;
+    }
+    if lovely_console_matches(inner) == Some(true) {
         return false;
     }
     if inner
@@ -1038,6 +1069,7 @@ struct Dashboard {
     registry_offline: bool,
     registry_error: Option<String>,
     has_registry: bool,
+    lovely_console_notice: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -1343,12 +1375,12 @@ fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.1 loads, then try Play mode."
+            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.4.2 loads, then try Play mode."
                 .into(),
         );
     }
     Some(
-        "Play mode needs Client Bridge Mod 0.4.1 or newer. Repair it in Setup, then fully restart Balatro."
+        "Play mode needs Client Bridge Mod 0.4.2 or newer. Repair it in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -1357,16 +1389,16 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Play mode needs the Client Bridge Mod v0.4.1 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.4.2 installed. Repair it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Play mode needs Client Bridge Mod v0.4.1 installed (currently v{v}). Repair it in Setup."
+            "Play mode needs Client Bridge Mod v0.4.2 installed (currently v{v}). Repair it in Setup."
         )),
         None => Err(
-            "Play mode needs the Client Bridge Mod v0.4.1 installed. Repair it in Setup.".into(),
+            "Play mode needs the Client Bridge Mod v0.4.2 installed. Repair it in Setup.".into(),
         ),
     }
 }
@@ -2228,6 +2260,7 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
         registry_offline: inner.registry_offline.lock().map(|b| *b).unwrap_or(false),
         registry_error: inner.registry_error.lock().ok().and_then(|e| e.clone()),
         has_registry: registry.is_some(),
+        lovely_console_notice: lovely_console_notice(inner),
     }
 }
 
@@ -3497,6 +3530,14 @@ fn set_hide_lovely_console(
     let Some(manifest) = load_manifest(&inner.data_dir).ok().flatten() else {
         return Ok(Vec::new());
     };
+    let configs = steam_userdata_configs_for_game(&paths);
+    if disable_console_matches(&configs, STEAM_APP_ID, hidden) {
+        inner.log.log(
+            "info",
+            &format!("hide Lovely console: {hidden} (already applied)"),
+        );
+        return Ok(Vec::new());
+    }
     if defer_lovely_console_until_steam_exits(inner) {
         inner.log.log(
             "info",
@@ -3881,6 +3922,14 @@ mod tests {
     }
 
     #[test]
+    fn lovely_console_notice_only_when_mismatched_and_steam_running() {
+        assert!(lovely_console_notice_for(false, true).is_some());
+        assert!(lovely_console_notice_for(true, true).is_none());
+        assert!(lovely_console_notice_for(false, false).is_none());
+        assert!(lovely_console_notice_for(true, false).is_none());
+    }
+
+    #[test]
     fn helper_restart_banner_only_shows_for_running_old_or_unrestarted_mod() {
         assert!(helper_needs_restart("ready", true, false, false, true));
         assert!(helper_needs_restart("ready", true, false, true, false));
@@ -3930,10 +3979,10 @@ mod tests {
         assert_eq!(state_file_mod_version(&paths), None);
         std::fs::write(
             paths.save_dir.join("barlo_state.json"),
-            r#"{"seq":1,"ts":2,"mod_version":"0.4.1","state":{"challenge":"c_omelette_1"}}"#,
+            r#"{"seq":1,"ts":2,"mod_version":"0.4.2","state":{"challenge":"c_omelette_1"}}"#,
         )
         .unwrap();
-        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.4.1"));
+        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.4.2"));
         std::fs::write(paths.save_dir.join("barlo_state.json"), "not json").unwrap();
         assert_eq!(state_file_mod_version(&paths), None);
     }

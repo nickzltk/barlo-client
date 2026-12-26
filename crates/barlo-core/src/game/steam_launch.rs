@@ -437,6 +437,31 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
+/// Whether every Steam config already has the desired `--disable-console`
+/// state. Missing configs count as "flag absent".
+pub fn disable_console_matches(configs: &[PathBuf], app_id: &str, hidden: bool) -> bool {
+    if configs.is_empty() {
+        return !hidden;
+    }
+    for path in configs {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let old = match set_launch_options_text(&text, app_id, None) {
+            Ok(Some((_, old))) => old,
+            Ok(None) => None,
+            Err(_) => return false,
+        };
+        let has = old
+            .as_deref()
+            .is_some_and(|value| find_flag(value, DISABLE_CONSOLE_FLAG).is_some());
+        if has != hidden {
+            return false;
+        }
+    }
+    true
+}
+
 /// Apply the desired `--disable-console` state to every Steam config file,
 /// preserving original values in `records`. Returns user-visible warnings for
 /// files that could not be updated; individual failures do not abort the
@@ -625,6 +650,22 @@ mod tests {
             .unwrap();
         assert_eq!(old2.as_deref(), Some(DISABLE_CONSOLE_FLAG));
         assert_eq!(restored, windows_sample);
+    }
+
+    #[test]
+    fn detects_whether_launch_options_already_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("localconfig.vdf");
+        std::fs::write(&config, SAMPLE).unwrap();
+        let configs = std::slice::from_ref(&config);
+        assert!(disable_console_matches(configs, "2379780", false));
+        assert!(!disable_console_matches(configs, "2379780", true));
+        let mut records = Vec::new();
+        apply_disable_console(configs, "2379780", true, &mut records);
+        assert!(disable_console_matches(configs, "2379780", true));
+        assert!(!disable_console_matches(configs, "2379780", false));
+        assert!(disable_console_matches(&[], "2379780", false));
+        assert!(!disable_console_matches(&[], "2379780", true));
     }
 
     #[test]
