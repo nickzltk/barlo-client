@@ -190,7 +190,7 @@ Client-side validation before sending (fail closed):
 
 ## 3. Action mapping: model action -> mod operation
 
-The model has 152 action IDs; the mod needs the subset that can be executed.
+A model has 152 action IDs (153 from action schema v2); the mod needs the subset that can be executed.
 Mapping table (mod indices are **1-based** positions in the current game area):
 
 | Model action(s) | Mod action | Payload / notes |
@@ -213,6 +213,7 @@ Mapping table (mod indices are **1-based** positions in the current game area):
 | `PICK_i` | `pick` | `index = i + 1`; optional ordered hand targets; `G.FUNCS.use_card` on pack card. |
 | `SKIP_PACK` | `skip_pack` | `G.FUNCS.skip_booster`. |
 | `REORDER_JOKERS` | `reorder_jokers` (or `move_joker` sequence) | Model picks jokers to move to front in pick order; `FriendlyAction.order` gives full desired order. Port sim `reorder_jokers` logic; if order already satisfied treat as no-op/satisfied. |
+| `REORDER_HAND` (action schema v2) | `reorder_hand` | `cards`: 1-based hand positions moved to the front of the hand in this order; nothing is selected. Mod 0.3.0. |
 | `JOKER_RIGHT/FRONT/BACK_i` | — | Never legal in sim mask; reject. |
 
 `action_names()` and `validate_action_schema()` remain the source of truth. Do
@@ -514,7 +515,7 @@ Required before shipping any autoplay build:
 ### 6.1 Rust unit tests (`barlo-core` / `barlo-client`)
 
 - `PlayAction` conversion for every action name in `action_names()`:
-  - all 152 names: executable actions map correctly; non-executable/never
+  - all action names: executable actions map correctly; non-executable/never
     legal actions reject cleanly;
   - trailing indices 0-based -> 1-based; bounds checks;
   - hand actions: picks + forced cards order; `order` present/absent;

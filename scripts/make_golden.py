@@ -50,7 +50,7 @@ def make_straight_lut() -> np.ndarray:
     return lut
 
 
-def install_fake_antezero(antezero_repo: Path) -> None:
+def install_fake_antezero(antezero_repo: Path, n_actions: int) -> None:
     repo = antezero_repo.resolve()
     agent_src = repo / "agent" / "src"
     if not (agent_src / "antezero_agent" / "models" / "policy.py").is_file():
@@ -93,11 +93,15 @@ def install_fake_antezero(antezero_repo: Path) -> None:
     names += ["SKIP_PACK"] + [f"SELL_JOKER_{i}" for i in range(J)] + [f"SELL_CONS_{i}" for i in range(C)]
     names += [f"USE_CONS_{i}" for i in range(C)] + [f"JOKER_RIGHT_{i}" for i in range(J - 1)]
     names += [f"JOKER_FRONT_{i}" for i in range(J)] + [f"JOKER_BACK_{i}" for i in range(J)]
-    names += ["REORDER_JOKERS"] + play_hand_actions
+    # Action schema v2 appends REORDER_HAND to the actions and the selection verbs.
+    if n_actions not in (152, 153):
+        raise SystemExit(f"unknown action schema with {n_actions} actions")
+    v2 = ["REORDER_HAND"] if n_actions == 153 else []
+    names += ["REORDER_JOKERS"] + play_hand_actions + v2
     env.ACTIONS = names
     env.PLAY_HAND_ACTIONS = play_hand_actions
     env.SEL_VERBS = (["PLAY", "DISCARD"] + [f"USE_CONS_{i}" for i in range(10)]
-                     + [f"PICK_{i}" for i in range(8)] + ["REORDER_JOKERS"] + play_hand_actions)
+                     + [f"PICK_{i}" for i in range(8)] + ["REORDER_JOKERS"] + play_hand_actions + v2)
     env.N_SEL_VERBS = len(env.SEL_VERBS)
     env.SEL_FEATURES = tuple(["n_selected", "poker_hand", "level", "chips", "mult", "n_scoring",
                               "boss_disallows", "chips_needed"]
@@ -152,7 +156,8 @@ def main() -> None:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--logits", action="store_true")
     args = ap.parse_args()
-    install_fake_antezero(args.antezero_repo)
+    rows = [json.loads(line) for line in args.corpus.read_text().splitlines() if line.strip()]
+    install_fake_antezero(args.antezero_repo, len(rows[0]["mask"]))
 
     policy_mod = sys.modules["antezero_agent.models.policy"]
     Policy = policy_mod.Policy
@@ -167,15 +172,12 @@ def main() -> None:
 
     n = 0
     with args.out.open("w") as out_f:
-        for line in args.corpus.read_text().splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
+        for row in rows:
             obs = f32(row["obs"])
             sel = f32(row["sel"])
             x = torch.from_numpy(np.concatenate([obs, sel])[None, :])
             mask = torch.from_numpy(np.asarray(row["mask"], dtype=np.uint8).astype(bool)[None, :])
-            spec = torch.from_numpy(np.asarray(row["specs"], dtype=np.int32).reshape(32, 3)[None, :, :]).long()
+            spec = torch.from_numpy(np.asarray(row["specs"], dtype=np.int32).reshape(-1, 3)[None, :, :]).long()
             hctx = np.asarray(row["hctx"], dtype=np.int32)[None, :]
             hctx_t = torch.from_numpy(hctx).long()
             with torch.no_grad():

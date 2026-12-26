@@ -50,7 +50,8 @@ mismatched recommendation.
 - `vendor/antezero-sim`: upstream AnteZero simulator (pinned commit
   `4475dadcdebca50653143f1a6d8185f82c69ddc3`, MIT) with one added method,
   `BalEnv::from_game`, to build the exact 8,282-float observation from a live
-  state dump without taking an action.
+  state dump without taking an action, and the `REORDER_HAND` action
+  (`barlo-env-v2`), which only models of format `barlo-safetensors-v2` use.
 - `crates/barlo-core`:
   - state file watcher (lock/seq/stale/corrupt-retry/size-cap) and friendly
     observation decoder
@@ -67,7 +68,7 @@ mismatched recommendation.
     setup with backups/restore (no install choice; Error/Retry states, explicit
     uninstall opts out of auto-reinstall until Repair), health check, local
     rotating logs
-- `mod/barlo-client/`: Lovely-only Lua companion mod v0.2.0 (UI name: Client
+- `mod/barlo-client/`: Lovely-only Lua companion mod v0.3.0 (UI name: Client
   Bridge Mod; no Steamodded), read-only in Ask Barlo mode. Writes an atomic `barlo_state.json` wrapper at
   settled decision points; optional opt-in **Barlo plays** mode accepts bounded
   one-shot action commands from the client (`barlo_cmd.json`/`barlo_cmd_ack.json`)
@@ -95,7 +96,7 @@ mismatched recommendation.
   `format` fields and all three models download and load directly from it.
 - Real-game validation of the companion mod (Lovely + Balatro 1.0.1o) still
   needs a manual test on a machine with Balatro — see Phase 0 item 3 in
-  `PLAN.md`. Barlo plays (Client Bridge Mod 0.2.0) has unit/Lua/fake-channel tests
+  `PLAN.md`. Barlo plays (Client Bridge Mod 0.3.0) has unit/Lua/fake-channel tests
   but still needs the real-game autoplay checklist (`docs/AUTOPLAY_PLAN.md`).
 - Auto-update code/release workflow is implemented (`tauri-plugin-updater`,
   `plugins.updater`, signed updater artifacts + generated `latest.json`,

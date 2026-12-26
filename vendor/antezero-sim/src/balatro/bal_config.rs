@@ -63,12 +63,16 @@ pub struct BalConfig {
     pub reward_skip_deferred: bool,
     /// Subtracted from the reward of every step.
     pub step_cost: f32,
-    /// Subtracted from the reward of a joker reorder.
+    /// Subtracted from the reward of a reorder of the jokers or the hand.
     pub toggle_cost: f32,
     /// Mask [`ACT_REORDER_JOKERS`](super::ACT_REORDER_JOKERS) where the order
     /// of the jokers cannot change what the next action does (see
     /// `order_mask`).
     pub reorder_mask: bool,
+    /// Offer [`ACT_REORDER_HAND`](super::ACT_REORDER_HAND) where the order of
+    /// the held cards can change what a play does (see `order_mask`). Off,
+    /// the action is never legal: the rules of action schema v1.
+    pub hand_reorder: bool,
     /// Let a pack be skipped where the game refuses the skip (an Arcana or
     /// Spectral pack with an empty hand), which can leave no action at all:
     /// a softlock in the real game. Without it, a run that gets stuck there
@@ -132,6 +136,7 @@ impl Default for BalConfig {
             step_cost: 0.0,
             toggle_cost: 0.0,
             reorder_mask: false,
+            hand_reorder: false,
             disable_softlocks: false,
             hide_face_down: false,
             record: false,

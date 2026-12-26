@@ -1259,12 +1259,12 @@ fn action_capability_error(latest: Option<&Latest>) -> Option<String> {
     }
     if l.mod_version.is_none() || l.action_protocol.is_none() {
         return Some(
-            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.2.0 loads, then try Barlo plays."
+            "Balatro is still running an older Client Bridge Mod (not Lovely). Fully restart Balatro so Client Bridge Mod 0.3.0 loads, then try Barlo plays."
                 .into(),
         );
     }
     Some(
-        "Barlo plays needs Client Bridge Mod 0.2.0 or newer. Repair it in Setup, then fully restart Balatro."
+        "Barlo plays needs Client Bridge Mod 0.3.0 or newer. Repair it in Setup, then fully restart Balatro."
             .into(),
     )
 }
@@ -1273,16 +1273,16 @@ fn ensure_installed_actions(inner: &Inner, paths: &GamePaths) -> Result<(), Stri
     let health = mod_health(paths, &inner.data_dir);
     if !health.installed {
         return Err(
-            "Barlo plays needs the Client Bridge Mod v0.2.0 installed. Repair it in Setup.".into(),
+            "Barlo plays needs the Client Bridge Mod v0.3.0 installed. Repair it in Setup.".into(),
         );
     }
     match health.mod_version.as_deref() {
         Some(v) if mod_version_supports_actions(v) => Ok(()),
         Some(v) => Err(format!(
-            "Barlo plays needs Client Bridge Mod v0.2.0 installed (currently v{v}). Repair it in Setup."
+            "Barlo plays needs Client Bridge Mod v0.3.0 installed (currently v{v}). Repair it in Setup."
         )),
         None => Err(
-            "Barlo plays needs the Client Bridge Mod v0.2.0 installed. Repair it in Setup.".into(),
+            "Barlo plays needs the Client Bridge Mod v0.3.0 installed. Repair it in Setup.".into(),
         ),
     }
 }

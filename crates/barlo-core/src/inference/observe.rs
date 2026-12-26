@@ -1,8 +1,9 @@
 //! State dump -> AnteZero master observation (8,282 floats + 44 selection
 //! floats + legal mask + selection specs + hand context).
 //!
-//! We never re-derive the observation: the vendored upstream `sim` crate's
-//! `BalEnv::write_all_obs` produces it. The only patch to the vendored crate is
+//! We never re-derive the observation: the vendored `sim` crate's
+//! `BalEnv::write_all_obs` produces it. The vendored crate is the pinned
+//! upstream commit with the `barlo-env-v2` patch (the hand reorder) and
 //! `BalEnv::from_game`, which wraps a dumped `Game` without taking an action.
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use sim::balatro::{
 };
 use sim::game::Game;
 
+use super::actions::ActionSchema;
 use crate::{Error, Result};
 
 pub const OBS_LEN: usize = OBS_SIZE;
@@ -40,10 +42,48 @@ impl PolicyInput {
         x.extend_from_slice(&self.sel);
         x
     }
+
+    /// The action schema this input is laid out for: the one whose mask and
+    /// specs have exactly these lengths.
+    pub fn schema(&self) -> Result<ActionSchema> {
+        ActionSchema::ALL
+            .into_iter()
+            .find(|s| self.mask.len() == s.n_actions() && self.specs.len() == s.n_sel_verbs() * 3)
+            .ok_or_else(|| {
+                Error::Inference(format!(
+                    "action mask ({}) and selection specs ({}) match no supported action schema",
+                    self.mask.len(),
+                    self.specs.len()
+                ))
+            })
+    }
+
+    /// The input of the same decision for a model of action schema `schema`.
+    ///
+    /// The schemas are append-only and an added action changes nothing about
+    /// the others, so an older schema's input is this one without the actions
+    /// it does not have. An input cannot be made for a newer schema: the
+    /// legality of its added actions is not in it.
+    pub fn for_schema(&self, schema: ActionSchema) -> Result<PolicyInput> {
+        let own = self.schema()?;
+        if schema.n_actions() > own.n_actions() {
+            return Err(Error::Inference(format!(
+                "an input of action schema {} cannot be used for {}",
+                own.name(),
+                schema.name()
+            )));
+        }
+        let mut input = self.clone();
+        input.mask.truncate(schema.n_actions());
+        input.specs.truncate(schema.n_sel_verbs() * 3);
+        Ok(input)
+    }
 }
 
 /// The observation configuration used by published Barlo evaluation:
-/// hide face-down cards, no softlocks, no joker-reorder mask.
+/// hide face-down cards, no softlocks, no joker-reorder mask. The hand reorder
+/// is on (`barlo-env-v2`); [`PolicyInput::for_schema`] leaves it out for models
+/// of action schema v1.
 pub fn eval_config() -> BalConfig {
     BalConfig {
         max_steps: 3000,
@@ -51,6 +91,7 @@ pub fn eval_config() -> BalConfig {
         disable_softlocks: true,
         hide_face_down: true,
         reorder_mask: false,
+        hand_reorder: true,
         reward_win_log: true,
         reward_skip_deferred: true,
         reward_money: false,
@@ -129,7 +170,7 @@ pub fn is_forced(hctx: &[i32], slot: usize) -> bool {
 }
 
 /// Fingerprint of the policy input ignoring the order of cards in the hand.
-/// Rearranging hand cards does not change the decision problem, so the client
+/// Rearranging hand cards does not change which decision it is, so the client
 /// can reuse the previous recommendation (and only re-run on explicit refresh
 /// or when something else in the state changes).
 pub fn decision_fingerprint(input: &PolicyInput) -> String {
@@ -153,7 +194,7 @@ pub fn decision_fingerprint(input: &PolicyInput) -> String {
     if let Some(hand) = group("hand") {
         let end = hand.offset + hand.rows * hand.cols;
         if end <= words.len() {
-            let mut per_slot_elig = vec![0u32; hand.rows];
+            let mut per_slot_elig = vec![0u64; hand.rows];
             for v in 0..n_verbs {
                 if v == reorder_verb {
                     continue;
@@ -161,11 +202,11 @@ pub fn decision_fingerprint(input: &PolicyInput) -> String {
                 let mask = input.specs.get(v * 3 + 2).copied().unwrap_or(0) as u32;
                 for (slot, bits) in per_slot_elig.iter_mut().enumerate() {
                     if (mask >> slot) & 1 != 0 {
-                        *bits |= 1u32 << v;
+                        *bits |= 1u64 << v;
                     }
                 }
             }
-            let mut pairs: Vec<(Vec<u32>, i32, u32, usize)> = (0..hand.rows)
+            let mut pairs: Vec<(Vec<u32>, i32, u64, usize)> = (0..hand.rows)
                 .map(|r| {
                     let start = hand.offset + r * hand.cols;
                     let row = words[start..start + hand.cols].to_vec();

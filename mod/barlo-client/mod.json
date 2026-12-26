@@ -3,7 +3,7 @@
   "name": "Barlo Client",
   "author": ["nickzltk"],
   "description": "Companion mod for the Barlo desktop client. Writes the current game state to barlo_state.json in the save directory at settled decision points. Optional opt-in Barlo plays mode accepts bounded one-shot action commands from the client; never changes game rules or saves by itself.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "lovely_only": true,
   "loads_via": "lovely.toml",
   "license": "GPL-3.0-or-later",

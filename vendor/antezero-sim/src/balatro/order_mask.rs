@@ -16,10 +16,12 @@
 //! sums are exact in any order, which they are in every game played from a
 //! new run: far below 2^53. A state made by hand with larger or fractional
 //! values is outside the rule.
+//!
+//! [`held_order_may_matter`] is the same question about the cards held in hand.
 
 use super::MAX_PICKS;
 use crate::card::{Card, PlayingCard};
-use crate::data::{Edition, Enhancement, Joker, Rarity};
+use crate::data::{Edition, Enhancement, Joker, Rank, Rarity};
 use crate::game::{Game, State};
 use crate::joker::{BlindAct, Money, Op, OrderRole, Pass, Special, order_role};
 use crate::num;
@@ -115,6 +117,43 @@ fn brainstorm_could_copy(jokers: &[Card]) -> bool {
 /// effect there.
 fn brainstorm_could_copy_at_next_pack(tags: &Tags, jokers: &[Card]) -> bool {
     tags.blind_choice_pending() && has_special(jokers, Special::ActsAtPackOpen)
+}
+
+/// Whether the order of the cards held in hand may change what a play does:
+/// the rule that offers [`ACT_REORDER_HAND`](super::ACT_REORDER_HAND).
+///
+/// The held cards score from left to right. Shoot the Moon and Raised Fist
+/// add to the mult, Baron and Steel cards multiply it, so their order counts
+/// where both can happen; two multiplications by the same 1.5 commute.
+/// Raised Fist also picks the last of the lowest cards, which counts where
+/// two cards of one rank differ in what a play reads of a held card.
+///
+/// Reserved Parking rolls for each card alone, so an order changes its luck
+/// and not its odds.
+///
+/// Like the rule for jokers it errs toward "may matter", and it reads
+/// nothing of a face-down card: one may be any card.
+pub(super) fn held_order_may_matter(g: &Game) -> bool {
+    let (hand, jokers) = (&g.areas.hand.cards, &g.areas.jokers);
+    let owns = |j: Joker| jokers.iter().any(|c| c.core.face_down || joker_of(c) == j);
+    let any = |f: &dyn Fn(&PlayingCard) -> bool| hand.iter().any(|c| c.core.face_down || f(c));
+    let raised = owns(Joker::RaisedFist);
+    let adds = raised || (owns(Joker::ShootTheMoon) && any(&|c| c.has_rank(Rank::Queen)));
+    if hand.len() < 2 || !adds {
+        return false;
+    }
+    let multiplies = any(&|c| c.enhancement == Enhancement::Steel)
+        || (owns(Joker::Baron) && any(&|c| c.has_rank(Rank::King)));
+    let ties = || {
+        hand.iter().enumerate().any(|(i, a)| {
+            hand[i + 1..].iter().any(|b| {
+                a.core.face_down
+                    || b.core.face_down
+                    || (a.rank == b.rank && (a.core.debuff, a.seal) != (b.core.debuff, b.seal))
+            })
+        })
+    };
+    multiplies || (raised && ties())
 }
 
 /// The mult operations of one scoring pass.

@@ -534,17 +534,26 @@ recommendation is worse than an explicit "update Barlo" message.
   architecture + observation schema; eval/play results must record schema and
   simulator commit so different schemas are never compared as if equivalent.
 
-**Supported contract matrix (this client, v1.2.0):** formats
-`barlo-safetensors-v1` (policy v1 baseline) and `barlo-safetensors-v2`
-(config-driven policy v2, e.g. HL-Gauss `value_bins > 0` over `value_range`);
-arch `policy` v1/v2 (`d_model`/`layers`/`heads`, `deck_emb=true`, value head);
-runtimes `candle-policy-v1` / `candle-policy-v2` (legacy manifest aliases
-`candle`/`barlo-candle-v1` normalized to v1); obs schema `v1` (8,282 + 44
-floats); action schema `v1` (152 ids + 32 selection verbs); env schema `v1` /
-sim commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`; state `stateless`;
-required features none. Manifests without contract fields are accepted only
-as the explicit legacy v1 baseline; `barlo-safetensors-v2` requires an explicit
-`contract` block. Golden parity fixtures live at
+**Supported contract matrix (this client, v1.3.0):**
+- `barlo-safetensors-v1`: policy v1 baseline (scalar value head), actions v1
+  (152 ids + 32 selection verbs), env v1, runtime `candle-policy-v1`.
+- `barlo-safetensors-v2`: config-driven policy v2 (`d_model`/`layers`/`heads`,
+  `deck_emb=true`, scalar or HL-Gauss `value_bins`/`value_range` value head),
+  actions v1, env v1, runtime `candle-policy-v2`.
+- `barlo-safetensors-v3` (unreleased hand reorder): policy v1, actions v2
+  (153 ids + 33 selection verbs; v1 + append-only `REORDER_HAND`), env v2
+  (pinned AnteZero commit + `patches/antezero-env-v2.patch`), runtime
+  `candle-policy-v1`.
+- Obs schema v1 (8,282 + 44 floats); sim commit
+  `4475dadcdebca50653143f1a6d8185f82c69ddc3`; state stateless; required
+  features none. Manifests without contract fields are accepted only as the
+  explicit legacy v1 baseline; formats after v1 require an explicit `contract`
+  block. Golden parity fixtures live at
+  `tests/data/parity/<arch-id>-<arch-version>/obs-<obs-schema>[/actions-<action-schema>]/golden_fixture.jsonl`
+  (current: `policy-v1/obs-v1`, `policy-v1/obs-v1/actions-v2`, and
+  `policy-v2/obs-v1`). Community entries may carry optional
+  `author`/`author_url`/`source_url`/`license`/`attribution` provenance fields
+  (shown/credited in the UI).
 `tests/data/parity/<arch-id>-<arch-version>/obs-<obs-schema>/golden_fixture.jsonl`
 (current: `policy-v1/obs-v1` and `policy-v2/obs-v1`). Community entries may
 carry optional `author`/`author_url`/`source_url`/`license`/`attribution`

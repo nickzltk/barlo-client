@@ -25,23 +25,35 @@ fn f32_vec(b64: &str) -> Vec<f32> {
         .collect()
 }
 
-fn fixture_path_for_contract(arch_id: &str, arch_version: &str, obs_schema: &str) -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+/// `.../policy-v1/obs-v1/golden_fixture.jsonl`, with a folder `actions-v2`
+/// under the observation schema for the action schemas after v1.
+fn fixture_path_for_contract(
+    arch_id: &str,
+    arch_version: &str,
+    obs_schema: &str,
+    action_schema: &str,
+) -> PathBuf {
+    let mut path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/data/parity")
         .join(format!("{arch_id}-{arch_version}"))
-        .join(format!("obs-{obs_schema}"))
-        .join("golden_fixture.jsonl")
+        .join(format!("obs-{obs_schema}"));
+    if action_schema != "v1" {
+        path = path.join(format!("actions-{action_schema}"));
+    }
+    path.join("golden_fixture.jsonl")
 }
 
 #[test]
-fn parity_fixture_path_is_per_architecture_and_observation_schema() {
-    let v1 = fixture_path_for_contract("policy", "v1", "v1");
+fn parity_fixture_path_is_per_architecture_and_schemas() {
+    let v1 = fixture_path_for_contract("policy", "v1", "v1", "v1");
     assert!(v1.ends_with("tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl"));
-    let v2 = fixture_path_for_contract("policy", "v1", "v2");
+    let v2 = fixture_path_for_contract("policy", "v1", "v2", "v1");
     assert!(v2.ends_with("tests/data/parity/policy-v1/obs-v2/golden_fixture.jsonl"));
     assert_ne!(v1, v2);
+    let actions_v2 = fixture_path_for_contract("policy", "v1", "v1", "v2");
+    assert!(actions_v2.ends_with("policy-v1/obs-v1/actions-v2/golden_fixture.jsonl"));
     assert!(v1.is_file(), "v1 fixture must exist");
-    let policy_v2 = fixture_path_for_contract("policy", "v2", "v1");
+    let policy_v2 = fixture_path_for_contract("policy", "v2", "v1", "v1");
     assert!(policy_v2.ends_with("tests/data/parity/policy-v2/obs-v1/golden_fixture.jsonl"));
     assert!(policy_v2.is_file(), "policy v2 fixture must exist");
 }
@@ -62,13 +74,15 @@ fn golden_actions_and_picks_match_torch() {
         &manifest.arch.id,
         &manifest.arch.version,
         &manifest.obs_schema,
+        &manifest.action_schema,
     );
     assert!(
         fixture.is_file(),
-        "no golden parity fixture for arch {} {} / obs {} at {}",
+        "no golden parity fixture for arch {} {} / obs {} / actions {} at {}",
         manifest.arch.id,
         manifest.arch.version,
         manifest.obs_schema,
+        manifest.action_schema,
         fixture.display()
     );
     let text = std::fs::read_to_string(&fixture).expect("read golden fixture");

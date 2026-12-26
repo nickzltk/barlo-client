@@ -4,13 +4,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::actions::{N_ACTIONS, N_SEL_VERBS, action_names, sel_verbs};
+use super::actions::{N_ACTIONS, N_SEL_VERBS, action_names, is_reorder, sel_verbs};
 use super::decoder::{FriendlyAction, StateSummary, decode_action, decode_state};
-use super::observe::{OBS_LEN, PolicyInput, SEL_LEN, SPEC_LEN};
+use super::observe::{OBS_LEN, PolicyInput, SEL_LEN};
 use super::policy::{Policy, PolicyOutput};
 use crate::{Error, Result};
 
-/// The best non-joker-reorder action, shown alongside a meaningful joker
+/// The best action that is not a reorder, shown alongside a meaningful
 /// reorder recommendation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AlternateAction {
@@ -32,8 +32,8 @@ pub struct Recommendation {
     pub model_display_name: String,
     pub inference_ms: f64,
     pub illegal: bool,
-    /// Best action that is not a joker reorder, when the primary action is a
-    /// meaningful `REORDER_JOKERS`.
+    /// Best action that is not a reorder, when the primary action is a
+    /// meaningful `REORDER_JOKERS` or `REORDER_HAND`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate_action: Option<AlternateAction>,
 }
@@ -58,9 +58,9 @@ impl CandleEngine {
         &self.policy
     }
 
-    /// A `REORDER_JOKERS` action that leaves the jokers in their current order.
+    /// A reorder that leaves the jokers or the hand in their current order.
     fn is_noop_reorder(action: &FriendlyAction) -> bool {
-        action.action == "REORDER_JOKERS"
+        is_reorder(&action.action)
             && action
                 .order
                 .iter()
@@ -79,34 +79,38 @@ impl CandleEngine {
         validate_input(input)?;
         let t0 = std::time::Instant::now();
         let state = decode_state(input);
-        let mut out = self.predict(input)?;
-        let mut picks: Vec<i32> = out.picks_clean();
-        let mut action = decode_action(out.action, &picks, &state)?;
-        let mut alternate_action = None;
-        if action.action == "REORDER_JOKERS" {
-            let noop = Self::is_noop_reorder(&action);
-            let mut masked = input.clone();
-            if let Some(bit) = masked.mask.get_mut(out.action) {
-                *bit = 0;
+        let mut input = input.for_schema(self.policy.schema())?;
+        let decide = |input: &PolicyInput| -> Result<(PolicyOutput, Vec<i32>, FriendlyAction)> {
+            let out = self.predict(input)?;
+            let picks = out.picks_clean();
+            let action = decode_action(out.action, &picks, &state)?;
+            Ok((out, picks, action))
+        };
+        let (mut out, mut picks, mut action) = decide(&input)?;
+        // Never show a reorder into the current order: take the best action
+        // without it.
+        while Self::is_noop_reorder(&action) {
+            input.mask[out.action] = 0;
+            if input.mask.iter().all(|&m| m == 0) {
+                break;
             }
-            if masked.mask.iter().any(|&m| m != 0) {
-                let next = self.predict(&masked)?;
-                let next_picks = next.picks_clean();
-                let next_action = decode_action(next.action, &next_picks, &state)?;
-                if noop {
-                    // Never show an identity joker reorder: promote the best
-                    // non-reorder action to primary.
-                    out = next;
-                    picks = next_picks;
-                    action = next_action;
-                } else {
-                    alternate_action = Some(AlternateAction {
-                        action_index: next.action,
-                        action: next_action,
-                        confidence: next.action_prob,
-                        value: next.value,
-                    });
+            (out, picks, action) = decide(&input)?;
+        }
+        let mut alternate_action = None;
+        if is_reorder(&action.action) && !Self::is_noop_reorder(&action) {
+            for (bit, name) in input.mask.iter_mut().zip(self.policy.action_names()) {
+                if is_reorder(name) {
+                    *bit = 0;
                 }
+            }
+            if input.mask.iter().any(|&m| m != 0) {
+                let (next, _, next_action) = decide(&input)?;
+                alternate_action = Some(AlternateAction {
+                    action_index: next.action,
+                    action: next_action,
+                    confidence: next.action_prob,
+                    value: next.value,
+                });
             }
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -129,12 +133,12 @@ impl CandleEngine {
 
 impl InferenceEngine for CandleEngine {
     fn predict(&self, input: &PolicyInput) -> Result<PolicyOutput> {
-        self.policy.predict(input)
+        self.policy
+            .predict(&input.for_schema(self.policy.schema())?)
     }
 }
 
-/// Validate the static action/selection schema against this client's decoder.
-/// A mismatch means the model/input contract is not action-schema v1.
+/// Validate this client's newest action schema against the simulator.
 pub fn validate_action_schema() -> Result<()> {
     use std::collections::HashSet;
     use std::sync::OnceLock;
@@ -175,6 +179,7 @@ pub fn validate_action_schema() -> Result<()> {
             (sim::balatro::ACT_SKIP_PACK, "SKIP_PACK"),
             (sim::balatro::ACT_REORDER_JOKERS, "REORDER_JOKERS"),
             (sim::balatro::ACT_PLAY_HAND, "PLAY_FLUSH_FIVE"),
+            (sim::balatro::ACT_REORDER_HAND, "REORDER_HAND"),
         ] {
             if names.get(index).map(String::as_str) != Some(expected) {
                 return Some(format!(
@@ -183,10 +188,7 @@ pub fn validate_action_schema() -> Result<()> {
                 ));
             }
         }
-        if OBS_LEN != sim::balatro::OBS_SIZE
-            || SEL_LEN != sim::balatro::SEL_F
-            || SPEC_LEN != sim::balatro::N_SEL_VERBS * 3
-        {
+        if OBS_LEN != sim::balatro::OBS_SIZE || SEL_LEN != sim::balatro::SEL_F {
             return Some(
                 "observation/selection schema constants disagree with the simulator".into(),
             );
@@ -216,18 +218,7 @@ pub fn validate_input(input: &PolicyInput) -> Result<()> {
             input.sel.len()
         )));
     }
-    if input.mask.len() != N_ACTIONS {
-        return Err(Error::Inference(format!(
-            "mask has {} entries, expected {N_ACTIONS}",
-            input.mask.len()
-        )));
-    }
-    if input.specs.len() != SPEC_LEN {
-        return Err(Error::Inference(format!(
-            "specs has {} entries, expected {SPEC_LEN}",
-            input.specs.len()
-        )));
-    }
+    let schema = input.schema()?;
     if input.hctx.len() != sim::balatro::HS_CTX {
         return Err(Error::Inference(format!(
             "hctx has {} entries, expected {}",
@@ -253,7 +244,7 @@ pub fn validate_input(input: &PolicyInput) -> Result<()> {
     if !input.mask.iter().any(|&m| m != 0) {
         return Err(Error::Inference("action mask has no legal actions".into()));
     }
-    for v in 0..N_SEL_VERBS {
+    for v in 0..schema.n_sel_verbs() {
         let lo = input.specs[v * 3];
         let hi = input.specs[v * 3 + 1];
         let elig = input.specs[v * 3 + 2];

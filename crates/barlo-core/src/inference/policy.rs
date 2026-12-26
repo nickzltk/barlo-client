@@ -12,7 +12,7 @@ use candle_core::{Device, Tensor};
 use serde::Deserialize;
 use sim::balatro::{HCTX_FORCED, OBS_GROUPS};
 
-use super::actions::{action_names, sel_verbs, verb_targets};
+use super::actions::{ActionSchema, action_names, sel_verbs, verb_targets};
 use super::hand_select::{self, HandMasker, MAX_HAND};
 use super::ids::center_id;
 use super::observe::{PolicyInput, group};
@@ -24,8 +24,6 @@ const N_BLIND: i64 = 31;
 const N_TAG: i64 = 25;
 const N_CARD_FEATURES: usize = 39;
 const N_SEL: usize = 44;
-const N_SEL_VERBS: usize = 32;
-const N_ACTIONS: usize = 152;
 const CARD_GROUPS: [(&str, usize); 7] = [
     ("hand", 24),
     ("jokers", 20),
@@ -130,6 +128,7 @@ impl Embs {
 
 pub struct Policy {
     cfg: ModelConfig,
+    schema: ActionSchema,
     d_model: usize,
     device: Device,
     weights: HashMap<String, Tensor>,
@@ -203,6 +202,7 @@ fn expected_tensor_shapes(
     n_deck_hist: usize,
     n_glob: usize,
     n_ctx: usize,
+    n_sel_verbs: usize,
 ) -> Result<HashMap<String, Vec<usize>>> {
     let d = cfg.d_model;
     let v_out = if cfg.value_bins > 0 {
@@ -250,7 +250,7 @@ fn expected_tensor_shapes(
         ("v.0.bias", vec![d]),
         ("v.2.weight", vec![v_out, d]),
         ("v.2.bias", vec![v_out]),
-        ("sel_verb.weight", vec![32, d]),
+        ("sel_verb.weight", vec![n_sel_verbs, d]),
         ("sel_q.0.weight", vec![d, 2 * d]),
         ("sel_q.0.bias", vec![d]),
         ("sel_q.2.weight", vec![d, d]),
@@ -307,20 +307,26 @@ impl Policy {
         safetensors_bytes: &[u8],
     ) -> Result<Self> {
         manifest.validate_safetensors(safetensors_bytes)?;
+        let schema = ActionSchema::from_name(&manifest.action_schema).ok_or_else(|| {
+            Error::Inference(format!(
+                "unsupported action schema {} — update Barlo Client",
+                manifest.action_schema
+            ))
+        })?;
         match (manifest.arch.id.as_str(), manifest.arch.version.as_str()) {
-            ("policy", "v1" | "v2") => Self::from_parts_inner(cfg, safetensors_bytes),
+            ("policy", "v1" | "v2") => Self::from_parts(cfg, schema, safetensors_bytes),
             (id, version) => Err(Error::Inference(format!(
                 "unsupported model arch {id} {version} — update Barlo Client"
             ))),
         }
     }
 
-    /// Load from an already parsed config and safetensors bytes.
-    pub fn from_parts(cfg: ModelConfig, safetensors_bytes: &[u8]) -> Result<Self> {
-        Self::from_parts_inner(cfg, safetensors_bytes)
-    }
-
-    fn from_parts_inner(cfg: ModelConfig, safetensors_bytes: &[u8]) -> Result<Self> {
+    /// Load from an already parsed config, action schema and safetensors bytes.
+    pub fn from_parts(
+        cfg: ModelConfig,
+        schema: ActionSchema,
+        safetensors_bytes: &[u8],
+    ) -> Result<Self> {
         if cfg.arch != "policy" {
             return Err(Error::Inference(format!(
                 "unsupported model arch: {} — update Barlo Client",
@@ -382,7 +388,11 @@ impl Policy {
                     }
                 })
                 .collect();
-            Some((0..bins).map(|i| (edges[i] + edges[i + 1]) * 0.5).collect())
+            Some(
+                (0..bins)
+                    .map(|i| (edges[i] + edges[i + 1]) * 0.5)
+                    .collect(),
+            )
         } else {
             None
         };
@@ -450,8 +460,6 @@ impl Policy {
         let (blind_tags_off, _, _) = grp("blind_tags")?;
         let (round_ctx_off, _, n_ctx) = grp("round_ctx")?;
         let n_sel = N_SEL;
-        let n_sel_verbs_total = N_SEL_VERBS;
-        let _ = n_sel_verbs_total;
 
         let mut tok_off: HashMap<&'static str, usize> = HashMap::new();
         let mut off = 4usize;
@@ -467,13 +475,16 @@ impl Policy {
         }
 
         // Action table.
-        let action_names = self_actions();
-        let sel_verbs = self_sel_verbs();
-        let mut action_verb = vec![-1i64; N_ACTIONS];
-        let mut action_aslot = vec![0usize; N_ACTIONS];
-        let mut action_is_card = vec![false; N_ACTIONS];
-        let mut action_tok_orig = vec![0usize; N_ACTIONS];
-        let mut action_glob_idx = vec![-1i64; N_ACTIONS];
+        let mut action_names = action_names();
+        action_names.truncate(schema.n_actions());
+        let mut sel_verbs = sel_verbs();
+        sel_verbs.truncate(schema.n_sel_verbs());
+        let (n_actions, n_sel_verbs) = (action_names.len(), sel_verbs.len());
+        let mut action_verb = vec![-1i64; n_actions];
+        let mut action_aslot = vec![0usize; n_actions];
+        let mut action_is_card = vec![false; n_actions];
+        let mut action_tok_orig = vec![0usize; n_actions];
+        let mut action_glob_idx = vec![-1i64; n_actions];
         let mut n_glob = 0usize;
         for (ai, name) in action_names.iter().enumerate() {
             for (v, (prefix, group)) in VERBS.iter().enumerate() {
@@ -494,14 +505,14 @@ impl Policy {
                 n_glob += 1;
             }
         }
-        let mut sel_vmap = vec![-1i64; N_ACTIONS];
+        let mut sel_vmap = vec![-1i64; n_actions];
         for (v, name) in sel_verbs.iter().enumerate() {
             if let Some(ai) = action_names.iter().position(|a| a == name) {
                 sel_vmap[ai] = v as i64;
             }
         }
         let (ht, he) = verb_targets(&sel_verbs);
-        let mut sel_vtok = vec![0usize; N_SEL_VERBS];
+        let mut sel_vtok = vec![0usize; n_sel_verbs];
         for (v, name) in sel_verbs.iter().enumerate() {
             if let Some(rest) = name.strip_prefix("USE_CONS_") {
                 if let Ok(i) = rest.parse::<usize>() {
@@ -576,7 +587,8 @@ impl Policy {
         let n_deck_hist = 16 * 6 + (N_CENTER as usize + 1) + 6 + 6 + 2;
 
         // Validate every tensor shape derived from the validated config.
-        let expected = expected_tensor_shapes(&cfg, n_glob_in, n_deck_hist, n_glob, n_ctx)?;
+        let expected =
+            expected_tensor_shapes(&cfg, n_glob_in, n_deck_hist, n_glob, n_ctx, n_sel_verbs)?;
         for (name, shape) in &expected {
             let dims = weights
                 .get(name)
@@ -600,6 +612,7 @@ impl Policy {
 
         Ok(Self {
             cfg,
+            schema,
             d_model,
             device,
             weights,
@@ -645,6 +658,11 @@ impl Policy {
 
     pub fn config(&self) -> &ModelConfig {
         &self.cfg
+    }
+
+    /// The action schema the weights were trained with.
+    pub fn schema(&self) -> ActionSchema {
+        self.schema
     }
 
     pub fn action_names(&self) -> &[String] {
@@ -711,15 +729,24 @@ impl Policy {
     /// Run the transformer + heads + greedy card picker on one decision.
     pub fn predict(&self, input: &PolicyInput) -> Result<PolicyOutput> {
         super::engine::validate_input(input)?;
+        let schema = input.schema()?;
+        if schema != self.schema {
+            return Err(Error::Inference(format!(
+                "input built for action schema {} but the model uses {}",
+                schema.name(),
+                self.schema.name()
+            )));
+        }
+        let n_actions = self.action_names.len();
         let x = input.x();
         let fwd = self.forward(&x)?;
 
         // Greedy action with the masked distribution.
         let mask_bool: Vec<bool> = input.mask.iter().map(|&m| m != 0).collect();
-        let m_jm: Vec<bool> = (0..N_ACTIONS)
+        let m_jm: Vec<bool> = (0..n_actions)
             .map(|a| mask_bool[a] && self.jmove_mask[a])
             .collect();
-        let m_other: Vec<bool> = (0..N_ACTIONS)
+        let m_other: Vec<bool> = (0..n_actions)
             .map(|a| mask_bool[a] && !self.jmove_mask[a])
             .collect();
         let any_jm = m_jm.iter().any(|&b| b);
@@ -732,9 +759,9 @@ impl Policy {
         )?[0];
         let gate_l = if any_jm { gate } else { -1e9 };
 
-        // lp_top over [other logits (152), gate]
+        // lp_top over [other logits, gate]
         let mut top_logits = fwd.logits.clone();
-        for a in 0..N_ACTIONS {
+        for a in 0..n_actions {
             if !m_other[a] {
                 top_logits[a] = -1e9;
             }
@@ -745,10 +772,10 @@ impl Policy {
         let lp_top = log_softmax_masked(&top_logits, &top_allowed);
         let lp_sub = log_softmax_masked(&fwd.logits, &m_jm);
 
-        let mut combined = vec![-1e9f32; N_ACTIONS];
-        for a in 0..N_ACTIONS {
+        let mut combined = vec![-1e9f32; n_actions];
+        for a in 0..n_actions {
             let v = if self.jmove_mask[a] {
-                lp_top[N_ACTIONS] + lp_sub[a]
+                lp_top[n_actions] + lp_sub[a]
             } else {
                 lp_top[a]
             };
@@ -1088,8 +1115,8 @@ impl Policy {
             self.linear_slice_vec(&h_vec, l, d, "verb_head.weight", Some("verb_head.bias"))?;
         let glob_logits =
             self.linear_slice_vec(&ro, 1, d, "glob_head.weight", Some("glob_head.bias"))?;
-        let mut logits = vec![0.0f32; N_ACTIONS];
-        for a in 0..N_ACTIONS {
+        let mut logits = vec![0.0f32; self.action_names.len()];
+        for a in 0..logits.len() {
             let v = self.action_verb[a];
             if v >= 0 && self.action_is_card[a] {
                 let tok_seq = orig_to_seq[self.action_tok_orig[a]];
@@ -1117,7 +1144,10 @@ impl Policy {
                     centers.len()
                 )));
             }
-            let max = v_vec.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let max = v_vec
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
             let mut sum = 0.0f32;
             let mut weighted = 0.0f32;
             for (&logit, &center) in v_vec.iter().zip(centers) {
@@ -1143,8 +1173,8 @@ impl Policy {
         for i in 0..20 {
             joker_h.extend_from_slice(row_of(self.tok_off["jokers"] + i));
         }
-        let mut sel_h = Vec::with_capacity(N_SEL_VERBS * d);
-        for &orig in self.sel_vtok.iter().take(N_SEL_VERBS) {
+        let mut sel_h = Vec::with_capacity(self.sel_vtok.len() * d);
+        for &orig in &self.sel_vtok {
             sel_h.extend_from_slice(row_of(orig));
         }
 
@@ -1241,7 +1271,7 @@ impl Policy {
         hctx: &[i32],
     ) -> Result<Vec<i32>> {
         let d = self.d_model;
-        let active = verb < N_SEL_VERBS && hi >= 0;
+        let active = hi >= 0;
         let vh = &sel_h[verb * d..(verb + 1) * d];
 
         // q0 = sel_q(cat([vh, sel_verb(verb)]))
@@ -1283,7 +1313,7 @@ impl Policy {
         for (i, cell) in ok.iter_mut().enumerate() {
             *cell = ((elig >> i) & 1) != 0;
         }
-        let use_he = verb < N_SEL_VERBS && self.sel_he[verb];
+        let use_he = self.sel_he[verb];
         let scale = (d as f32).powf(-0.5);
 
         let prep = hand_select::prep_hand_info(
@@ -1396,13 +1426,6 @@ fn add_slice(dst: &mut [f32], src: &[f32]) {
     }
 }
 
-fn self_actions() -> Vec<String> {
-    action_names()
-}
-fn self_sel_verbs() -> Vec<String> {
-    sel_verbs()
-}
-
 #[allow(dead_code)]
 fn _unused(_: &PolicyInput) {}
 
@@ -1440,8 +1463,14 @@ mod tests {
         }
     }
 
-    fn tiny_tensors(cfg: &ModelConfig) -> Vec<u8> {
-        let shapes = expected_tensor_shapes(cfg, 162, 411, 21, 79).unwrap();
+    fn tiny_shapes(cfg: &ModelConfig, schema: ActionSchema) -> HashMap<String, Vec<usize>> {
+        // 131 of the actions choose a card, the others are global.
+        let (n_glob, n_verbs) = (schema.n_actions() - 131, schema.n_sel_verbs());
+        expected_tensor_shapes(cfg, 162, 411, n_glob, 79, n_verbs).unwrap()
+    }
+
+    fn tiny_tensors(cfg: &ModelConfig, schema: ActionSchema) -> Vec<u8> {
+        let shapes = tiny_shapes(cfg, schema);
         let mut raw: Vec<(String, Vec<u8>)> = shapes
             .into_iter()
             .map(|(name, shape)| {
@@ -1455,7 +1484,7 @@ mod tests {
             })
             .collect();
         raw.sort_by(|a, b| a.0.cmp(&b.0));
-        let shapes = expected_tensor_shapes(cfg, 162, 411, 21, 79).unwrap();
+        let shapes = tiny_shapes(cfg, schema);
         let views: Vec<(String, safetensors::tensor::TensorView<'_>)> = raw
             .iter()
             .map(|(name, bytes)| {
@@ -1474,7 +1503,7 @@ mod tests {
     fn rejects_invalid_configs_fail_closed() {
         let mut cfg = base_config();
         cfg.d_model = 385;
-        let err = Policy::from_parts(cfg, &[])
+        let err = Policy::from_parts(cfg, ActionSchema::V1, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
@@ -1482,7 +1511,7 @@ mod tests {
 
         let mut cfg = base_config();
         cfg.d_model = 0;
-        let err = Policy::from_parts(cfg, &[])
+        let err = Policy::from_parts(cfg, ActionSchema::V1, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
@@ -1490,7 +1519,7 @@ mod tests {
 
         let mut cfg = base_config();
         cfg.deck_emb = false;
-        let err = Policy::from_parts(cfg, &[])
+        let err = Policy::from_parts(cfg, ActionSchema::V1, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
@@ -1499,7 +1528,7 @@ mod tests {
         let mut cfg = base_config();
         cfg.value_bins = 3;
         cfg.value_range = None;
-        let err = Policy::from_parts(cfg, &[])
+        let err = Policy::from_parts(cfg, ActionSchema::V1, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
@@ -1507,7 +1536,7 @@ mod tests {
 
         let mut cfg = base_config();
         cfg.value_bins = -1;
-        let err = Policy::from_parts(cfg, &[])
+        let err = Policy::from_parts(cfg, ActionSchema::V1, &[])
             .err()
             .expect("config must be rejected")
             .to_string();
@@ -1515,73 +1544,22 @@ mod tests {
     }
 
     #[test]
-    fn loads_and_runs_tiny_config_driven_model() {
-        let cfg = tiny_config();
-        let bytes = tiny_tensors(&cfg);
-        let policy = Policy::from_parts(cfg.clone(), &bytes).expect("tiny model loads");
-        assert_eq!(policy.config().d_model, 16);
-        assert_eq!(policy.config().layers, 1);
-        assert_eq!(policy.config().heads, 2);
-
-        let mut mask = vec![0u8; N_ACTIONS];
-        mask[sim::balatro::ACT_SELECT_BLIND] = 1;
-        let input = PolicyInput {
-            obs: vec![0.0; sim::balatro::OBS_SIZE],
-            sel: vec![0.0; sim::balatro::SEL_F],
-            mask,
-            specs: [0, -1, 0].repeat(N_SEL_VERBS),
-            hctx: vec![0; sim::balatro::HS_CTX],
-            reorder_may_matter: false,
-        };
-        let out = policy.predict(&input).expect("tiny model predicts");
-        assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);
-        assert_eq!(out.logits.len(), N_ACTIONS);
-        assert!(out.value.is_finite());
-        assert!(out.action_prob > 0.0 && out.action_prob <= 1.0);
-    }
-
-    #[test]
     fn loads_and_runs_tiny_hl_gauss_value_head() {
         let mut cfg = tiny_config();
         cfg.value_bins = 4;
         cfg.value_range = Some(vec![-2.0, 78.0]);
-        let bytes = tiny_tensors(&cfg);
-        let policy = Policy::from_parts(cfg, &bytes).expect("tiny HL-Gauss model loads");
-        let mut mask = vec![0u8; N_ACTIONS];
-        mask[sim::balatro::ACT_SELECT_BLIND] = 1;
-        let input = PolicyInput {
-            obs: vec![0.0; sim::balatro::OBS_SIZE],
-            sel: vec![0.0; sim::balatro::SEL_F],
-            mask,
-            specs: [0, -1, 0].repeat(N_SEL_VERBS),
-            hctx: vec![0; sim::balatro::HS_CTX],
-            reorder_may_matter: false,
-        };
+        let bytes = tiny_tensors(&cfg, ActionSchema::V1);
+        let policy = Policy::from_parts(cfg, ActionSchema::V1, &bytes)
+            .expect("tiny HL-Gauss model loads");
+        let input = blank_input(ActionSchema::V1);
         let out = policy.predict(&input).expect("HL-Gauss model predicts");
         assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);
         assert!(out.value.is_finite());
         assert!((-2.0..=78.0).contains(&out.value));
     }
 
-    #[test]
-    fn tiny_config_matches_torch_reference() {
-        // Reference generated by the upstream AnteZero torch Policy with the
-        // same d=16/layers=1/heads=2 config and deterministic weight formula on
-        // the first row of the committed v1 golden fixture.
+    fn fixture_input(row: &serde_json::Value) -> PolicyInput {
         use base64::Engine as _;
-        let cfg = tiny_config();
-        let bytes = tiny_tensors(&cfg);
-        let policy = Policy::from_parts(cfg, &bytes).expect("tiny model loads");
-        let line = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl"),
-        )
-        .expect("read golden fixture")
-        .lines()
-        .next()
-        .expect("first fixture row")
-        .to_string();
-        let row: serde_json::Value = serde_json::from_str(&line).expect("fixture json");
         let f32_vec = |b64: &str| -> Vec<f32> {
             base64::engine::general_purpose::STANDARD
                 .decode(b64)
@@ -1592,7 +1570,7 @@ mod tests {
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect()
         };
-        let input = PolicyInput {
+        PolicyInput {
             obs: f32_vec(row["obs"].as_str().unwrap()),
             sel: f32_vec(row["sel"].as_str().unwrap()),
             mask: row["mask"]
@@ -1614,7 +1592,101 @@ mod tests {
                 .map(|v| v.as_i64().unwrap() as i32)
                 .collect(),
             reorder_may_matter: false,
-        };
+        }
+    }
+
+    fn blank_input(schema: ActionSchema) -> PolicyInput {
+        let mut mask = vec![0u8; schema.n_actions()];
+        mask[sim::balatro::ACT_SELECT_BLIND] = 1;
+        PolicyInput {
+            obs: vec![0.0; sim::balatro::OBS_SIZE],
+            sel: vec![0.0; sim::balatro::SEL_F],
+            mask,
+            specs: [0, -1, 0].repeat(schema.n_sel_verbs()),
+            hctx: vec![0; sim::balatro::HS_CTX],
+            reorder_may_matter: false,
+        }
+    }
+
+    #[test]
+    fn loads_and_runs_tiny_config_driven_model_of_every_action_schema() {
+        let cfg = tiny_config();
+        for schema in ActionSchema::ALL {
+            let bytes = tiny_tensors(&cfg, schema);
+            let policy = Policy::from_parts(cfg.clone(), schema, &bytes).expect("tiny model loads");
+            assert_eq!(policy.config().d_model, 16);
+            assert_eq!(policy.config().layers, 1);
+            assert_eq!(policy.config().heads, 2);
+            assert_eq!(policy.schema(), schema);
+            assert_eq!(policy.action_names().len(), schema.n_actions());
+
+            let out = policy
+                .predict(&blank_input(schema))
+                .expect("tiny model predicts");
+            assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);
+            assert_eq!(out.logits.len(), schema.n_actions());
+            assert!(out.value.is_finite());
+            assert!(out.action_prob > 0.0 && out.action_prob <= 1.0);
+
+            for other in ActionSchema::ALL.into_iter().filter(|&o| o != schema) {
+                let err = policy.predict(&blank_input(other)).unwrap_err().to_string();
+                assert!(err.contains("action schema"), "{err}");
+                let err = Policy::from_parts(cfg.clone(), other, &bytes)
+                    .err()
+                    .expect("weights of another action schema must fail")
+                    .to_string();
+                assert!(err.contains("has shape"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn hand_reorder_matches_torch_reference() {
+        // First hands where REORDER_HAND is legal. Reference: the torch Policy
+        // of action schema v2 with the weights of `tiny_tensors`, once with the
+        // full mask and once with REORDER_HAND as the only legal action.
+        let cfg = tiny_config();
+        let bytes = tiny_tensors(&cfg, ActionSchema::V2);
+        let policy = Policy::from_parts(cfg, ActionSchema::V2, &bytes).expect("tiny model loads");
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/parity/policy-v1/obs-v1/actions-v2/tiny_reference.jsonl"),
+        )
+        .expect("read the reference");
+        let mut reordered = 0;
+        for line in text.lines() {
+            let row: serde_json::Value = serde_json::from_str(line).expect("fixture json");
+            let input = fixture_input(&row);
+            assert_eq!(input.schema().unwrap(), ActionSchema::V2);
+            let out = policy.predict(&input).expect("tiny model predicts");
+            assert_eq!(out.action as u64, row["ref_action"].as_u64().unwrap());
+            assert_eq!(serde_json::json!(out.picks_clean()), row["ref_picks"]);
+            let value = row["ref_value"].as_f64().unwrap() as f32;
+            assert!((out.value - value).abs() < 1e-3, "value {}", out.value);
+            reordered += usize::from(out.action == sim::balatro::ACT_REORDER_HAND);
+        }
+        assert!(reordered >= 4, "only {reordered} hand reorders");
+    }
+
+    #[test]
+    fn tiny_config_matches_torch_reference() {
+        // Reference generated by the upstream AnteZero torch Policy with the
+        // same d=16/layers=1/heads=2 config and deterministic weight formula on
+        // the first row of the committed v1 golden fixture.
+        let cfg = tiny_config();
+        let bytes = tiny_tensors(&cfg, ActionSchema::V1);
+        let policy = Policy::from_parts(cfg, ActionSchema::V1, &bytes).expect("tiny model loads");
+        let line = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/parity/policy-v1/obs-v1/golden_fixture.jsonl"),
+        )
+        .expect("read golden fixture")
+        .lines()
+        .next()
+        .expect("first fixture row")
+        .to_string();
+        let row: serde_json::Value = serde_json::from_str(&line).expect("fixture json");
+        let input = fixture_input(&row);
         let out = policy.predict(&input).expect("tiny model predicts");
         assert_eq!(out.action, 3);
         assert_eq!(out.picks_clean(), Vec::<i32>::new());
@@ -1628,7 +1700,7 @@ mod tests {
     #[test]
     fn rejects_tiny_model_with_wrong_tensor_shape() {
         let cfg = tiny_config();
-        let shapes = expected_tensor_shapes(&cfg, 162, 411, 21, 79).unwrap();
+        let shapes = tiny_shapes(&cfg, ActionSchema::V1);
         let mut raw: Vec<(String, Vec<u8>)> = shapes
             .iter()
             .map(|(name, shape)| {
@@ -1656,7 +1728,7 @@ mod tests {
             })
             .collect();
         let bytes = safetensors::serialize(views, None).unwrap();
-        let err = Policy::from_parts(cfg, &bytes)
+        let err = Policy::from_parts(cfg, ActionSchema::V1, &bytes)
             .err()
             .expect("wrong shape must fail")
             .to_string();

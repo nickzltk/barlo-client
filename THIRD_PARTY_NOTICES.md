@@ -14,7 +14,8 @@ Used by Barlo Client:
 - `vendor/antezero-sim/` is the upstream `sim/` crate vendored verbatim except
   for a small additive method `BalEnv::from_game` (and standalone packaging in
   `Cargo.toml`), so the client can read the exact 8,282-float observation from a
-  live state dump. The upstream commit is recorded in
+  live state dump, and the `barlo-env-v2` patch (`REORDER_HAND`,
+  `patches/antezero-env-v2.patch` in the `barlo` repo). The upstream commit is recorded in
   `vendor/antezero-sim/UPSTREAM_COMMIT`.
 - `mod/barlo-client/src/state.lua` and `mod/barlo-client/src/json.lua` are
   adapted from upstream `mod/src/state.lua` and `mod/src/json.lua` into a

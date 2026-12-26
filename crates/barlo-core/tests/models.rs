@@ -92,6 +92,27 @@ fn live_registry_downloads_all_models_and_loads_candle() {
     }
 }
 
+/// The contract block that barlo's exporter writes for a format.
+fn contract_block(format: &str) -> serde_json::Value {
+    let (action, env, arch, runtime) = match format {
+        "barlo-safetensors-v1" => ("barlo-actions-v1", "barlo-env-v1", 1, "candle-policy-v1"),
+        "barlo-safetensors-v2" => ("barlo-actions-v1", "barlo-env-v1", 2, "candle-policy-v2"),
+        "barlo-safetensors-v3" => ("barlo-actions-v2", "barlo-env-v2", 1, "candle-policy-v1"),
+        other => panic!("unknown format {other}"),
+    };
+    serde_json::json!({
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": action,
+        "env_schema": env,
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {"id": "policy", "version": arch},
+        "runtime": runtime,
+        "state": {"kind": "stateless"},
+        "required_features": [],
+        "optional_features": []
+    })
+}
+
 #[test]
 fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
     // Legacy v1 entry (no mirrored contract fields) stays downloadable.
@@ -102,7 +123,7 @@ fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
     // Old-client gates: format bump and min_client_version bump.
     let new_format = sample_registry(1, "rev1", true).replace(
         "\"format\":\"barlo-safetensors-v1\"",
-        "\"format\":\"barlo-safetensors-v2\"",
+        "\"format\":\"barlo-safetensors-v3\"",
     );
     let reg = parse_registry(&new_format).unwrap();
     let reason = reg
@@ -163,6 +184,32 @@ fn compatibility_gates_reject_incompatible_models_and_accept_legacy_v1() {
         assert!(reason.contains("update Barlo Client"), "{reason}");
     }
 
+    // The registry mirrors the manifest's contract block. Formats after v1
+    // require it, and each format accepts only its own contract.
+    let formats = ["barlo-safetensors-v1", "barlo-safetensors-v2", "barlo-safetensors-v3"];
+    let blocks: Vec<_> = formats.iter().map(|f| contract_block(f)).collect();
+    for (i, format) in formats.iter().enumerate() {
+        for (j, block) in blocks.iter().enumerate() {
+            let mut reg = parse_registry(&sample_registry(1, "rev1", true)).unwrap();
+            let entry = reg.models.get_mut("barlo-green").unwrap();
+            entry.format = Some((*format).into());
+            entry.contract = Some(block.clone());
+            assert_eq!(
+                entry.is_downloadable(),
+                i == j,
+                "{format} with block {j}: {:?}",
+                entry.unavailable_reason()
+            );
+        }
+        if *format != "barlo-safetensors-v1" {
+            let mut reg = parse_registry(&sample_registry(1, "rev1", true)).unwrap();
+            let entry = reg.models.get_mut("barlo-green").unwrap();
+            entry.format = Some((*format).into());
+            entry.contract = None;
+            assert!(!entry.is_downloadable());
+        }
+    }
+
     // Download refuses an incompatible entry before any network access.
     let dir = tempfile::tempdir().unwrap();
     let store = ModelStore::new(dir.path().join("appdata"));
@@ -183,7 +230,7 @@ fn update_tracker_does_not_notify_incompatible_revisions() {
     let rev2 = sample_registry(1, "rev2", true);
     let incompatible = parse_registry(&rev2.replace(
         "\"format\":\"barlo-safetensors-v1\"",
-        "\"format\":\"barlo-safetensors-v2\"",
+        "\"format\":\"barlo-safetensors-v3\"",
     ))
     .unwrap();
     assert!(tracker.pending_updates(&incompatible).is_empty());
@@ -271,7 +318,7 @@ fn installed_legacy_revision_stays_usable_when_registry_latest_is_incompatible()
     let store = ModelStore::new(dir.path().join("appdata"));
     install_test_revision(&store, "barlo-green", "rev1", &src, "Barlo Green");
     let mut reg = parse_registry(&sample_registry(1, "rev2", true)).unwrap();
-    reg.models.get_mut("barlo-green").unwrap().format = Some("barlo-safetensors-v2".into());
+    reg.models.get_mut("barlo-green").unwrap().format = Some("barlo-safetensors-v3".into());
     let verified = store
         .verify_ready_revision("barlo-green", "rev1", Some(&reg))
         .unwrap();
