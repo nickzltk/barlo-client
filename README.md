@@ -2,15 +2,24 @@
 
 A desktop app for playing Balatro with local AI models. It reads your running
 game through a companion mod, runs the selected model on your CPU, and shows
-the recommended move.
+the recommended move. [Download here](https://github.com/nickzltk/barlo-client/releases/latest)
 
-It supports both the Barlo models and third-party/community models through the
-signed model registry.
+## Supported models
+The client can, from inside the app, download and run inference on the following models
+- [**Barlo**](https://github.com/nickzltk/barlo)
+- [**AnteZero v0.2.0**](https://github.com/namecallfilter/antezero/releases/tag/v0.2.0)
+- [**AnteZero-16M**](https://huggingface.co/happyPydog/AnteZero-16M)
+
+## Demo video
+
+
+https://github.com/user-attachments/assets/8ef56f86-bedc-44cc-bd74-cbb17f93de96
+
+
 
 ## Features
 
-- **Model hub** — download and switch between Barlo, AnteZero, and other
-  community models from inside the app.
+- **Model hub** — download and switch between models from inside the app.
 - **Advisor mode** — shows the recommended action, picked cards, action
   confidence, and position value (when the model provides one).
 - **Play mode (optional)** — can execute the recommended move or play
