@@ -2210,38 +2210,77 @@ function modelDeckLabel(m) {
   return "";
 }
 
+function isGeneralistModel(m) {
+  if (!m) return false;
+  if (m.role === "generalist") return true;
+  return m.role === "community" && (m.decks === "all" || (Array.isArray(m.decks) && m.decks.length > 1));
+}
+
+function fmtRate(v) {
+  return v != null && Number.isFinite(Number(v)) ? fmtPct(Number(v)) : "no data";
+}
+
+function benchDeckRate(bench, stake, deck) {
+  if (!bench) return null;
+  const map = stake === "gold" ? bench.gold_by_deck : bench.white_by_deck;
+  if (map && map[deck] != null) return map[deck];
+  if (bench.deck === deck) {
+    const key = stake === "gold" ? "gold_win_rate" : "white_win_rate";
+    if (bench[key] != null) return bench[key];
+  }
+  return null;
+}
+
+function benchOverallRate(bench, stake) {
+  if (!bench) return null;
+  const key = stake === "gold" ? "gold_win_rate" : "white_win_rate";
+  return bench[key] != null ? bench[key] : null;
+}
+
 function modelInfoHtml(m) {
   const bench = m.benchmarks || null;
-  if (!bench) {
-    return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
+  const models = (S.dashboard && S.dashboard.models) || [];
+  if (isGeneralistModel(m)) {
+    const goldOverall = benchOverallRate(bench, "gold");
+    const whiteOverall = benchOverallRate(bench, "white");
+    const hasDeckData = !!(bench && (bench.gold_by_deck || bench.white_by_deck));
+    if (!bench || (goldOverall == null && whiteOverall == null && !hasDeckData)) {
+      return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
+    }
+    let html = `<div class="model-info">`;
+    if (goldOverall != null || whiteOverall != null) {
+      html += `<div class="bench-summary">
+        <span>Gold stake (all decks): <strong>${fmtRate(goldOverall)}</strong></span>
+        <span>White stake (all decks): <strong>${fmtRate(whiteOverall)}</strong></span>
+      </div>`;
+    }
+    if (hasDeckData) {
+      const rows = DECK_ORDER.map(
+        ([key, label]) => `<tr><td>${esc(label)}</td><td>${fmtRate(benchDeckRate(bench, "gold", key))}</td><td>${fmtRate(benchDeckRate(bench, "white", key))}</td></tr>`
+      ).join("");
+      html += `<h3>Win rate by deck</h3>
+        <table class="info-table"><thead><tr><th>Deck</th><th>Gold</th><th>White</th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    html += `</div>`;
+    return html;
   }
-  const general = ((S.dashboard && S.dashboard.models) || []).find(
-    (x) => x.role === "generalist" && x.benchmarks && x.benchmarks.gold_by_deck
-  );
-  if (bench.gold_by_deck) {
-    const rows = DECK_ORDER.map(
-      ([key, label]) => `<tr><td>${esc(label)}</td><td>${bench.gold_by_deck[key] != null ? fmtPct(bench.gold_by_deck[key]) : "—"}</td></tr>`
-    ).join("");
-    return `<div class="model-info">
-      <h3>Gold stake win rate by deck</h3>
-      <table class="info-table"><thead><tr><th>Deck</th><th>${esc(modelDisplayName(m))}</th></tr></thead><tbody>${rows}</tbody></table>
-    </div>`;
-  }
-  if (bench.gold_win_rate != null) {
-    const deck = bench.deck || modelDeckKey(m);
-    const generalRate = general && general.benchmarks.gold_by_deck
-      ? general.benchmarks.gold_by_deck[deck]
-      : null;
-    const generalName = general ? modelDisplayName(general) : "General";
-    return `<div class="model-info">
-      <h3>Gold stake win rate — ${esc(deckDisplay(deck))} deck</h3>
-      <table class="info-table"><thead><tr><th>Model</th><th>Gold win rate</th></tr></thead><tbody>
-        ${general ? `<tr><td>${esc(generalName)}</td><td>${generalRate != null ? fmtPct(generalRate) : "—"}</td></tr>` : ""}
-        <tr><td>${esc(modelDisplayName(m))}</td><td>${fmtPct(bench.gold_win_rate)}</td></tr>
-      </tbody></table>
-    </div>`;
-  }
-  return `<div class="model-info"><p class="small muted">No win-rate data for this model yet.</p></div>`;
+
+  const deck = (bench && bench.deck) || modelDeckKey(m);
+  const generalists = models.filter(isGeneralistModel);
+  const topRow = `<tr class="bench-top"><td>${esc(modelDisplayName(m))}</td><td>${fmtRate(benchDeckRate(bench, "gold", deck))}</td><td>${fmtRate(benchDeckRate(bench, "white", deck))}</td></tr>`;
+  const generalRows = generalists
+    .map(
+      (g) => `<tr><td>${esc(modelDisplayName(g))}</td><td>${fmtRate(benchDeckRate(g.benchmarks, "gold", deck))}</td><td>${fmtRate(benchDeckRate(g.benchmarks, "white", deck))}</td></tr>`
+    )
+    .join("");
+  return `<div class="model-info">
+    <h3>Gold / White stake win rate — ${esc(deckDisplay(deck))} deck</h3>
+    <table class="info-table"><thead><tr><th>Model</th><th>Gold</th><th>White</th></tr></thead><tbody>
+      ${topRow}
+      <tr class="bench-divider"><td colspan="3"></td></tr>
+      ${generalRows}
+    </tbody></table>
+  </div>`;
 }
 
 function modelCardHtml(m) {

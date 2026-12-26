@@ -142,8 +142,9 @@ application can process it.
       after the run ends, while player settings and next-run choices are kept.
       With it on, AI-supported runs count normally.
 - [ ] Verify model-neutral labels (**Advise** / **Play** / **Ask**) and generic
-      model info (win-rate benchmarks from the registry, no hardcoded Barlo
-      model names/rates).
+      model info (Gold/White win-rate benchmarks from the registry, per-deck
+      rows for specialists with generalist rows below a thick line, "no data"
+      where unavailable, no hardcoded Barlo model names/rates).
 - [ ] Verify Setup installs companion mod v0.4.0; there is no
       version dropdown or v0.1.0 option.
 - [ ] Verify `reorder_hand` in the real game: the picked cards move to the front

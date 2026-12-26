@@ -458,6 +458,10 @@ input[type="range"] { accent-color: var(--accent); }
 .per-deck-list { display: grid; gap: 0; margin-top: 6px; }
 .per-deck-list .model-card { margin: 0; border-top: 1px solid var(--line); }
 .model-info { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.bench-summary { display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0 12px; font-size: 12px; color: var(--muted); }
+.bench-summary strong { color: var(--text); }
+.info-table tr.bench-top td { font-weight: 600; }
+.info-table tr.bench-divider td { border-bottom: 3px solid var(--line2); padding: 0; height: 0; }
 .progress { height: 4px; background: var(--panel2); overflow: hidden; margin-top: 6px; }
 .progress > div { height: 100%; background: var(--accent); }
 
