@@ -855,7 +855,7 @@ mod tests {
             action_index: index("REORDER_HAND"),
             action: reorder,
             confidence: 0.5,
-            value: 1.0,
+            value: Some(1.0),
             state: summary.clone(),
             model_id: "test".into(),
             model_display_name: "Test".into(),
@@ -865,7 +865,7 @@ mod tests {
                 action_index: index("DISCARD"),
                 action: decode_action(index("DISCARD"), &[0], &summary).unwrap(),
                 confidence: 0.4,
-                value: 0.9,
+                value: Some(0.9),
             }),
             entity_action: None,
         };
@@ -936,7 +936,7 @@ mod tests {
             action_index: idx,
             action: to_bac.clone(),
             confidence: 0.5,
-            value: 1.0,
+            value: Some(1.0),
             state: summary.clone(),
             model_id: "test".into(),
             model_display_name: "Test".into(),
@@ -951,7 +951,7 @@ mod tests {
                 )
                 .unwrap(),
                 confidence: 0.4,
-                value: 0.9,
+                value: Some(0.9),
             }),
             entity_action: None,
         };

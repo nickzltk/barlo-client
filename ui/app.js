@@ -1661,8 +1661,13 @@ function recBoxHtml(rec, dash) {
   const inferTime = Number.isFinite(ms)
     ? `<div class="infer-time">inference time: ${(ms / 1000).toFixed(3)} s</div>`
     : "";
+  const positionValue =
+    rec.value !== null && rec.value !== undefined && Number.isFinite(Number(rec.value))
+      ? `<div class="position-value">Current position value: <strong>${esc(Number(rec.value).toFixed(3))}</strong></div>`
+      : "";
   return `<div class="recommendation-box ${alt ? "has-alt" : ""}">
     <div class="rec-cards">${primaryHtml}${altHtml}</div>
+    ${positionValue}
     ${inferTime}
   </div>`;
 }
@@ -1705,7 +1710,8 @@ function playAreaBodyHtml(summary, visible) {
     </div>`;
   }
   if (phase === "blind_select") {
-    return `<div class="center-note"><strong>${esc(summary.blind || "Blind select")}</strong></div>`;
+    const who = String(summary.blind || "").trim();
+    return `<div class="center-note"><strong>${esc(who ? `Selecting ${who} blind...` : "Selecting blind...")}</strong></div>`;
   }
   if (phase === "round_eval") {
     return `<div class="center-note"><strong>Round complete</strong></div>`;

@@ -20,7 +20,8 @@ pub struct AlternateAction {
     pub action_index: usize,
     pub action: FriendlyAction,
     pub confidence: f32,
-    pub value: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f32>,
 }
 
 /// A model's recommendation for one observed decision point.
@@ -34,7 +35,8 @@ pub struct Recommendation {
     pub action_index: usize,
     pub action: FriendlyAction,
     pub confidence: f32,
-    pub value: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f32>,
     pub state: StateSummary,
     pub model_id: String,
     pub model_display_name: String,
@@ -185,7 +187,7 @@ impl CandleEngine {
             action_index: out.action,
             action,
             confidence: out.action_prob,
-            value: out.value,
+            value: Some(out.value),
             state,
             model_id: model_id.to_string(),
             model_display_name: model_display_name.to_string(),
@@ -252,7 +254,7 @@ impl CandleEngine {
                     action_index: next.action,
                     action: next_action,
                     confidence: next.action_prob,
-                    value: next.value,
+                    value: Some(next.value),
                 });
             }
         }
@@ -263,7 +265,7 @@ impl CandleEngine {
             action_index: out.action,
             action,
             confidence: out.action_prob,
-            value: out.value,
+            value: Some(out.value),
             state,
             model_id: model_id.to_string(),
             model_display_name: model_display_name.to_string(),

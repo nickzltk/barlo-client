@@ -61,7 +61,7 @@ fn state_file_to_friendly_recommendation() {
     assert_eq!(rec.state.phase, "selecting_hand");
     assert!(!rec.action.label.is_empty());
     assert!(rec.confidence > 0.0 && rec.confidence <= 1.0);
-    assert!(rec.value.is_finite());
+    assert!(rec.value.expect("model value").is_finite());
     assert!(!rec.state.highlighted.is_empty());
     // Every highlighted index points into the action's pick area.
     let pick_len = if rec.action.pick_area == "jokers" {
@@ -86,7 +86,7 @@ fn state_file_to_friendly_recommendation() {
         "recommendation: {} (confidence {:.1}%, value {:.2}, {:.1} ms)",
         rec.action.label,
         rec.confidence * 100.0,
-        rec.value,
+        rec.value.expect("model value"),
         rec.inference_ms
     );
 }

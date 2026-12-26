@@ -424,6 +424,8 @@ input[type="range"] { accent-color: var(--accent); }
 .rec-main-label { font-size: 17px; font-weight: 700; line-height: 1.25; color: var(--text); }
 .rec-refresh { width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 12px; line-height: 1; }
 .rec-refresh:hover { color: var(--text); border-color: var(--line2); }
+.position-value { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.position-value strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .rec-confidence { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 8px; }
 .rec-conf-text { font-size: 10px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .conf-track { flex: 1 1 auto; min-width: 30px; height: 4px; background: var(--panel2); overflow: hidden; }
