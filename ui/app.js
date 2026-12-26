@@ -1153,7 +1153,7 @@ const actions = {
         const st = await invoke("check_app_update", { manual: true });
         S.dashboard = await invoke("get_dashboard");
         if (st && st.installed_version) {
-          showToast("Update installed. Restart Barlo to use it.", "good");
+          showToast("Update installed. Restart Barlo Client to use it.", "good");
         } else if (st && st.checking) {
           showToast("Checking for updates…");
         } else if (st && st.error) {
@@ -1178,7 +1178,7 @@ const actions = {
       S.appUpdateProgress = null;
       S.dashboard = await invoke("get_dashboard");
       if (st && st.installed_version) {
-        showToast(`Update v${st.installed_version} installed. Restart Barlo to use it.`, "good");
+        showToast(`Update v${st.installed_version} installed. Restart Barlo Client to use it.`, "good");
       }
     } catch (e) {
       S.appUpdateProgress = null;
@@ -1221,7 +1221,7 @@ const actions = {
     try {
       await invoke("restart_app");
     } catch (e) {
-      showToast("Could not restart Barlo: " + String(e && e.message ? e.message : e), "bad");
+      showToast("Could not restart Barlo Client: " + String(e && e.message ? e.message : e), "bad");
     }
   },
   async cleanupAll() {
@@ -2053,7 +2053,7 @@ function appUpdateBannerHtml() {
         <div class="title">Barlo Client v${esc(au.installed_version)} installed</div>
         <div class="small muted">Restart Barlo Client to use the new version.</div>
       </div>
-      <div class="row"><button class="primary" data-action="restartApp">Restart Barlo</button></div>
+      <div class="row"><button class="primary" data-action="restartApp">Restart Barlo Client</button></div>
     </div>`;
   }
   if (au.installing) {
