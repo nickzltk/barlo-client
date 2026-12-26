@@ -473,6 +473,49 @@ fn apply_copy_details(jokers: &mut [Card]) {
     }
 }
 
+/// Jokers whose card shape stays recognizable when Amber Acorn flips them
+/// face down (Balatro changes their card dimensions in `Card:set_ability`).
+const SHAPE_IDENTIFIABLE_JOKERS: &[(&str, &str)] = &[
+    ("j_half", "Half Joker"),
+    ("j_photograph", "Photograph"),
+    ("j_square", "Square Joker"),
+    ("j_wee", "Wee Joker"),
+];
+
+/// Reveal only the face-down jokers that are identifiable by their card shape.
+/// The model observation still hides every face-down joker; this is a
+/// display-only hint from the raw dump, like `last_tarot_planet`.
+pub fn apply_identifiable_face_down_jokers(
+    summary: &mut StateSummary,
+    raw_state: &serde_json::Value,
+) {
+    let Some(raw_jokers) = raw_state
+        .get("jokers")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return;
+    };
+    for (i, raw) in raw_jokers.iter().enumerate() {
+        let Some(card) = summary.jokers.get_mut(i) else {
+            continue;
+        };
+        if !card.face_down {
+            continue;
+        }
+        let Some(key) = raw.get("key").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if let Some((_, name)) = SHAPE_IDENTIFIABLE_JOKERS
+            .iter()
+            .find(|(identifiable, _)| *identifiable == key)
+        {
+            card.kind = "card".into();
+            card.center = key.to_string();
+            card.label = (*name).to_string();
+        }
+    }
+}
+
 /// Decode the observation into a friendly state summary shown in the UI.
 /// Everything comes from the masked observation, never the raw dump, so hidden
 /// cards stay hidden.
@@ -1024,6 +1067,48 @@ mod tests {
         assert_eq!(win.phase, "win_screen");
         assert!(win.run_won);
         assert!(win.deck_key.is_empty());
+    }
+
+    #[test]
+    fn shape_identifiable_face_down_jokers_are_revealed() {
+        let hidden = || Card {
+            kind: "hidden".into(),
+            center: String::new(),
+            label: "?".into(),
+            face_down: true,
+            debuff: false,
+            edition: String::new(),
+            seal: String::new(),
+            eternal: false,
+            perishable: 0,
+            rental: false,
+            cost: 0.0,
+            sell: 0.0,
+            rank: None,
+            suit: None,
+            enhancement: None,
+            slot: None,
+            detail: None,
+        };
+        let mut summary = StateSummary::control("selecting_hand", None);
+        summary.jokers = vec![hidden(), hidden(), hidden(), hidden(), hidden()];
+        let raw = serde_json::json!({
+            "jokers": [
+                {"key": "j_half", "facing": "back"},
+                {"key": "j_greedy", "facing": "back"},
+                {"key": "j_photograph", "facing": "back"},
+                {"key": "j_square", "facing": "back"},
+                {"key": "j_wee", "facing": "back"}
+            ]
+        });
+        apply_identifiable_face_down_jokers(&mut summary, &raw);
+        assert_eq!(summary.jokers[0].label, "Half Joker");
+        assert_eq!(summary.jokers[0].center, "j_half");
+        assert!(summary.jokers[0].face_down);
+        assert_eq!(summary.jokers[1].label, "?");
+        assert_eq!(summary.jokers[2].label, "Photograph");
+        assert_eq!(summary.jokers[3].label, "Square Joker");
+        assert_eq!(summary.jokers[4].label, "Wee Joker");
     }
 
     #[test]

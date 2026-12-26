@@ -26,7 +26,8 @@ use barlo_core::game::{
 };
 use barlo_core::inference::engine::validate_input;
 use barlo_core::inference::{
-    CandleEngine, PolicyInput, Recommendation, StateSummary, decision_fingerprint, decode_state,
+    CandleEngine, PolicyInput, Recommendation, StateSummary, apply_identifiable_face_down_jokers,
+    decision_fingerprint, decode_state,
 };
 use barlo_core::logging::FileLogger;
 use barlo_core::models::{
@@ -1900,6 +1901,10 @@ fn watcher_loop(inner: Arc<Inner>) {
                                     let input = input.expect("validated input");
                                     let mut summary = decode_state(&input);
                                     summary.last_tarot_planet = envelope.last_tarot_planet();
+                                    apply_identifiable_face_down_jokers(
+                                        &mut summary,
+                                        &envelope.state,
+                                    );
                                     let mut hasher =
                                         std::collections::hash_map::DefaultHasher::new();
                                     for v in &input.obs {

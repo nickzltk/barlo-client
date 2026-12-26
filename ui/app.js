@@ -1298,6 +1298,7 @@ function cardSubTags(card) {
 
 function jokerStatusTags(card) {
   const tags = [];
+  if (card.face_down) tags.push("face down");
   if (card.eternal) tags.push("eternal");
   if (card.rental) tags.push("rental");
   if (card.perishable > 0) tags.push("perishable " + Math.max(0, card.perishable - 1));
