@@ -2461,10 +2461,6 @@ fn install_companion_mod_inner(
                 .push(format!("Could not save Steam launch-option state: {e}"));
         }
         defer_lovely_console_until_steam_exits(inner);
-        report.warnings.push(
-            "Steam is running. Close Steam completely and Barlo Client will apply the Lovely console setting automatically."
-                .into(),
-        );
     } else if let Err(e) = apply_lovely_console_setting(
         &paths,
         &inner.data_dir,

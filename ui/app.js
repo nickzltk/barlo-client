@@ -675,9 +675,10 @@ const actions = {
           // ignore status refresh errors
         }
         showToast(`Client Bridge Mod v${S.installReport.mod_version} installed. Restart Balatro completely.`, "good");
-        if (S.installReport.warnings && S.installReport.warnings.length) {
-          for (const warning of S.installReport.warnings) showToast(warning, "bad");
-        }
+        const installWarnings = (S.installReport.warnings || []).filter(
+          (w) => !/Steam is running/i.test(w)
+        );
+        for (const warning of installWarnings) showToast(warning, "bad");
       } catch (e) {
         try {
           S.dashboard = await invoke("get_dashboard");
@@ -1609,11 +1610,11 @@ function handRowHtml(summary, rec) {
 function tableHintsHtml(summary) {
   const hints = [];
   if (summary.forced && summary.forced.length) {
-    hints.push(`<span class="table-hint gold">Highlighted hand cards are forced by the boss blind</span>`);
+    hints.push(`<span class="table-hint gold">Highlighted cards are forced by the boss blind</span>`);
   }
-  if (summary.consumables && summary.consumables.some((c) => c.center === "c_fool")) {
-    hints.push(`<span class="table-hint">The Fool will create: <strong>${esc(summary.last_tarot_planet || "unknown")}</strong></span>`);
-  }
+  // if (summary.consumables && summary.consumables.some((c) => c.center === "c_fool")) {
+  //   hints.push(`<span class="table-hint">The Fool will create: <strong>${esc(summary.last_tarot_planet || "unknown")}</strong></span>`);
+  // }
   if (!hints.length) return "";
   return `<div class="table-hints">${hints.join("")}</div>`;
 }
@@ -2375,10 +2376,12 @@ function helperSetupSetupCardHtml(dash) {
   const failed = hs.phase === "error";
   const report = hs.report || S.installReport;
   const reportText = report ? `Installed v${esc(report.mod_version)}. Restart Balatro completely to load it.` : "";
-  const warnings =
-    report && report.warnings && report.warnings.length
-      ? `<div class="banner warn">${report.warnings.map((w) => esc(w)).join("<br>")}</div>`
-      : "";
+  const reportWarnings = (report && report.warnings ? report.warnings : []).filter(
+    (w) => !/Steam is running/i.test(w)
+  );
+  const warnings = reportWarnings.length
+    ? `<div class="banner warn">${reportWarnings.map((w) => esc(w)).join("<br>")}</div>`
+    : "";
   const statusBadge = installing
     ? `<span class="badge gold">Setting up…</span>`
     : ready
@@ -2426,7 +2429,7 @@ function helperSetupSetupCardHtml(dash) {
       <input type="checkbox" ${S.hideLovelyConsole ? "checked" : ""} onchange="barlo.toggleHideLovelyConsole(this.checked)" />
       <span>Hide Lovely console on Balatro startup (adds --disable-console to Steam launch options)</span>
     </label>
-    ${S.lovelyConsoleNotice ? `<div class="small muted" style="margin-top:6px;margin-left:21px">${esc(S.lovelyConsoleNotice)}</div>` : ""}
+    ${S.lovelyConsoleNotice ? `<div class="small" style="margin-top:6px;margin-left:21px;color:#d6c294;font-weight:600">${esc(S.lovelyConsoleNotice)}</div>` : ""}
     <label class="check-row tiny-check" style="margin-top:10px" title="When off, a run stops counting toward unlocks, stake stickers, achievements and stats as soon as you ask the AI. Enable to let AI-supported runs count normally.">
       <input type="checkbox" ${S.aiRunsCount ? "checked" : ""} onchange="barlo.toggleAiRunsCount(this.checked)" />
       <span>AI-supported runs count for unlockables, stake stickers, achievements, etc.</span>
