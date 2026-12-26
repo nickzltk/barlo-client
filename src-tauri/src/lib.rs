@@ -2368,7 +2368,7 @@ fn install_companion_mod_inner(
         }
         defer_lovely_console_until_steam_exits(inner);
         report.warnings.push(
-            "Steam is running. Close Steam completely and Barlo will apply the Lovely console setting automatically."
+            "Steam is running. Close Steam completely and Barlo Client will apply the Lovely console setting automatically."
                 .into(),
         );
     } else if let Err(e) = apply_lovely_console_setting(
@@ -3439,7 +3439,7 @@ fn set_hide_lovely_console(
             &format!("hide Lovely console: {hidden} (deferred until Steam exits)"),
         );
         return Ok(vec![
-            "Steam is running. Close Steam completely and Barlo will apply this change automatically."
+            "Steam is running. Close Steam completely and Barlo Client will apply this change automatically."
                 .into(),
         ]);
     }
