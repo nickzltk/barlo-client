@@ -2245,7 +2245,88 @@ function benchOverallRate(bench, stake) {
   return bench[key] != null ? bench[key] : null;
 }
 
+const COMING_SOON_MODELS = [
+  {
+    id: "solver_v4",
+    display_name: "solver_v4",
+    description: "Community model by aermjue: Gold Stake Balatro AI (V4.1 4-architecture ensemble + chance-tree search). Coming soon.",
+    author: "aermjue",
+    author_url: "https://github.com/aermjue/balatro-gold-stake-ai",
+    hf_card_url: "https://github.com/aermjue/balatro-gold-stake-ai",
+    role: "community",
+    decks: ["b_yellow"],
+    stakes: [8],
+    downloadable: false,
+    coming_soon: true,
+    unavailable_reason: null,
+    installed: false,
+    selected: false,
+    installed_revisions: [],
+    benchmarks: { deck: "yellow", gold_win_rate: 0.6175 },
+    claims: {
+      title: "Win rate — Yellow deck / Gold stake",
+      columns: ["Version", "400-seed blind", "100-game live", "Shop latency"],
+      rows: [
+        { top: true, cells: ["solver_v4 (included champion)", "247 / 400 (61.75%)", "66 / 100 (66.00%)", "188 ms live"] },
+        { divider: true },
+        { cells: ["V4-Iter1 + W16", "237 / 400 (59.25%)", "—", "356 ms"] },
+        { cells: ["V3-Iter2 (Policy + GRPO)", "229 / 400 (57.25%)", "70 / 100 (70.0%)", "119 ms"] },
+        { cells: ["V2 Champ (1-step ValueNet)", "203 / 400 (50.75%)", "—", "105 ms"] },
+      ],
+      note: "Author-reported on Yellow Deck at Gold Stake (unseeded); 100-game live 95% Wilson CI 56.28–74.54%. Not independently reproduced by Barlo.",
+    },
+  },
+];
+
+function modelGoldWinRate(m) {
+  const bench = (m && m.benchmarks) || null;
+  if (!bench) return null;
+  const direct = benchOverallRate(bench, "gold");
+  if (direct != null && Number.isFinite(Number(direct))) return Number(direct);
+  if (bench.gold_by_deck && typeof bench.gold_by_deck === "object") {
+    const vals = Object.values(bench.gold_by_deck).map(Number).filter(Number.isFinite);
+    if (vals.length) return vals.reduce((a, b) => a + b, 0) / vals.length;
+  }
+  return null;
+}
+
+function compareModelCards(a, b) {
+  const ac = !!(a && a.coming_soon);
+  const bc = !!(b && b.coming_soon);
+  if (ac !== bc) return ac ? 1 : -1;
+  const ar = modelGoldWinRate(a);
+  const br = modelGoldWinRate(b);
+  if (ar == null && br != null) return 1;
+  if (ar != null && br == null) return -1;
+  if (ar != null && br != null && ar !== br) return br - ar;
+  return modelDisplayName(a).localeCompare(modelDisplayName(b));
+}
+
+function modelClaimsHtml(m) {
+  const claims = m.claims;
+  if (!claims || !claims.columns || !claims.rows) return "";
+  const cols = claims.columns;
+  const rows = claims.rows
+    .map((row) => {
+      if (row.divider) return `<tr class="bench-divider"><td colspan="${cols.length}"></td></tr>`;
+      const cells = (row.cells || [])
+        .map((cell, i) => (i === cols.length - 1 ? `<td>${esc(cell)}</td>` : `<td>${esc(cell)}</td>`))
+        .join("");
+      return `<tr class="${row.top ? "bench-top" : ""}">${cells}</tr>`;
+    })
+    .join("");
+  const head = cols.map((c) => `<th>${esc(c)}</th>`).join("");
+  return `<div class="model-info">
+    <h3>${esc(claims.title || "Win rate")}</h3>
+    <table class="info-table"><thead><tr>${head}</tr></thead><tbody>
+      ${rows}
+    </tbody></table>
+    ${claims.note ? `<div class="small muted" style="margin-top:6px">${esc(claims.note)}</div>` : ""}
+  </div>`;
+}
+
 function modelInfoHtml(m) {
+  if (m.claims) return modelClaimsHtml(m);
   const bench = m.benchmarks || null;
   const models = (S.dashboard && S.dashboard.models) || [];
   if (isGeneralistModel(m)) {
@@ -2290,6 +2371,8 @@ function modelCardHtml(m) {
   let downloadBtn = "";
   if (busy) {
     downloadBtn = `<button class="danger" data-action="cancelDownload" data-model="${esc(m.id)}">Cancel download</button><span class="muted small">${pct}%${dl && dl.total ? ` · ${fmtBytes(dl.downloaded)} / ${fmtBytes(dl.total)}` : " · starting…"}</span>`;
+  } else if (m.coming_soon) {
+    downloadBtn = `<button class="secondary" disabled>Coming soon</button>`;
   } else if (m.downloadable && (!hasInstalled || !exactInstalled)) {
     downloadBtn = `<button class="primary" data-action="downloadModel" data-model="${esc(m.id)}">${hasInstalled ? "Update" : "Download"} (${esc(downloadSize)})</button>`;
   } else if (!m.downloadable && m.unavailable_reason && /Barlo Client|unsupported/i.test(m.unavailable_reason)) {
@@ -2303,10 +2386,14 @@ function modelCardHtml(m) {
   const authorLine = m.author && m.author_url
     ? `<div class="small muted">Made by <a href="${esc(m.author_url)}" data-action="openCard" data-url="${esc(m.author_url)}">${esc(m.author)}</a></div>`
     : "";
+  const goldRate = modelGoldWinRate(m);
   return `<div class="card model-card">
     <div class="head">
       <div class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</div>
-      ${authorLine}
+      <div class="model-card-side">
+        ${authorLine}
+        <div class="model-winrate-box">All-deck gold stake winrate: <strong>${fmtRate(goldRate)}</strong></div>
+      </div>
     </div>
     <div class="actions">
       ${downloadBtn}
@@ -2338,21 +2425,25 @@ function modelsView() {
     html += `<div class="card"><h2>No models yet</h2><p class="sub small">The model list hasn't loaded. Press “Refresh list” when you're online.</p></div>`;
     return html;
   }
-  const general = dash.models.find((m) => m.role === "generalist")
-    || dash.models.find((m) => m.role !== "community")
-    || dash.models[0];
-  const deckIndex = (m) => {
-    const key = modelDeckKey(m);
-    const i = DECK_ORDER.findIndex(([k]) => k === key);
-    return i < 0 ? 999 : i;
-  };
-  const community = dash.models.filter((m) => m.role === "community");
-  const specialists = dash.models
+  const placeholders = COMING_SOON_MODELS.filter(
+    (p) => !dash.models.some((m) => m.id === p.id)
+  );
+  const allModels = dash.models.concat(placeholders);
+  const general = allModels.find((m) => m.role === "generalist")
+    || allModels.find((m) => m.role !== "community")
+    || allModels[0];
+  const community = allModels.filter((m) => m.role === "community");
+  const specialists = allModels
     .filter((m) => m.id !== general.id && m.role !== "community")
     .slice()
-    .sort((a, b) => deckIndex(a) - deckIndex(b));
-  html += modelCardHtml(general);
-  for (const m of community) html += modelCardHtml(m);
+    .sort(compareModelCards);
+  const mainModels = [];
+  if (general) mainModels.push(general);
+  for (const m of community) {
+    if (!mainModels.includes(m)) mainModels.push(m);
+  }
+  mainModels.sort(compareModelCards);
+  html += mainModels.map(modelCardHtml).join("");
   if (specialists.length) {
     html += `<div class="card per-deck-card">
       <div class="row spread">
