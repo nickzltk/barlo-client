@@ -149,11 +149,13 @@ application can process it.
 - [ ] Verify `reorder_hand` in the real game: the picked cards move to the front
       of the hand in order, nothing is selected, and the next recommendation
       reads the new order.
-- [ ] Verify manual Play always previews (no Preview switch with Auto off),
+- [ ] Verify manual Play always previews (no settings icon with Auto off),
       Auto arms without playing, **Start auto-play** starts and becomes
       **STOP**, STOP stays in Play mode and returns to Start auto-play, and
-      the Preview toggle appears only when Auto is on. Verify the move delay
-      slider updates live while dragging without snapping back.
+      the settings icon appears only when Auto is on. Verify its popup contains
+      Preview, Delay, Goes into endless, Starts new runs in that order, stays
+      open while toggling checkboxes, and the delay slider updates live while
+      dragging without snapping back.
 - [ ] Verify clicking anywhere on the move strip opens the scrollable full move
       history, and each entry shows its Ante/blind/shop context.
 - [ ] Verify Settings -> Developer trace writes JSONL state/recommendation/

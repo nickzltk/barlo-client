@@ -245,6 +245,36 @@ input[type="range"] { accent-color: var(--accent); }
 .auto-delay { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 12px; }
 .auto-delay input[type="range"] { width: 92px; }
 .auto-delay-value { min-width: 30px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.auto-settings-wrap { position: relative; display: inline-flex; }
+.auto-settings-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+.auto-settings-btn:hover, .auto-settings-btn.active { color: var(--text); border-color: var(--line2); background: rgba(255, 255, 255, 0.04); }
+.auto-settings-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 40;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line2);
+  background: var(--panel);
+}
+.auto-settings-popover .check-row { margin-top: 0; }
+.auto-settings-popover .auto-delay { border: 0; padding: 0; background: transparent; }
+.auto-settings-popover .auto-delay input[type="range"] { flex: 1; width: auto; min-width: 90px; }
 .launch-btn { padding: 9px 12px; }
 
 /* Play */ 

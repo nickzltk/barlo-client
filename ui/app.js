@@ -40,6 +40,7 @@ const S = {
   devTrace: { enabled: false, path: null },
   hideLovelyConsole: true,
   aiRunsCount: false,
+  autoSettingsOpen: false,
   modelMenuOpen: false,
   deferRenderForAsk: false,
   jokerSeenContext: null,
@@ -534,6 +535,7 @@ async function loadAutoplayStatus() {
     }
     S.autoplay = st || S.autoplay;
     S.playMode = (st && st.mode) || "ask";
+    if (S.playMode !== "play" || !(S.autoplay && S.autoplay.auto)) S.autoSettingsOpen = false;
     if (!editing && JSON.stringify([S.playMode, S.autoplay]) !== before) renderIfChanged();
   } catch (_) {
     // Ignore transient polling errors.
@@ -872,6 +874,7 @@ const actions = {
         const st = await invoke("set_play_mode", { mode });
         S.autoplay = st;
         S.playMode = st.mode || mode;
+        if (S.playMode !== "play") S.autoSettingsOpen = false;
         if (S.playMode === "play") {
           const key = decisionKey(S.state);
           if (!S.recommendation || S.recKey !== key) {
@@ -939,6 +942,10 @@ const actions = {
       showToast(String(e && e.message ? e.message : e), "bad");
     }
   },
+  toggleAutoSettings() {
+    S.autoSettingsOpen = !S.autoSettingsOpen;
+    renderIfChanged(true);
+  },
   togglePreview(checked) {
     S.preview = !!checked;
     try {
@@ -984,10 +991,12 @@ const actions = {
   },
   async toggleAutoAsk(checked) {
     if (S.playMode === "play") {
+      if (!checked) S.autoSettingsOpen = false;
       try {
         const st = await invoke("set_auto_play", { auto: !!checked });
         S.autoplay = st;
         S.playMode = st.mode || "play";
+        if (!st || !st.auto) S.autoSettingsOpen = false;
         renderIfChanged(true);
         maybeAutoInfer();
       } catch (e) {
@@ -1820,29 +1829,30 @@ function playTopbarHtml(dash) {
   const autoTitle = playMode === "play"
     ? "Automatically play each next move when the game settles"
     : "Run inference automatically whenever the game state changes";
-  const previewSwitch = playMode === "play" && autoOn
-    ? `<label class="toggle-inline" title="Show the recommendation before Auto plays each move">
-        <input type="checkbox" ${S.preview ? "checked" : ""} onchange="barlo.togglePreview(this.checked)" />
-        <span>Preview</span>
-      </label>`
-    : "";
-  const runOptions = playMode === "play" && autoOn
-    ? `<label class="toggle-inline" title="Automatically start a new run on the same deck/stake after game over">
-        <input type="checkbox" ${autoplay.start_new_runs ? "checked" : ""} onchange="barlo.toggleAutoRunOption('startNewRuns', this.checked)" />
-        <span>Starts new runs</span>
-      </label>
-      <label class="toggle-inline" title="Automatically enter Endless Mode after winning the run">
-        <input type="checkbox" ${autoplay.goes_into_endless ? "checked" : ""} onchange="barlo.toggleAutoRunOption('goesIntoEndless', this.checked)" />
-        <span>Goes into endless</span>
-      </label>`
-    : "";
   const delay = Number(autoplay.auto_delay_ms ?? 1200);
-  const delayControl = playMode === "play" && autoOn
-    ? `<label class="auto-delay" title="Delay between automatic moves">
-        <span class="auto-delay-label">Delay</span>
-        <input type="range" min="0" max="5000" step="100" value="${esc(delay)}" oninput="barlo.previewAutoDelay(this.value)" onchange="barlo.setAutoDelay(this.value)" />
-        <span class="auto-delay-value">${(delay / 1000).toFixed(1)}s</span>
-      </label>`
+  const autoSettings = playMode === "play" && autoOn
+    ? `<div class="auto-settings-wrap">
+        <button type="button" class="auto-settings-btn ${S.autoSettingsOpen ? "active" : ""}" data-action="toggleAutoSettings" title="Auto-play settings" aria-label="Auto-play settings" aria-expanded="${S.autoSettingsOpen ? "true" : "false"}">⚙</button>
+        ${S.autoSettingsOpen ? `<div class="auto-settings-popover" role="dialog" aria-label="Auto-play settings">
+          <label class="check-row tiny-check" title="Show the recommendation before Auto plays each move">
+            <input type="checkbox" ${S.preview ? "checked" : ""} onchange="barlo.togglePreview(this.checked)" />
+            <span>Preview</span>
+          </label>
+          <label class="auto-delay" title="Delay between automatic moves">
+            <span class="auto-delay-label">Delay</span>
+            <input type="range" min="0" max="5000" step="100" value="${esc(delay)}" oninput="barlo.previewAutoDelay(this.value)" onchange="barlo.setAutoDelay(this.value)" />
+            <span class="auto-delay-value">${(delay / 1000).toFixed(1)}s</span>
+          </label>
+          <label class="check-row tiny-check" title="Automatically enter Endless Mode after winning the run">
+            <input type="checkbox" ${autoplay.goes_into_endless ? "checked" : ""} onchange="barlo.toggleAutoRunOption('goesIntoEndless', this.checked)" />
+            <span>Goes into endless</span>
+          </label>
+          <label class="check-row tiny-check" title="Automatically start a new run on the same deck/stake after game over">
+            <input type="checkbox" ${autoplay.start_new_runs ? "checked" : ""} onchange="barlo.toggleAutoRunOption('startNewRuns', this.checked)" />
+            <span>Starts new runs</span>
+          </label>
+        </div>` : ""}
+      </div>`
     : "";
   return `<div class="play-topbar">
     <div class="play-topbar-left">
@@ -1856,9 +1866,7 @@ function playTopbarHtml(dash) {
         <input type="checkbox" ${autoChecked ? "checked" : ""} onchange="barlo.toggleAutoAsk(this.checked)" />
         <span>Auto</span>
       </label>
-      ${runOptions}
-      ${previewSwitch}
-      ${delayControl}
+      ${autoSettings}
     </div>
   </div>`;
 }
@@ -2578,6 +2586,7 @@ function renderIfChanged(force) {
     S.devTrace,
     S.hideLovelyConsole,
     S.aiRunsCount,
+    S.autoSettingsOpen,
     S.showPerDeck,
     S.modelInfo,
     S.sidebarCollapsed,
@@ -2606,6 +2615,10 @@ function handleClick(event) {
   }
   if (S.modelMenuOpen && !event.target.closest(".model-picker-wrap")) {
     S.modelMenuOpen = false;
+    renderIfChanged(true);
+  }
+  if (S.autoSettingsOpen && !event.target.closest(".auto-settings-wrap")) {
+    S.autoSettingsOpen = false;
     renderIfChanged(true);
   }
   const el = event.target.closest("[data-action]");
