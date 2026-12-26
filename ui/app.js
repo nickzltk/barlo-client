@@ -1710,7 +1710,7 @@ function playAreaBodyHtml(summary, visible) {
     </div>`;
   }
   if (phase === "blind_select") {
-    const who = String(summary.blind || "").trim();
+    const who = String(summary.blind || "").trim().toLowerCase();
     return `<div class="center-note"><strong>${esc(who ? `Selecting ${who} blind...` : "Selecting blind...")}</strong></div>`;
   }
   if (phase === "round_eval") {
@@ -2048,7 +2048,7 @@ function appUpdateBannerHtml() {
     return `<div class="update-banner">
       <div>
         <div class="title">Barlo Client v${esc(au.installed_version)} installed</div>
-        <div class="small muted">Restart Barlo to use the new version.</div>
+        <div class="small muted">Restart Barlo Client to use the new version.</div>
       </div>
       <div class="row"><button class="primary" data-action="restartApp">Restart Barlo</button></div>
     </div>`;
@@ -2455,7 +2455,7 @@ function helperSetupSetupCardHtml(dash) {
   const ready = hs.phase === "ready";
   const failed = hs.phase === "error";
   const report = hs.report || S.installReport;
-  const reportText = report ? `Installed v${esc(report.mod_version)}. Restart Balatro completely to load it.` : "";
+  const reportText = report ? `Installed v${esc(report.mod_version)}. If it is not working, try restarting Balatro.` : "";
   const reportWarnings = (report && report.warnings ? report.warnings : []).filter(
     (w) => !/Steam is running/i.test(w)
   );
@@ -2566,7 +2566,7 @@ function setupView() {
       ? `<div class="banner info" style="margin-top:10px">New version v${esc(au.available.version)} is available${au.available.notes ? ": " + esc(String(au.available.notes).slice(0, 240)) : "."}</div>`
       : "";
   const updateInstalled = au.installed_version
-    ? `<div class="banner info" style="margin-top:10px">Update v${esc(au.installed_version)} installed. Restart Barlo to use it.</div>`
+    ? `<div class="banner info" style="margin-top:10px">Update v${esc(au.installed_version)} installed. Restart Barlo Client to use it.</div>`
     : "";
   const updateProgress =
     au.installing && (S.appUpdateProgress || au.progress)
@@ -2588,7 +2588,7 @@ function setupView() {
       <button class="secondary" data-action="checkAppUpdate" ${au.checking || au.installing || S.busy.updateCheck ? "disabled" : ""}>${au.checking || S.busy.updateCheck ? "Checking…" : "Check for updates"}</button>
       ${
         au.installed_version
-          ? `<button class="primary" data-action="restartApp">Restart Barlo</button>`
+          ? `<button class="primary" data-action="restartApp">Restart Barlo Client</button>`
           : au.available
             ? `<button class="primary" data-action="installAppUpdate" ${au.installing || S.busy.updateInstall ? "disabled" : ""}>${au.installing || S.busy.updateInstall ? "Downloading…" : "Download & install"}</button>`
             : ""
