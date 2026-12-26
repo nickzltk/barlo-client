@@ -91,7 +91,9 @@ assert(play_calls == 2, 'disabled mod must not execute actions')
 assert(files['barlo_cmd.json'] ~= nil, 'disabled mod leaves command untouched')
 
 -- Control screen (win screen): no observation, screen/control wrapper, and
--- continue_endless is accepted with the control phase.
+-- continue_endless is accepted with the control phase even when quiet_now is
+-- false (the game pauses itself behind the win overlay).
+G.__quiet = false
 local control_calls = 0
 B.screen = function() return 'win_screen' end
 B.is_control_state = function() return true end
