@@ -14,10 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DISABLE_CONSOLE_FLAG: &str = "--disable-console";
 
-/// Whether the Steam client is currently running. Steam keeps
-/// `localconfig.vdf` in memory and rewrites it on exit, so edits made while
-/// Steam is running are lost unless they are re-applied after it closes.
-pub fn steam_process_running() -> bool {
+/// Whether any process with one of `names` is currently running.
+fn process_running(names: &[&str]) -> bool {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -43,9 +41,8 @@ pub fn steam_process_running() -> bool {
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
-                if String::from_utf16_lossy(&entry.szExeFile[..len])
-                    .eq_ignore_ascii_case("steam.exe")
-                {
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if names.iter().any(|name| exe.eq_ignore_ascii_case(name)) {
                     found = true;
                     break;
                 }
@@ -55,24 +52,41 @@ pub fn steam_process_running() -> bool {
             found
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        names.iter().any(|name| {
+            std::process::Command::new("pgrep")
+                .args(["-x", name])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+}
+
+/// Whether the Steam client is currently running. Steam keeps
+/// `localconfig.vdf` in memory and rewrites it on exit, so edits made while
+/// Steam is running are lost unless they are re-applied after it closes.
+pub fn steam_process_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        process_running(&["steam.exe"])
+    }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("pgrep")
-            .args(["-x", "steam_osx"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        process_running(&["steam_osx"])
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("pgrep")
-            .args(["-x", "steam"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        process_running(&["steam"])
     }
+}
+
+/// Whether Balatro is currently running (including under Proton/Wine, where
+/// the process is `Balatro.exe`).
+pub fn balatro_process_running() -> bool {
+    process_running(&["Balatro.exe", "Balatro"])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

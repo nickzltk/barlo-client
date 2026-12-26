@@ -20,7 +20,7 @@ use barlo_core::game::install::{
     write_mod_config,
 };
 use barlo_core::game::paths::macos_lovely_script;
-use barlo_core::game::steam_launch::steam_process_running;
+use barlo_core::game::steam_launch::{balatro_process_running, steam_process_running};
 use barlo_core::game::{
     GamePaths, Platform, StateWatcher, WatchEvent, detect_paths, is_supported_version,
 };
@@ -561,6 +561,31 @@ fn reset_helper_setup_runtime(inner: &Inner) {
     }
 }
 
+/// Best-effort read of the wrapper's `mod_version` even when the state dump
+/// itself is rejected (e.g. challenge runs). This lets the UI know the current
+/// mod is loaded without treating a parse error as "old mod still running".
+fn state_file_mod_version(paths: &GamePaths) -> Option<String> {
+    let bytes = std::fs::read(paths.save_dir.join("barlo_state.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("mod_version")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn helper_needs_restart(
+    phase: &str,
+    game_running: bool,
+    state_has_current_mod: bool,
+    state_has_old_mod: bool,
+    restart_needed: bool,
+) -> bool {
+    phase == "ready"
+        && game_running
+        && !state_has_current_mod
+        && (restart_needed || state_has_old_mod)
+}
+
 fn helper_setup_status(inner: &Inner) -> HelperSetupStatus {
     let paths = inner.paths.lock().ok().and_then(|p| p.clone());
     let suppressed = inner
@@ -569,7 +594,7 @@ fn helper_setup_status(inner: &Inner) -> HelperSetupStatus {
         .ok()
         .map(|s| s.helper_auto_suppressed)
         .unwrap_or(false);
-    let runtime = inner
+    let mut runtime = inner
         .helper_setup
         .lock()
         .ok()
@@ -599,15 +624,31 @@ fn helper_setup_status(inner: &Inner) -> HelperSetupStatus {
     } else {
         "idle"
     };
-    let latest_version = inner
-        .latest
-        .lock()
-        .ok()
-        .and_then(|l| l.as_ref().and_then(|latest| latest.mod_version.clone()));
-    let state_has_current_mod = latest_version.as_deref() == Some(MOD_VERSION);
-    let state_has_old_mod = latest_version.as_deref().is_some_and(|v| v != MOD_VERSION);
-    let needs_restart =
-        phase == "ready" && !state_has_current_mod && (runtime.restart_needed || state_has_old_mod);
+    let latest = inner.latest.lock().ok().and_then(|l| l.clone());
+    let latest_version = latest.as_ref().and_then(|l| l.mod_version.clone());
+    let latest_fresh = latest.as_ref().is_some_and(|l| !l.stale);
+    let file_version = state_file_mod_version(&paths);
+    let state_has_current_mod = latest_version.as_deref() == Some(MOD_VERSION)
+        || file_version.as_deref() == Some(MOD_VERSION);
+    let state_has_old_mod =
+        latest_fresh && latest_version.as_deref().is_some_and(|v| v != MOD_VERSION);
+    let game_running = balatro_process_running();
+    // Once Balatro is closed (or has reported the current mod), no restart is
+    // pending. This also keeps the banner from reappearing on transient state
+    // errors such as challenge runs.
+    if state_has_current_mod || !game_running {
+        runtime.restart_needed = false;
+        if let Ok(mut rt) = inner.helper_setup.lock() {
+            rt.restart_needed = false;
+        }
+    }
+    let needs_restart = helper_needs_restart(
+        phase,
+        game_running,
+        state_has_current_mod,
+        state_has_old_mod,
+        runtime.restart_needed,
+    );
     HelperSetupStatus {
         phase: phase.into(),
         needs_restart,
@@ -3814,6 +3855,47 @@ mod tests {
         assert!(back.auto_start_new_runs);
         assert!(back.auto_goes_into_endless);
         assert!(back.ai_runs_count);
+    }
+
+    #[test]
+    fn helper_restart_banner_only_shows_for_running_old_or_unrestarted_mod() {
+        assert!(helper_needs_restart("ready", true, false, false, true));
+        assert!(helper_needs_restart("ready", true, false, true, false));
+        // Balatro closed: no restart banner.
+        assert!(!helper_needs_restart("ready", false, false, false, true));
+        // Current mod already running: no banner even after a transient error.
+        assert!(!helper_needs_restart("ready", true, true, false, true));
+        // Restarted into a challenge run (state error) after the install was
+        // acknowledged: no banner.
+        assert!(!helper_needs_restart("ready", true, false, false, false));
+        assert!(!helper_needs_restart(
+            "installing",
+            true,
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn state_file_mod_version_reads_wrapper_even_for_rejected_dump() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths {
+            game_dir: dir.path().join("game"),
+            mods_dir: dir.path().join("mods"),
+            save_dir: dir.path().to_path_buf(),
+            platform: Platform::Linux,
+            via_proton: false,
+        };
+        assert_eq!(state_file_mod_version(&paths), None);
+        std::fs::write(
+            paths.save_dir.join("barlo_state.json"),
+            r#"{"seq":1,"ts":2,"mod_version":"0.4.0","state":{"challenge":"c_omelette_1"}}"#,
+        )
+        .unwrap();
+        assert_eq!(state_file_mod_version(&paths).as_deref(), Some("0.4.0"));
+        std::fs::write(paths.save_dir.join("barlo_state.json"), "not json").unwrap();
+        assert_eq!(state_file_mod_version(&paths), None);
     }
 
     #[test]
