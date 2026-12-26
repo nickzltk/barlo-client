@@ -1665,10 +1665,13 @@ function recBoxHtml(rec, dash) {
     rec.value !== null && rec.value !== undefined && Number.isFinite(Number(rec.value))
       ? `<div class="position-value">Current position value: <strong>${esc(Number(rec.value).toFixed(3))}</strong></div>`
       : "";
+  const recMeta =
+    positionValue || inferTime
+      ? `<div class="rec-meta">${positionValue}${inferTime}</div>`
+      : "";
   return `<div class="recommendation-box ${alt ? "has-alt" : ""}">
     <div class="rec-cards">${primaryHtml}${altHtml}</div>
-    ${positionValue}
-    ${inferTime}
+    ${recMeta}
   </div>`;
 }
 
