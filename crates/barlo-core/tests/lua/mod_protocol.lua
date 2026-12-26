@@ -111,4 +111,30 @@ for i = 1, 12 do M.update(0.016); time = time + 0.016 end
 assert(control_calls == 1, 'continue_endless should execute once, got ' .. tostring(control_calls))
 local ack10 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
 assert(ack10.ok == true and ack10.id == 10, 'bad control ack ' .. files['barlo_cmd_ack.json'])
+
+-- Game over screen: start_new_run executes and acks.
+local start_calls, delete_calls = 0, 0
+B.screen = function() return 'game_over' end
+B.is_control_state = function() return true end
+B.is_decision_state = function() return false end
+B.is_win_screen = function() return false end
+B.control_info = function() return {screen = 'game_over', back = 'b_red', stake = 8, ante = 5, won = false} end
+B.__sig = 'sig5'
+G.STATE = G.STATES.GAME_OVER
+G.P_CENTERS = { b_red = { key = 'b_red', set = 'Back' } }
+G.SETTINGS = { paused = true }
+G.GAME.challenge = nil
+G.delete_run = function() delete_calls = delete_calls + 1 end
+G.start_run = function(_, args) start_calls = start_calls + 1; G.started = args end
+Back = function(center) return { center = center } end
+time = time + 2.0
+for i = 1, 5 do M.update(0.016); time = time + 0.016 end
+sec, frac = math.modf(time)
+now = os.time() * 1000 + math.floor(frac * 1000 + 0.5)
+files['barlo_cmd.json'] = string.format('{"protocol":1,"id":11,"ts_ms":%d,"action":{"type":"start_new_run","back":"b_red","stake":8},"expected":{"mod_sig":"sig5","phase":"game_over"}}', now)
+for i = 1, 12 do M.update(0.016); time = time + 0.016 end
+assert(delete_calls == 1 and start_calls == 1, 'start_new_run should execute once')
+assert(G.started.stake == 8 and G.started.seed == nil)
+local ack11 = require('barlo_client_json').decode(files['barlo_cmd_ack.json'])
+assert(ack11.ok == true and ack11.id == 11, 'bad new-run ack ' .. files['barlo_cmd_ack.json'])
 print('main protocol ok')

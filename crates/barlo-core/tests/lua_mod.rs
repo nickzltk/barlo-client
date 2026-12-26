@@ -411,3 +411,71 @@ fn companion_mod_profile_guard_protects_and_restores_profile() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn companion_mod_control_screens_are_quiet_even_when_paused() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ok = Command::new("luajit")
+        .arg("-v")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("luajit not installed — skipping Lua control-screen quiet test");
+        return;
+    }
+    let script = r#"
+      package.preload['barlo_client_json'] = function()
+        return dofile('mod/barlo-client/src/json.lua')
+      end
+      local B = dofile('mod/barlo-client/src/state.lua')
+      G = {
+        STATES = { SELECTING_HAND = 1, ROUND_EVAL = 4, GAME_OVER = 10 },
+        STATE = 10,
+        STATE_COMPLETE = true,
+        buttons = {},
+        SETTINGS = { paused = true },
+        CONTROLLER = { locks = { frame = true } },
+        E_MANAGER = { queues = { base = { { blocking = true } } } },
+        OVERLAY_MENU = { get_UIE_by_ID = function() return nil end },
+        GAME = { STOP_USE = 0, won = true },
+        hand = { cards = {} }, jokers = { cards = {} }, consumeables = { cards = {} },
+        shop_jokers = { cards = {} }, shop_vouchers = { cards = {} }, shop_booster = { cards = {} },
+        pack_cards = { cards = {} },
+      }
+      assert(B.screen() == 'game_over')
+      assert(B.quiet_now() == true, 'game over should be quiet despite pause/lock/blocking event')
+
+      G.STATE = G.STATES.ROUND_EVAL
+      G.OVERLAY_MENU = { get_UIE_by_ID = function(_, id) return id == 'you_win_UI' and {} or nil end }
+      assert(B.screen() == 'win_screen')
+      assert(B.quiet_now() == true, 'win screen should be quiet despite pause/lock/blocking event')
+
+      G.STATE = G.STATES.SELECTING_HAND
+      G.OVERLAY_MENU = nil
+      G.SETTINGS.paused = false
+      G.CONTROLLER.locks = {}
+      G.E_MANAGER.queues.base = {}
+      assert(B.quiet_now() == true, 'normal settled state should be quiet')
+      G.SETTINGS.paused = true
+      assert(B.quiet_now() == false, 'normal paused state is not quiet')
+      G.SETTINGS.paused = false
+      G.CONTROLLER.locks.frame = true
+      assert(B.quiet_now() == false, 'normal locked state is not quiet')
+      G.CONTROLLER.locks = {}
+      G.E_MANAGER.queues.base = { { blocking = true } }
+      assert(B.quiet_now() == false, 'normal blocking event is not quiet')
+    "#;
+    let out = Command::new("luajit")
+        .arg("-e")
+        .arg(script)
+        .current_dir(&root)
+        .output()
+        .expect("run luajit control-screen quiet test");
+    assert!(
+        out.status.success(),
+        "lua control-screen quiet test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

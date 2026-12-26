@@ -273,12 +273,16 @@ end
 
 function B.quiet_now()
   if not (G and G.E_MANAGER and G.CONTROLLER and G.GAME) then return false end
+  -- Win and game-over screens are control states: the game pauses itself and
+  -- opens an overlay menu there, and its blocking events/locks may never clear
+  -- while paused. Treat the stable control screen itself as quiet so commands
+  -- (Endless Mode / Start new run) are still read and acknowledged.
+  if B.screen() ~= nil then
+    return B.stable_state() and (G.GAME.STOP_USE or 0) == 0
+  end
   local locked = false
   for _, v in pairs(G.CONTROLLER.locks or {}) do if v then locked = true end end
-  -- Win and game-over screens are control states: their overlay/menu is the
-  -- screen itself, not a pause that should block state capture.
-  local paused_or_menu = B.screen() == nil
-    and ((G.SETTINGS and G.SETTINGS.paused) or G.OVERLAY_MENU ~= nil)
+  local paused_or_menu = (G.SETTINGS and G.SETTINGS.paused) or G.OVERLAY_MENU ~= nil
   return B.blocking_pending() == 0 and not locked and B.stable_state()
     and (G.GAME.STOP_USE or 0) == 0 and not paused_or_menu
 end
