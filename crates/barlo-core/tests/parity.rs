@@ -41,6 +41,9 @@ fn parity_fixture_path_is_per_architecture_and_observation_schema() {
     assert!(v2.ends_with("tests/data/parity/policy-v1/obs-v2/golden_fixture.jsonl"));
     assert_ne!(v1, v2);
     assert!(v1.is_file(), "v1 fixture must exist");
+    let policy_v2 = fixture_path_for_contract("policy", "v2", "v1");
+    assert!(policy_v2.ends_with("tests/data/parity/policy-v2/obs-v1/golden_fixture.jsonl"));
+    assert!(policy_v2.is_file(), "policy v2 fixture must exist");
 }
 
 #[test]

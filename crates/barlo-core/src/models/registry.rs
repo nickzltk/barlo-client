@@ -13,13 +13,14 @@ use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::compat::validate_mirrored_contract;
+use crate::compat::{SUPPORTED_FORMATS, is_supported_format, validate_mirrored_contract};
 use crate::{CLIENT_VERSION, Error, Result};
 
 pub const DEFAULT_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/nickzltk/barlo/main/models/registry.json";
 pub const SUPPORTED_REGISTRY_VERSION: u32 = 1;
 pub const SUPPORTED_MODEL_FORMAT: &str = "barlo-safetensors-v1";
+pub const SUPPORTED_MODEL_FORMAT_V2: &str = "barlo-safetensors-v2";
 pub const MAX_MODEL_JSON_BYTES: u64 = 2 * 1024 * 1024;
 /// Minisign Ed25519 public key embedded in the binary as the registry trust
 /// root (`models/registry.json.pub` in the barlo repo).
@@ -60,6 +61,20 @@ pub struct ModelEntry {
     pub headline: String,
     #[serde(default)]
     pub hf_repo: Option<String>,
+    /// Optional attribution/provenance metadata for third-party models.
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub author_url: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub attribution: String,
+    /// Canonical mirrored compatibility contract object (`contract` block).
+    #[serde(default)]
+    pub contract: Option<Value>,
     // Registry v1.1 client fields (backwards compatible).
     #[serde(default)]
     pub safetensors_file: Option<String>,
@@ -239,6 +254,9 @@ impl ModelEntry {
     }
 
     pub fn card_url(&self, _default_repo: &str) -> Option<String> {
+        if !self.source_url.is_empty() {
+            return Some(self.source_url.clone());
+        }
         if self.card.is_empty() {
             return None;
         }
@@ -270,9 +288,9 @@ impl ModelEntry {
                     .into(),
             );
         }
-        if self.format.as_deref() != Some(SUPPORTED_MODEL_FORMAT) {
+        if !is_supported_format(self.format.as_deref().unwrap_or_default()) {
             return Some(format!(
-                "This model uses unsupported format {:?}; this app supports {SUPPORTED_MODEL_FORMAT} — update Barlo Client.",
+                "This model uses unsupported format {:?}; this app supports {SUPPORTED_FORMATS:?} — update Barlo Client.",
                 self.format.as_deref().unwrap_or_default()
             ));
         }
@@ -283,16 +301,88 @@ impl ModelEntry {
                 "This model needs Barlo Client v{min} or newer (you have v{CLIENT_VERSION}) — update Barlo Client."
             ));
         }
+        let nested = match self.contract.as_ref() {
+            Some(Value::Object(m)) => Some(m),
+            Some(_) => return Some("This model's mirrored contract is not an object.".into()),
+            None => None,
+        };
+        let has_mirrored_contract = nested.is_some()
+            || self.arch.is_some()
+            || self.runtime.is_some()
+            || self.obs_schema.is_some()
+            || self.action_schema.is_some()
+            || self.env_schema.is_some()
+            || self.sim_commit.is_some()
+            || self.state.is_some()
+            || self.required_features.is_some()
+            || self.optional_features.is_some();
+        if self.format.as_deref() != Some(SUPPORTED_MODEL_FORMAT) && !has_mirrored_contract {
+            return Some(format!(
+                "This model uses format {:?} without a mirrored contract block — update Barlo Client.",
+                self.format.as_deref().unwrap_or_default()
+            ));
+        }
+        let (arch, runtime, obs_schema, action_schema, env_schema, sim_commit, state) = match nested
+        {
+            Some(m) => (
+                m.get("arch"),
+                m.get("runtime").and_then(Value::as_str),
+                m.get("obs_schema").and_then(Value::as_str),
+                m.get("action_schema").and_then(Value::as_str),
+                m.get("env_schema").and_then(Value::as_str),
+                m.get("sim_commit").and_then(Value::as_str),
+                m.get("state"),
+            ),
+            None => (
+                self.arch.as_ref(),
+                self.runtime.as_deref(),
+                self.obs_schema.as_deref(),
+                self.action_schema.as_deref(),
+                self.env_schema.as_deref(),
+                self.sim_commit.as_deref(),
+                self.state.as_ref(),
+            ),
+        };
+        let feature_list = |key: &str,
+                            top: Option<&Vec<String>>|
+         -> std::result::Result<Option<Vec<String>>, String> {
+            if let Some(m) = nested {
+                match m.get(key) {
+                    Some(Value::Array(items)) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for item in items {
+                            let Some(s) = item.as_str() else {
+                                return Err(format!("mirrored `{key}` must contain strings"));
+                            };
+                            out.push(s.to_string());
+                        }
+                        Ok(Some(out))
+                    }
+                    Some(_) => Err(format!("mirrored `{key}` must be an array")),
+                    None => Ok(None),
+                }
+            } else {
+                Ok(top.cloned())
+            }
+        };
+        let required = match feature_list("required_features", self.required_features.as_ref()) {
+            Ok(v) => v,
+            Err(e) => return Some(e),
+        };
+        let optional = match feature_list("optional_features", self.optional_features.as_ref()) {
+            Ok(v) => v,
+            Err(e) => return Some(e),
+        };
         if let Err(e) = validate_mirrored_contract(
-            self.arch.as_ref(),
-            self.runtime.as_deref(),
-            self.obs_schema.as_deref(),
-            self.action_schema.as_deref(),
-            self.env_schema.as_deref(),
-            self.sim_commit.as_deref(),
-            self.state.as_ref(),
-            self.required_features.as_deref(),
-            self.optional_features.as_deref(),
+            arch,
+            runtime,
+            obs_schema,
+            action_schema,
+            env_schema,
+            sim_commit,
+            state,
+            required.as_deref(),
+            optional.as_deref(),
         ) {
             return Some(e.to_string());
         }
@@ -354,7 +444,28 @@ impl ModelEntry {
     }
 }
 
+fn is_safe_http_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= 2048
+        && !url
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+}
+
 fn validate_entry(id: &str, entry: &ModelEntry) -> Result<()> {
+    for (name, url) in [
+        ("author_url", &entry.author_url),
+        ("source_url", &entry.source_url),
+    ] {
+        if !url.is_empty() && !is_safe_http_url(url) {
+            return Err(Error::Model(format!("model {id} has an invalid {name}")));
+        }
+    }
+    if !entry.author_url.is_empty() && entry.author.trim().is_empty() {
+        return Err(Error::Model(format!(
+            "model {id} has author_url without author"
+        )));
+    }
     if !is_sha256_hex(&entry.sha256) {
         return Err(Error::Model(format!("model {id} has an invalid sha256")));
     }

@@ -170,6 +170,8 @@ pub struct Policy {
     layers: Vec<LayerMeta>,
     n_heads: usize,
     d_head: usize,
+    /// HL-Gauss value bin centers for categorical value heads; None for scalar.
+    value_centers: Option<Vec<f32>>,
 }
 
 fn symlog(x: f32) -> f32 {
@@ -203,6 +205,12 @@ fn expected_tensor_shapes(
     n_ctx: usize,
 ) -> Result<HashMap<String, Vec<usize>>> {
     let d = cfg.d_model;
+    let v_out = if cfg.value_bins > 0 {
+        usize::try_from(cfg.value_bins)
+            .map_err(|_| Error::Inference(format!("invalid value_bins={}", cfg.value_bins)))?
+    } else {
+        1
+    };
     let mut out: HashMap<String, Vec<usize>> = HashMap::new();
     let mut put = |name: String, shape: Vec<usize>| {
         out.insert(name, shape);
@@ -240,8 +248,8 @@ fn expected_tensor_shapes(
         ("glob_head.bias", vec![n_glob]),
         ("v.0.weight", vec![d, d]),
         ("v.0.bias", vec![d]),
-        ("v.2.weight", vec![1, d]),
-        ("v.2.bias", vec![1]),
+        ("v.2.weight", vec![v_out, d]),
+        ("v.2.bias", vec![v_out]),
         ("sel_verb.weight", vec![32, d]),
         ("sel_q.0.weight", vec![d, 2 * d]),
         ("sel_q.0.bias", vec![d]),
@@ -300,7 +308,7 @@ impl Policy {
     ) -> Result<Self> {
         manifest.validate_safetensors(safetensors_bytes)?;
         match (manifest.arch.id.as_str(), manifest.arch.version.as_str()) {
-            ("policy", "v1") => Self::from_parts_inner(cfg, safetensors_bytes),
+            ("policy", "v1" | "v2") => Self::from_parts_inner(cfg, safetensors_bytes),
             (id, version) => Err(Error::Inference(format!(
                 "unsupported model arch {id} {version} — update Barlo Client"
             ))),
@@ -319,9 +327,9 @@ impl Policy {
                 cfg.arch
             )));
         }
-        if cfg.value_bins != 0 {
+        if cfg.value_bins < 0 {
             return Err(Error::Inference(format!(
-                "unsupported value_bins={} (only scalar value heads are supported)",
+                "invalid policy config: value_bins={} must be non-negative",
                 cfg.value_bins
             )));
         }
@@ -342,6 +350,42 @@ impl Policy {
                 "unsupported policy config: deck_emb=false — update Barlo Client".into(),
             ));
         }
+        let value_centers: Option<Vec<f32>> = if cfg.value_bins > 0 {
+            let range = cfg.value_range.as_deref().ok_or_else(|| {
+                Error::Inference(
+                    "invalid policy config: value_range is required when value_bins > 0".into(),
+                )
+            })?;
+            let [lo, hi] = range else {
+                return Err(Error::Inference(
+                    "invalid policy config: value_range must contain two numbers".into(),
+                ));
+            };
+            if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                return Err(Error::Inference(
+                    "invalid policy config: value_range must be finite with low < high".into(),
+                ));
+            }
+            let bins = usize::try_from(cfg.value_bins)
+                .map_err(|_| Error::Inference("value_bins is too large".into()))?;
+            if bins > 1_000_000 {
+                return Err(Error::Inference(format!(
+                    "invalid policy config: value_bins={bins} is too large"
+                )));
+            }
+            let edges: Vec<f32> = (0..=bins)
+                .map(|i| {
+                    if i == bins {
+                        *hi
+                    } else {
+                        *lo + (i as f32) * ((*hi - *lo) / (bins as f32))
+                    }
+                })
+                .collect();
+            Some((0..bins).map(|i| (edges[i] + edges[i + 1]) * 0.5).collect())
+        } else {
+            None
+        };
         let device = Device::Cpu;
         let st = safetensors::SafeTensors::deserialize(safetensors_bytes)
             .map_err(|e| Error::Inference(format!("safetensors: {e}")))?;
@@ -595,6 +639,7 @@ impl Policy {
             layers,
             n_heads,
             d_head,
+            value_centers,
         })
     }
 
@@ -1059,11 +1104,31 @@ impl Policy {
         let v0 = self.linear(&ro_t, "v.0.weight", Some("v.0.bias"))?;
         let v1 = v0.gelu_erf().map_err(inf)?;
         let v2 = self.linear(&v1, "v.2.weight", Some("v.2.bias"))?;
-        let value = v2
+        let v_vec = v2
             .flatten_all()
             .map_err(inf)?
             .to_vec1::<f32>()
-            .map_err(inf)?[0];
+            .map_err(inf)?;
+        let value = if let Some(centers) = &self.value_centers {
+            if centers.len() != v_vec.len() {
+                return Err(Error::Inference(format!(
+                    "value head produced {} logits, expected {} bins",
+                    v_vec.len(),
+                    centers.len()
+                )));
+            }
+            let max = v_vec.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut sum = 0.0f32;
+            let mut weighted = 0.0f32;
+            for (&logit, &center) in v_vec.iter().zip(centers) {
+                let e = (logit - max).exp();
+                sum += e;
+                weighted += e * center;
+            }
+            weighted / sum
+        } else {
+            v_vec[0]
+        };
 
         // --- extra outputs for the card picker ---
         let row_of = |orig: usize| -> &[f32] {
@@ -1433,6 +1498,15 @@ mod tests {
 
         let mut cfg = base_config();
         cfg.value_bins = 3;
+        cfg.value_range = None;
+        let err = Policy::from_parts(cfg, &[])
+            .err()
+            .expect("config must be rejected")
+            .to_string();
+        assert!(err.contains("value_range"), "{err}");
+
+        let mut cfg = base_config();
+        cfg.value_bins = -1;
         let err = Policy::from_parts(cfg, &[])
             .err()
             .expect("config must be rejected")
@@ -1464,6 +1538,29 @@ mod tests {
         assert_eq!(out.logits.len(), N_ACTIONS);
         assert!(out.value.is_finite());
         assert!(out.action_prob > 0.0 && out.action_prob <= 1.0);
+    }
+
+    #[test]
+    fn loads_and_runs_tiny_hl_gauss_value_head() {
+        let mut cfg = tiny_config();
+        cfg.value_bins = 4;
+        cfg.value_range = Some(vec![-2.0, 78.0]);
+        let bytes = tiny_tensors(&cfg);
+        let policy = Policy::from_parts(cfg, &bytes).expect("tiny HL-Gauss model loads");
+        let mut mask = vec![0u8; N_ACTIONS];
+        mask[sim::balatro::ACT_SELECT_BLIND] = 1;
+        let input = PolicyInput {
+            obs: vec![0.0; sim::balatro::OBS_SIZE],
+            sel: vec![0.0; sim::balatro::SEL_F],
+            mask,
+            specs: [0, -1, 0].repeat(N_SEL_VERBS),
+            hctx: vec![0; sim::balatro::HS_CTX],
+            reorder_may_matter: false,
+        };
+        let out = policy.predict(&input).expect("HL-Gauss model predicts");
+        assert_eq!(out.action, sim::balatro::ACT_SELECT_BLIND);
+        assert!(out.value.is_finite());
+        assert!((-2.0..=78.0).contains(&out.value));
     }
 
     #[test]

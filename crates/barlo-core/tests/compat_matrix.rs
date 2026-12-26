@@ -46,8 +46,43 @@ fn matrix_accepts_legacy_and_explicit_v1_contracts() {
 
     let new = ModelManifest::parse_value(&new_manifest()).unwrap();
     assert!(!new.legacy_v1);
-    assert_eq!(new.runtime, "candle");
+    assert_eq!(new.runtime, "candle-policy-v1");
     assert_eq!(new.state, "stateless");
+}
+
+#[test]
+fn matrix_accepts_config_driven_policy_v2_and_rejects_bad_value_heads() {
+    let mut v2 = new_manifest();
+    v2["format"] = json!("barlo-safetensors-v2");
+    v2["arch"] = json!({"id": "policy", "version": "v2"});
+    v2["runtime"] = json!("candle-policy-v2");
+    v2["config"] = json!({
+        "arch": "policy",
+        "d_model": 384,
+        "layers": 8,
+        "heads": 12,
+        "deck_emb": true,
+        "value_bins": 64,
+        "value_range": [-2.0, 78.0]
+    });
+    let parsed = ModelManifest::parse_value(&v2).unwrap();
+    assert_eq!(parsed.arch.version, "v2");
+    assert_eq!(parsed.runtime, "candle-policy-v2");
+
+    let mut no_range = v2.clone();
+    no_range["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("value_range");
+    assert!(ModelManifest::parse_value(&no_range).is_err());
+
+    let mut v1_value_bins = new_manifest();
+    v1_value_bins["config"]["value_bins"] = json!(64);
+    v1_value_bins["config"]["value_range"] = json!([-2.0, 78.0]);
+    let err = ModelManifest::parse_value(&v1_value_bins)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("update Barlo Client"), "{err}");
 }
 
 #[test]
@@ -56,7 +91,7 @@ fn matrix_rejects_every_unsupported_contract_dimension() {
     let cases: Vec<(&str, Mutation)> = vec![
         (
             "format",
-            Box::new(|v| v["format"] = json!("barlo-safetensors-v2")),
+            Box::new(|v| v["format"] = json!("barlo-safetensors-v3")),
         ),
         (
             "arch id",
@@ -64,7 +99,7 @@ fn matrix_rejects_every_unsupported_contract_dimension() {
         ),
         (
             "arch version",
-            Box::new(|v| v["arch"] = json!({"id": "policy", "version": "v2"})),
+            Box::new(|v| v["arch"] = json!({"id": "policy", "version": "v3"})),
         ),
         ("runtime", Box::new(|v| v["runtime"] = json!("onnx"))),
         ("obs schema", Box::new(|v| v["obs_schema"] = json!("v2"))),
@@ -136,6 +171,34 @@ fn matrix_validates_mirrored_registry_contract_metadata() {
         Some(&opt),
     )
     .unwrap();
+
+    let arch_v2 = json!({"id": "policy", "version": "v2"});
+    validate_mirrored_contract(
+        Some(&arch_v2),
+        Some("candle-policy-v2"),
+        Some("v1"),
+        Some("v1"),
+        Some("v1"),
+        Some("4475dadcdebca50653143f1a6d8185f82c69ddc3"),
+        Some(&state),
+        Some(&req),
+        Some(&opt),
+    )
+    .unwrap();
+    let err = validate_mirrored_contract(
+        Some(&arch_v2),
+        Some("candle-policy-v1"),
+        Some("v1"),
+        Some("v1"),
+        Some("v1"),
+        Some("4475dadcdebca50653143f1a6d8185f82c69ddc3"),
+        Some(&state),
+        Some(&req),
+        Some(&opt),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("update Barlo Client"), "{err}");
 
     // Any incompatible mirrored field fails closed with update-required text.
     let err = validate_mirrored_contract(

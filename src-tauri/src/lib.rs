@@ -933,6 +933,8 @@ struct ModelCard {
     safetensors_sha256: Option<String>,
     safetensors_bytes: Option<u64>,
     hf_card_url: Option<String>,
+    author: String,
+    author_url: String,
     selected: bool,
     installed_revisions: Vec<InstalledRevisionView>,
 }
@@ -1943,6 +1945,8 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
                 safetensors_sha256: e.safetensors_sha256.clone(),
                 safetensors_bytes: e.safetensors_bytes,
                 hf_card_url: e.card_url(&reg.hf_repo),
+                author: e.author.clone(),
+                author_url: e.author_url.clone(),
                 selected,
                 installed_revisions: revisions,
             });
@@ -1992,6 +1996,8 @@ fn get_dashboard(state: State<'_, AppState>) -> Dashboard {
             safetensors_sha256: Some(newest.sha256.clone()),
             safetensors_bytes: Some(newest.bytes),
             hf_card_url: None,
+            author: String::new(),
+            author_url: String::new(),
             selected,
             installed_revisions: revisions,
         });
@@ -3008,9 +3014,12 @@ fn stop_autoplay(state: State<'_, AppState>) -> Result<AutoplayStatus, String> {
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/nickzltk/barlo/")
-        && !url.starts_with("https://huggingface.co/nickzltk/barlo")
-    {
+    let safe = url.starts_with("https://")
+        && url.len() <= 2048
+        && !url
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+    if !safe {
         return Err("Refusing to open an unexpected URL.".into());
     }
     #[cfg(target_os = "windows")]

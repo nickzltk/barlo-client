@@ -76,9 +76,19 @@ See Cargo's license metadata (`cargo metadata`) for the full dependency list.
 
 ## Models
 
-Published model weights are downloaded from Hugging Face
+Published Barlo model weights are downloaded from Hugging Face
 (`nickzltk/barlo`) and are not distributed in this repository. The Barlo Green
 checkpoint is a fine-tune of the upstream AnteZero Run95 checkpoint.
+
+Attributed community models may be downloaded from
+`nickzltk/barlo-client-community` (selected via the signed registry). The
+first such model is **AnteZero-16M** by **happyPydog**
+(<https://huggingface.co/happyPydog/AnteZero-16M>), an independently trained
+reproduction of AnteZero Large using the upstream AnteZero simulator and policy
+architecture (commit `4475dadc…`, MIT). Barlo distributes a format-converted
+safetensors copy of the original weights with attribution; the original
+author's license terms should be checked before further reuse. The in-app
+model list links back to the original author/model page.
 
 ## Balatro
 

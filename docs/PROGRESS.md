@@ -1,6 +1,6 @@
 # Implementation progress
 
-_Last updated: 2026-12-24._
+_Last updated: 2026-12-26._
 
 This tracks what has been built against `PLAN.md` and what remains. Phase 0
 (feasibility) is complete locally; Phase 1 (MVP) is substantially implemented.
@@ -47,8 +47,8 @@ contract it does not understand (`barlo/CONTRACTS.md` protocol; `PLAN.md`
 
 | Contract | Supported by this client | Enforcement |
 |---|---|---|
-| Artifact format (C6) | `barlo-safetensors-v1` | registry `format` gate + `ModelManifest` validation |
-| Architecture (C3) | `policy` `v1` — config-driven `d_model`/`layers`/`heads` (baseline `d_model=384`, `layers=8`, `heads=12`; scalar `value_bins=0`, `deck_emb=true`) | manifest arch/config validation + full tensor-shape validation in `Policy::load`; tiny synthetic torch-vs-candle parity test |
+| Artifact format (C6) | `barlo-safetensors-v1`; `barlo-safetensors-v2` | registry `format` gate + `ModelManifest` validation; v2 requires explicit `contract` block |
+| Architecture (C3) | `policy` `v1` (baseline) and `v2` — config-driven `d_model`/`layers`/`heads`, `deck_emb=true`, scalar or HL-Gauss `value_bins`/`value_range` value head | manifest arch/config validation + full tensor-shape validation in `Policy::load`; tiny synthetic parity test; `policy-v2/obs-v1` golden fixture (AnteZero-16M) |
 | Runtime | `candle` (Rust CPU) | manifest `runtime` validation |
 | Observation (C1) | `v1` — 8,282 floats + 44 selection floats | manifest `obs_schema` + inference `validate_input` |
 | Actions (C2) | `v1` — 152 action ids + 32 selection verbs | manifest `action_schema` + `validate_action_schema` + decoder |

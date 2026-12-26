@@ -2124,7 +2124,7 @@ function modelDeckKey(m) {
 }
 
 function modelDeckLabel(m) {
-  if (m.id === "barlo-general") return "";
+  if (m.id === "barlo-general" || m.role === "community") return "";
   const key = modelDeckKey(m);
   if (key) return `${deckDisplay(key)} deck`;
   if (m.decks === "all") return "All decks";
@@ -2176,9 +2176,13 @@ function modelCardHtml(m) {
     downloadBtn = `<button class="secondary" disabled title="${esc(m.unavailable_reason || "")}">Unavailable</button>`;
   }
   const deckLabel = modelDeckLabel(m);
+  const authorLine = m.author && m.author_url
+    ? `<div class="small muted">Made by <a href="${esc(m.author_url)}" data-action="openCard" data-url="${esc(m.author_url)}">${esc(m.author)}</a></div>`
+    : "";
   return `<div class="card model-card">
     <div class="head">
       <div class="name">${esc(modelDisplayName(m))}${deckLabel ? ` <span class="muted small">(${esc(deckLabel)})</span>` : ""}</div>
+      ${authorLine}
     </div>
     <div class="actions">
       ${downloadBtn}
@@ -2216,11 +2220,13 @@ function modelsView() {
     const i = DECK_ORDER.findIndex(([k]) => k === key);
     return i < 0 ? 999 : i;
   };
+  const community = dash.models.filter((m) => m.role === "community");
   const specialists = dash.models
-    .filter((m) => m.id !== general.id)
+    .filter((m) => m.id !== general.id && m.role !== "community")
     .slice()
     .sort((a, b) => deckIndex(a) - deckIndex(b));
   html += modelCardHtml(general);
+  for (const m of community) html += modelCardHtml(m);
   if (specialists.length) {
     html += `<div class="card per-deck-card">
       <div class="row spread">

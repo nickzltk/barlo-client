@@ -199,6 +199,72 @@ fn update_tracker_does_not_notify_incompatible_revisions() {
 }
 
 #[test]
+fn parses_v2_community_entry_with_provenance_and_nested_contract() {
+    let json = r#"{
+      "version": 1,
+      "hf_repo": "nickzltk/barlo",
+      "models": {
+        "antezero-16m": {
+          "display_name": "AnteZero-16M",
+          "file": "antezero_16m/model.pt",
+          "revision": "rev1",
+          "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+          "bytes": 3,
+          "hf_repo": "nickzltk/barlo-client-community",
+          "safetensors_file": "antezero_16m/model.safetensors",
+          "safetensors_sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+          "safetensors_bytes": 3,
+          "model_json_file": "antezero_16m/model.json",
+          "model_json_sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+          "model_json_bytes": 3,
+          "format": "barlo-safetensors-v2",
+          "min_client_version": "1.2.0",
+          "contract": {
+            "obs_schema": "barlo-obs-v1",
+            "action_schema": "barlo-actions-v1",
+            "env_schema": "barlo-env-v1",
+            "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+            "arch": {"id": "policy", "version": 2},
+            "runtime": "candle-policy-v2",
+            "state": {"kind": "stateless"},
+            "required_features": [],
+            "optional_features": []
+          },
+          "author": "happyPydog",
+          "author_url": "https://huggingface.co/happyPydog/AnteZero-16M",
+          "source_url": "https://huggingface.co/happyPydog/AnteZero-16M"
+        }
+      }
+    }"#;
+    let reg = parse_registry(json).unwrap();
+    let e = reg.models.get("antezero-16m").unwrap();
+    assert!(e.is_downloadable(), "{:?}", e.unavailable_reason());
+    assert_eq!(e.author, "happyPydog");
+    assert_eq!(
+        e.author_url,
+        "https://huggingface.co/happyPydog/AnteZero-16M"
+    );
+    assert_eq!(
+        e.safetensors_url(&reg.hf_repo).unwrap(),
+        "https://huggingface.co/nickzltk/barlo-client-community/resolve/rev1/antezero_16m/model.safetensors"
+    );
+    assert_eq!(e.card_url(&reg.hf_repo).unwrap(), e.source_url);
+    // A v2 entry without a mirrored contract fails closed.
+    let no_contract = json.replace(
+        "\"contract\": {\n            \"obs_schema\": \"barlo-obs-v1\",\n            \"action_schema\": \"barlo-actions-v1\",\n            \"env_schema\": \"barlo-env-v1\",\n            \"sim_commit\": \"4475dadcdebca50653143f1a6d8185f82c69ddc3\",\n            \"arch\": {\"id\": \"policy\", \"version\": 2},\n            \"runtime\": \"candle-policy-v2\",\n            \"state\": {\"kind\": \"stateless\"},\n            \"required_features\": [],\n            \"optional_features\": []\n          },",
+        "",
+    );
+    let reg = parse_registry(&no_contract).unwrap();
+    let e = reg.models.get("antezero-16m").unwrap();
+    assert!(!e.is_downloadable());
+    assert!(
+        e.unavailable_reason()
+            .unwrap()
+            .contains("update Barlo Client")
+    );
+}
+
+#[test]
 fn installed_legacy_revision_stays_usable_when_registry_latest_is_incompatible() {
     let dir = tempfile::tempdir().unwrap();
     let src = write_local_model(dir.path(), DATA);

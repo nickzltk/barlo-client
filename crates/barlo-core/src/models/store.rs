@@ -7,10 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::download::{download_verified, verify_sha256_file};
-use super::registry::{
-    HF_BASE_URL, MAX_MODEL_JSON_BYTES, ModelEntry, Registry, SUPPORTED_MODEL_FORMAT,
-};
+use super::registry::{HF_BASE_URL, MAX_MODEL_JSON_BYTES, ModelEntry, Registry};
 use crate::compat::ModelManifest;
+use crate::compat::is_supported_format;
 use crate::{Error, Result};
 
 const READY_MARKER: &str = ".barlo-ready.json";
@@ -106,7 +105,7 @@ impl ModelStore {
         if m.model_id != model_id || m.revision != revision {
             return false;
         }
-        if !m.format.is_empty() && m.format != SUPPORTED_MODEL_FORMAT {
+        if !m.format.is_empty() && !is_supported_format(&m.format) {
             return false;
         }
         let weights = dir.join(WEIGHTS_FILE);
@@ -156,7 +155,7 @@ impl ModelStore {
                 "ready marker identity mismatch for {model_id} @ {revision}"
             )));
         }
-        if !marker.format.is_empty() && marker.format != SUPPORTED_MODEL_FORMAT {
+        if !marker.format.is_empty() && !is_supported_format(&marker.format) {
             return Err(Error::Model(format!(
                 "unsupported model format {:?} in ready marker for {model_id} @ {revision}",
                 marker.format
@@ -714,6 +713,7 @@ fn download_model_with_base(
 mod tests {
     use super::*;
     use crate::game::backup::sha256_bytes;
+    use crate::models::registry::SUPPORTED_MODEL_FORMAT;
     use std::collections::{BTreeMap, HashMap};
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -750,6 +750,12 @@ mod tests {
                 metrics: String::new(),
                 headline: String::new(),
                 hf_repo: None,
+                author: String::new(),
+                author_url: String::new(),
+                source_url: String::new(),
+                license: String::new(),
+                attribution: String::new(),
+                contract: None,
                 safetensors_file: Some("barlo_green/model.safetensors".into()),
                 safetensors_sha256: Some(sha256_bytes(weights)),
                 safetensors_bytes: Some(weights.len() as u64),
